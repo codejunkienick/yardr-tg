@@ -1,0 +1,267 @@
+package yard
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+)
+
+// The typed calls. Those docs/api.md names (rpc.Calls, rpc.OperatorCalls)
+// go by name, as an object; the rest are yardr's own and go as an array in
+// the method's order, which is the only form the yard takes for them.
+
+type args = map[string]any
+
+// Head is the seq of the newest event.
+func (c *Client) Head(ctx context.Context) (uint64, error) {
+	var head uint64
+	return head, c.Call(ctx, "Head", args{}, &head)
+}
+
+// GetUser reads one user.
+func (c *Client) GetUser(ctx context.Context, name string) (*User, error) {
+	var u User
+	if err := c.Call(ctx, "GetUser", args{"name": name}, &u); err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+// CardsQuery selects Cards: State is open (the default), decided or all;
+// Kinds keeps the families named (none keeps all); Limit 0 is no limit.
+type CardsQuery struct {
+	User  string
+	State string
+	Kinds []string
+	Limit int
+}
+
+// Cards reads a person's cards, as the client's actor sees them.
+func (c *Client) Cards(ctx context.Context, q CardsQuery) ([]Card, error) {
+	var out []Card
+	return out, c.Call(ctx, "Cards", args{
+		"user": q.User, "state": q.State, "kinds": q.Kinds, "limit": q.Limit,
+		"actor": c.opts.Actor, "viewer": c.opts.Actor,
+	}, &out)
+}
+
+// GetCard reads one card by its id; preview asks for it as Markdown too,
+// with times in tz.
+func (c *Client) GetCard(ctx context.Context, id string, preview bool, tz string) (*Card, error) {
+	var card Card
+	if err := c.Call(ctx, "GetCard", args{
+		"id": id, "include_preview": preview, "tz": tz, "actor": c.opts.Actor, "viewer": c.opts.Actor,
+	}, &card); err != nil {
+		return nil, err
+	}
+	return &card, nil
+}
+
+// ActCard makes one write on a card. A stale turn, held count or revision
+// is ErrConflict: read the card again.
+func (c *Client) ActCard(ctx context.Context, req CardAction) (*CardActionResult, error) {
+	var res CardActionResult
+	if err := c.Call(ctx, "ActCard", args{"req": req, "actor": c.opts.Actor}, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// Limits reads the quota windows, of one kind or group when given.
+func (c *Client) Limits(ctx context.Context, kind, group string) (*Limits, error) {
+	var l Limits
+	if err := c.Call(ctx, "Limits", args{"kind": kind, "group": group}, &l); err != nil {
+		return nil, err
+	}
+	return &l, nil
+}
+
+// ListBeads lists the beads f selects.
+func (c *Client) ListBeads(ctx context.Context, f BeadFilter) ([]Bead, error) {
+	var out []Bead
+	return out, c.Call(ctx, "ListBeads", []any{f}, &out)
+}
+
+// GetBead reads one bead, with the revision a guarded write names.
+func (c *Client) GetBead(ctx context.Context, id string) (*Bead, error) {
+	var b Bead
+	if err := c.Call(ctx, "GetBead", []any{id}, &b); err != nil {
+		return nil, err
+	}
+	return &b, nil
+}
+
+// Bead reads one bead as a decisions client shows it.
+func (c *Client) Bead(ctx context.Context, id string) (*BeadView, error) {
+	var b BeadView
+	if err := c.Call(ctx, "Bead", args{"bead": id, "viewer": c.opts.Actor}, &b); err != nil {
+		return nil, err
+	}
+	return &b, nil
+}
+
+// HoldBead holds a bead at the revision read; UnholdBead lifts the hold.
+func (c *Client) HoldBead(ctx context.Context, id, revision string) (*Bead, error) {
+	return c.setHold(ctx, id, true, revision)
+}
+
+// UnholdBead lifts a bead's hold at the revision read.
+func (c *Client) UnholdBead(ctx context.Context, id, revision string) (*Bead, error) {
+	return c.setHold(ctx, id, false, revision)
+}
+
+func (c *Client) setHold(ctx context.Context, id string, hold bool, revision string) (*Bead, error) {
+	var b Bead
+	if err := c.Call(ctx, "SetHold", []any{id, hold, Expect{Revision: revision}, c.opts.Actor}, &b); err != nil {
+		return nil, err
+	}
+	return &b, nil
+}
+
+// ReleaseBead hands a bead's work back to its stage at the revision read.
+func (c *Client) ReleaseBead(ctx context.Context, id, revision, reason string) (*Bead, error) {
+	var b Bead
+	if err := c.Call(ctx, "Release", []any{id, reason, Expect{Revision: revision}, c.opts.Actor}, &b); err != nil {
+		return nil, err
+	}
+	return &b, nil
+}
+
+// CancelBead closes a bead at the revision read.
+func (c *Client) CancelBead(ctx context.Context, id, revision, reason string) (*Bead, error) {
+	var b Bead
+	if err := c.Call(ctx, "CloseBead", []any{id, reason, Expect{Revision: revision}, c.opts.Actor}, &b); err != nil {
+		return nil, err
+	}
+	return &b, nil
+}
+
+// Crew lists the crew.
+func (c *Client) Crew(ctx context.Context) ([]CrewMember, error) {
+	var out []CrewMember
+	return out, c.Call(ctx, "Crew", args{}, &out)
+}
+
+// GetCrew reads one crew member.
+func (c *Client) GetCrew(ctx context.Context, name string) (*CrewMember, error) {
+	var m CrewMember
+	if err := c.Call(ctx, "GetCrew", args{"name": name}, &m); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// crewSetTries is how often CrewSet reads again past a revision the yard's
+// own bookkeeping minted between its read and write, as yardr crew set does.
+const crewSetTries = 5
+
+// CrewSet writes sets over a crew member's runner config and removes unset,
+// as `yardr crew set <name> k=v --unset k` does. The definition goes back
+// as it was read, every field a later yardr added included.
+func (c *Client) CrewSet(ctx context.Context, name string, sets map[string]any, unset []string) (*CrewMember, error) {
+	for _, k := range unset {
+		if _, both := sets[k]; both {
+			return nil, fmt.Errorf("crew set %s: %s is both set and unset", name, k)
+		}
+	}
+	for try := 1; ; try++ {
+		var def map[string]json.RawMessage
+		if err := c.Call(ctx, "GetCrew", args{"name": name}, &def); err != nil {
+			return nil, err
+		}
+		config := map[string]any{}
+		if raw, ok := def["config"]; ok && string(raw) != "null" {
+			if err := json.Unmarshal(raw, &config); err != nil {
+				return nil, fmt.Errorf("crew set %s: config: %s", name, jsonWhere(err))
+			}
+		}
+		for _, k := range unset {
+			if _, ok := config[k]; !ok {
+				return nil, fmt.Errorf("crew set %s: unset %s: no such setting", name, k)
+			}
+			delete(config, k)
+		}
+		for k, v := range sets {
+			config[k] = v
+		}
+		raw, err := json.Marshal(config)
+		if err != nil {
+			return nil, fmt.Errorf("crew set %s: config: %w", name, err)
+		}
+		def["config"] = raw
+		var m CrewMember
+		err = c.Call(ctx, "PutCrew", []any{def, c.opts.Actor}, &m)
+		if err == nil {
+			return &m, nil
+		}
+		if try == crewSetTries || !errors.Is(err, ErrConflict) {
+			return nil, err
+		}
+	}
+}
+
+// ListSessions lists the sessions f selects.
+func (c *Client) ListSessions(ctx context.Context, f SessionFilter) ([]Session, error) {
+	var out []Session
+	return out, c.Call(ctx, "ListSessions", []any{f}, &out)
+}
+
+// Routes lists the routes.
+func (c *Client) Routes(ctx context.Context) ([]Route, error) {
+	var out []Route
+	return out, c.Call(ctx, "Routes", []any{}, &out)
+}
+
+// Groups lists the groups.
+func (c *Client) Groups(ctx context.Context) ([]Group, error) {
+	var out []Group
+	return out, c.Call(ctx, "Groups", []any{}, &out)
+}
+
+// Peers lists the linked yards.
+func (c *Client) Peers(ctx context.Context) ([]Peer, error) {
+	var out []Peer
+	return out, c.Call(ctx, "Peers", args{}, &out)
+}
+
+// PeerOutbox lists what waits to go to a peer, limit 0 for all.
+func (c *Client) PeerOutbox(ctx context.Context, peer string, limit int) ([]PeerOut, error) {
+	var out []PeerOut
+	return out, c.Call(ctx, "PeerOutbox", []any{peer, limit}, &out)
+}
+
+// UserInbox reads a user's unread mail, limit 0 for all.
+func (c *Client) UserInbox(ctx context.Context, name string, limit int) (*Mailbox, error) {
+	var box Mailbox
+	if err := c.Call(ctx, "UserInbox", args{"name": name, "limit": limit, "actor": c.opts.Actor}, &box); err != nil {
+		return nil, err
+	}
+	return &box, nil
+}
+
+// NudgeSession nudges a session, bead or crew member.
+func (c *Client) NudgeSession(ctx context.Context, n Nudge) (*SessionNudge, error) {
+	var out SessionNudge
+	if err := c.Call(ctx, "NudgeSession", args{
+		"target": n.Target, "user": n.User, "text": n.Text, "clear": n.Clear,
+		"actor": c.opts.Actor, "interrupt": n.Interrupt,
+	}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Mail sends mail to a user or crew member as the client's actor.
+func (c *Client) Mail(ctx context.Context, to, text string, files []BlobFile) error {
+	return c.Call(ctx, "Mail", args{"to": to, "text": text, "actor": c.opts.Actor, "files": files}, nil)
+}
+
+// ReplyMail answers one of the actor's mails.
+func (c *Client) ReplyMail(ctx context.Context, mail uint64, message string) (*RepliedMail, error) {
+	var out RepliedMail
+	if err := c.Call(ctx, "ReplyMail", args{"mail": mail, "message": message, "actor": c.opts.Actor}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
