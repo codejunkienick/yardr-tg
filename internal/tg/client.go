@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"net/http"
@@ -68,7 +69,7 @@ func NewHTTPClient() *http.Client {
 	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	return &http.Client{
 		Transport:     t,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		CheckRedirect: refuseRedirect,
 	}
 }
 
@@ -86,11 +87,17 @@ func (c *Client) timeout() time.Duration {
 	return 30 * time.Second
 }
 
+// noRedirects is httpClient's default when HTTP is nil: never
+// http.DefaultClient, which would follow a redirect with the token.
+var noRedirects = &http.Client{CheckRedirect: refuseRedirect}
+
+func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
 func (c *Client) httpClient() *http.Client {
 	if c.HTTP != nil {
 		return c.HTTP
 	}
-	return http.DefaultClient
+	return noRedirects
 }
 
 // trackedBody reports once the transport has taken the whole body: from
@@ -311,14 +318,18 @@ func checkKeyboard(method string, m *InlineKeyboardMarkup) error {
 }
 
 // plainFallback runs send once; when Telegram refuses the HTML markup and
-// the caller opted in, it runs resend once with the visible text.
+// the caller opted in, it runs resend once with the visible text, or with
+// tags stripped from HTML that does not validate.
 func plainFallback(method string, optIn bool, parseMode, text string, send func() error, resend func(plain string) error) (string, error) {
 	err := send()
 	if err == nil || !optIn || parseMode != ParseModeHTML || !IsParseEntities(err) {
 		return "", err
 	}
 	plain, verr := VisibleText(text)
-	if verr != nil || strings.TrimSpace(plain) == "" {
+	if verr != nil {
+		plain = html.UnescapeString(htmlTagRE.ReplaceAllString(text, ""))
+	}
+	if strings.TrimSpace(plain) == "" {
 		return "", err
 	}
 	if rerr := resend(plain); rerr != nil {
@@ -345,12 +356,36 @@ func (c *Client) GetUpdates(ctx context.Context, p GetUpdatesParams) ([]Update, 
 	if err != nil {
 		return nil, err
 	}
-	var out []Update
+	var raws []json.RawMessage
 	extra := time.Duration(p.Timeout) * time.Second
-	if err := c.send(ctx, "getUpdates", extra, &payload{contentType: "application/json", data: body}, &out); err != nil {
+	if err := c.send(ctx, "getUpdates", extra, &payload{contentType: "application/json", data: body}, &raws); err != nil {
 		return nil, err
 	}
+	// One update this package cannot decode must not stall the batch:
+	// it comes back with its id and DecodeErr, for the caller to skip.
+	out := make([]Update, len(raws))
+	for i, raw := range raws {
+		if err := json.Unmarshal(raw, &out[i]); err != nil {
+			var id struct {
+				UpdateID *int64 `json:"update_id"`
+			}
+			if json.Unmarshal(raw, &id) != nil || id.UpdateID == nil {
+				return nil, fmt.Errorf("tg: getUpdates: update %d has no readable update_id", i)
+			}
+			out[i] = Update{UpdateID: *id.UpdateID, Raw: raw,
+				DecodeErr: fmt.Errorf("tg: update %d: %s", *id.UpdateID, decodeWhere(err))}
+		}
+	}
 	return out, nil
+}
+
+// decodeWhere names where an update failed to decode, never what it held.
+func decodeWhere(err error) string {
+	var typ *json.UnmarshalTypeError
+	if errors.As(err, &typ) && typ.Field != "" {
+		return "field " + typ.Field + " is not " + typ.Type.String()
+	}
+	return "undecodable"
 }
 
 // SendMessage sends a text message. With p.PlainFallback and HTML refused by

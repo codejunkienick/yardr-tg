@@ -34,6 +34,7 @@ func TestMarkdownRendersTelegramHTML(t *testing.T) {
 		{"<b>raw</b> & co", "&lt;b&gt;raw&lt;/b&gt; &amp; co"},
 		{`\*not italic\* and a\` + "\nbreak", "*not italic* and a\nbreak"},
 		{"**unclosed and *also", "**unclosed and *also"},
+		{"**успех** **СССР** **voilà** **😅** *х*", "<b>успех</b> <b>СССР</b> <b>voilà</b> <b>😅</b> <i>х</i>"},
 	}
 	for _, c := range cases {
 		got, err := Markdown(c.in)

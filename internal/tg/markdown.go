@@ -345,13 +345,18 @@ func closer(s string, i, k int, c byte) int {
 		}
 		run := e - j
 		ok := (k == 1 && run == 1) || (k == 2 && run >= 2)
-		if ok && j > i && !unicode.IsSpace(rune(s[j-1])) && (c != '_' || e == len(s) || !isWord(s[e])) {
+		if ok && j > i && !unicode.IsSpace(lastRune(s[:j])) && (c != '_' || e == len(s) || !isWord(s[e])) {
 			return e - k
 		}
 		j = e - 1
 	}
 	return -1
 }
+
+// firstRune and lastRune decode a whole rune: a lone byte of a multibyte
+// one may read as a space (0x85, 0xA0).
+func firstRune(s string) rune { r, _ := utf8.DecodeRuneInString(s); return r }
+func lastRune(s string) rune  { r, _ := utf8.DecodeLastRuneInString(s); return r }
 
 func isWord(b byte) bool { return b >= 0x80 || unicode.IsLetter(rune(b)) || unicode.IsDigit(rune(b)) }
 
@@ -452,7 +457,7 @@ func inline(s string, depth int, plain, inLink bool) (string, error) {
 			} else if run >= 2 {
 				k, tag = 2, "b"
 			}
-			opens := run >= k && i+k < len(s) && !unicode.IsSpace(rune(s[i+k])) &&
+			opens := run >= k && i+k < len(s) && !unicode.IsSpace(firstRune(s[i+k:])) &&
 				(c != '_' || i == 0 || !isWord(s[i-1]))
 			if opens && (c != '~' || run == 2) {
 				if end := closer(s, i+k, k, c); end > 0 {

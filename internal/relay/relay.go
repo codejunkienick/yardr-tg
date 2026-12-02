@@ -237,6 +237,9 @@ func (r *Relay) paired(chat tg.Chat, from *tg.User) bool {
 
 func (r *Relay) handle(ctx context.Context, u *tg.Update) error {
 	switch {
+	case u.DecodeErr != nil:
+		r.log.Warn("relay: undecodable update skipped", "update", u.UpdateID, "err", u.DecodeErr)
+		return nil
 	case u.CallbackQuery != nil:
 		return r.callback(ctx, u.UpdateID, u.CallbackQuery)
 	case u.Message != nil:

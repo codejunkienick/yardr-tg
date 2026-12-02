@@ -206,18 +206,27 @@ func TestEveryMethodHitsItsEndpoint(t *testing.T) {
 	}
 }
 
+func TestZeroClientRefusesRedirects(t *testing.T) { // a redirect would carry the token elsewhere
+	if f := (&Client{}).httpClient().CheckRedirect; f == nil || f(nil, nil) != http.ErrUseLastResponse {
+		t.Fatal("a Client without HTTP follows redirects")
+	}
+}
+
 func TestGetUpdatesLongPollOutlastsTheRequestTimeout(t *testing.T) {
 	f, c := newFake(t, func(r recorded, w http.ResponseWriter) {
 		time.Sleep(300 * time.Millisecond)
-		reply(w, 200, `{"ok":true,"result":[{"update_id":10,"message":{"message_id":1,"chat":{"id":42,"type":"private"},"date":1,"text":"hi"}},{"update_id":11,"some_future_kind":{}}]}`)
+		reply(w, 200, `{"ok":true,"result":[{"update_id":10,"message":{"message_id":1,"chat":{"id":42,"type":"private"},"date":1,"text":"hi"}},{"update_id":11,"some_future_kind":{}},{"update_id":12,"message":{"message_id":"s3cr3t"}}]}`)
 	})
 	c.RequestTimeout = 100 * time.Millisecond
 	ups, err := c.GetUpdates(context.Background(), GetUpdatesParams{Offset: 10, Timeout: 1, AllowedUpdates: []string{"message"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ups) != 2 || ups[0].Message.Text != "hi" || ups[1].UpdateID != 11 || !strings.Contains(string(ups[1].Raw), "some_future_kind") {
+	if len(ups) != 3 || ups[0].Message.Text != "hi" || ups[1].UpdateID != 11 || !strings.Contains(string(ups[1].Raw), "some_future_kind") {
 		t.Fatalf("updates %+v", ups)
+	}
+	if bad := ups[2]; bad.UpdateID != 12 || bad.DecodeErr == nil || bad.Message != nil || strings.Contains(bad.DecodeErr.Error(), "s3cr3t") {
+		t.Fatalf("undecodable update %+v", bad)
 	}
 	if got := f.seen()[0].JSON; got["offset"] != 10.0 || got["timeout"] != 1.0 {
 		t.Fatalf("getUpdates body %+v", got)
@@ -477,6 +486,10 @@ func TestParseEntitiesFallsBackToPlainOnceWhenOptedIn(t *testing.T) {
 	calls = f.seen()
 	if last := calls[len(calls)-1]; last.Fields["caption"] != "Tom & Jerry <3" || last.Fields["parse_mode"] != "" || last.Files["photo"] != "a.png:PNG" {
 		t.Fatalf("caption resend %+v", last)
+	}
+	queue(parse, okMessage(12)) // HTML that does not validate falls back with its tags stripped
+	if _, err := c.SendMessage(ctx, SendMessageParams{ChatID: 1, Text: "<b>Tom <x>&amp;</b> Jerry", ParseMode: ParseModeHTML, PlainFallback: true}); err != nil || f.seen()[len(f.seen())-1].JSON["text"] != "Tom & Jerry" {
+		t.Fatalf("invalid HTML fallback: %v", err)
 	}
 }
 

@@ -482,7 +482,7 @@ func ParseTimezone(name string) (*time.Location, error) {
 	if m := utcOffsetRE.FindStringSubmatch(name); m != nil {
 		h, _ := strconv.Atoi(m[2])
 		mm, _ := strconv.Atoi(m[3])
-		if h > 14 || mm > 59 {
+		if h > 14 || mm > 59 || (h == 14 && mm > 0) {
 			return nil, fail("timezone offset must be within ±14:00")
 		}
 		secs := h*3600 + mm*60

@@ -117,6 +117,9 @@ type Update struct {
 	CallbackQuery   *CallbackQuery          `json:"callback_query,omitempty"`
 	MessageReaction *MessageReactionUpdated `json:"message_reaction,omitempty"`
 	Raw             json.RawMessage         `json:"-"`
+	// DecodeErr is set, with only UpdateID and Raw, on an update getUpdates
+	// could not decode.
+	DecodeErr error `json:"-"`
 }
 
 // UnmarshalJSON keeps the raw object beside the decoded fields.

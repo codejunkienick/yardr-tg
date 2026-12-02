@@ -37,6 +37,16 @@ func TestReconcileDrawsWhatWasDecidedElsewhere(t *testing.T) {
 		c.Decision = &yard.CardDecision{Words: "not today", By: "nick"}
 	})
 	h.y.remove("move:yt-8")
+	h.tgf.mu.Lock()
+	h.tgf.down = true // an edit that may not have got through keeps a gone card's row open
+	h.tgf.mu.Unlock()
+	h.s.Reconcile(h.ctx())
+	h.tgf.mu.Lock()
+	h.tgf.down = false
+	h.tgf.mu.Unlock()
+	if r := h.row(move); r.State != store.CardOpen {
+		t.Fatalf("gone card closed on a 502: %+v", r)
+	}
 	if err := h.s.Reconcile(h.ctx()); err != nil {
 		t.Fatal(err)
 	}

@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -210,7 +211,7 @@ interval = 9999
 }
 
 func TestTimezone(t *testing.T) {
-	for in, offset := range map[string]int{"+05:00": 5 * 3600, "-03:30": -(3*3600 + 30*60), "UTC": 0, "+00:00": 0} {
+	for in, offset := range map[string]int{"+05:00": 5 * 3600, "-03:30": -(3*3600 + 30*60), "UTC": 0, "+00:00": 0, "-14:00": -14 * 3600} {
 		loc, err := ParseTimezone(in)
 		if err != nil {
 			t.Fatalf("%s: %v", in, err)
@@ -223,7 +224,7 @@ func TestTimezone(t *testing.T) {
 	if err != nil || loc.String() != "Asia/Yekaterinburg" {
 		t.Fatalf("iana: %v %v", loc, err)
 	}
-	for _, bad := range []string{"", "Local", "Mars/Olympus", "+15:00", "+05:60", "05:00", "../../etc/passwd", "+5:00"} {
+	for _, bad := range []string{"", "Local", "Mars/Olympus", "+15:00", "+14:01", "-14:59", "+05:60", "05:00", "../../etc/passwd", "+5:00"} {
 		if _, err := ParseTimezone(bad); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
@@ -518,6 +519,10 @@ func TestIsProtectedPath(t *testing.T) {
 		if !IsProtectedPath(p) {
 			t.Errorf("%q not protected", p)
 		}
+	}
+	t.Setenv("HOME", "") // without HOME the passwd home is still guarded
+	if u, err := user.Current(); err == nil && !IsProtectedPath(filepath.Join(u.HomeDir, ".ssh/absent")) {
+		t.Error("home .ssh not protected without HOME")
 	}
 }
 

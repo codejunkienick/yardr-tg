@@ -96,6 +96,14 @@ func TestRendersEveryKindFromItsJSON(t *testing.T) {
 	}
 }
 
+func TestPutAsideCardShowsItsReturn(t *testing.T) {
+	c := askCard()
+	c.State, c.Decision = "put aside", &yard.CardDecision{ReturnAt: &t0}
+	if vis, _, _ := shown(t, newHarness(t), c); !strings.Contains(vis, "⏳ Put aside\nBack at 2026-12-02 12:00 UTC\n\nReply") {
+		t.Fatalf("put aside card:\n%s", vis)
+	}
+}
+
 func TestRendersRussian(t *testing.T) {
 	h := newHarness(t, func(o *Options) { o.Lang = "ru" })
 	vis, buttons, _ := shown(t, h, askCard())

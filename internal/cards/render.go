@@ -176,6 +176,9 @@ func (s *Service) text(c *yard.Card, p *pending, k caps) (string, bool) {
 	}
 
 	if live(c) {
+		if c.State == stateAside {
+			add(s.outcome(c)...) // put aside, and until when
+		}
 		add(s.hints(c, p)...)
 	} else {
 		add(s.outcome(c)...)

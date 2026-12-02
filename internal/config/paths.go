@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -80,18 +81,28 @@ var (
 // the bridge: credentials, keys, bridge settings and SQLite files, by its
 // written and its resolved (symlink-free) form. It fails closed: an empty,
 // relative or ..-bearing path, a dangling symlink, an unresolvable path and
-// a file with more than one hard link are all protected.
+// a file with more than one hard link are all protected, and so is every
+// path while the home directory is unknown.
 func IsProtectedPath(path string) bool {
-	home, _ := os.UserHomeDir()
-	return isProtected(path, home, nil)
+	return isProtected(path, homeDir(), nil)
 }
 
 // IsProtectedPath is the package check plus this yard's own secret files,
 // settings file and state directory database, matched through aliases and
 // hard links.
 func (c *Config) IsProtectedPath(path string) bool {
-	home, _ := os.UserHomeDir()
-	return isProtected(path, home, c.protectedFiles())
+	return isProtected(path, homeDir(), c.protectedFiles())
+}
+
+// homeDir is $HOME, else the passwd entry's home; empty when neither is known.
+func homeDir() string {
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return home
+	}
+	if u, err := user.Current(); err == nil && filepath.IsAbs(u.HomeDir) {
+		return u.HomeDir
+	}
+	return ""
 }
 
 func (c *Config) protectedFiles() []string {
@@ -122,7 +133,7 @@ func (c *Config) allPicks() []SwitchPick {
 }
 
 func isProtected(path, home string, files []string) bool {
-	if path == "" || !filepath.IsAbs(path) || strings.ContainsRune(path, 0) {
+	if home == "" || path == "" || !filepath.IsAbs(path) || strings.ContainsRune(path, 0) {
 		return true
 	}
 	for _, part := range strings.Split(path, string(filepath.Separator)) {
@@ -135,10 +146,8 @@ func isProtected(path, home string, files []string) bool {
 	if err != nil {
 		return true
 	}
-	if home != "" {
-		if rh, err := resolve(home); err == nil {
-			home = rh
-		}
+	if rh, err := resolve(home); err == nil {
+		home = rh
 	}
 	for _, p := range []string{clean, resolved} {
 		if matchesDenylist(p, home) {

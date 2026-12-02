@@ -182,7 +182,7 @@ func (s *Service) openRows(ctx context.Context, id string) ([]store.Card, error)
 }
 
 // closeGone takes the buttons off messages of a card the yard no longer
-// has, and closes them.
+// has, and closes them; one whose edit did not get through stays open.
 func (s *Service) closeGone(ctx context.Context, rows []store.Card) error {
 	var first error
 	for _, row := range rows {
@@ -192,6 +192,9 @@ func (s *Service) closeGone(ctx context.Context, rows []store.Card) error {
 				Text: tg.EscapeHTML(s.cat.T("cards.notice.gone", nil)), ParseMode: tg.ParseModeHTML})
 			if err != nil && first == nil {
 				first = err
+			}
+			if err != nil && !refused(err) {
+				continue // as redraw: open for the next reconcile to strip
 			}
 		}
 		if _, err := s.st.CloseCardMessage(ctx, row.MessageID, nil, s.opts.Now()); err != nil && first == nil {

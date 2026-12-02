@@ -67,6 +67,7 @@ var HTMLLinkSchemes = map[string]bool{"http": true, "https": true, "tg": true}
 
 var (
 	htmlTokenRE   = regexp.MustCompile(`<[^<>]*>|&[^&;<>\s]*;?|[<>]`)
+	htmlTagRE     = regexp.MustCompile(`<[^<>]*>`)
 	htmlOpenRE    = regexp.MustCompile(`^<([a-z][a-z-]*)((?:\s+[a-z]+(?:="[^"<>]*")?)*)\s*>$`)
 	htmlCloseRE   = regexp.MustCompile(`^</([a-z][a-z-]*)\s*>$`)
 	htmlAttrRE    = regexp.MustCompile(`\s+([a-z]+)(?:="([^"<>]*)")?`)

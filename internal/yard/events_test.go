@@ -392,30 +392,35 @@ func TestStreamCloseSubscription(t *testing.T) {
 	var kept, gone recorder
 	block := make(chan struct{})
 	s.Subscribe("kept", kept.take)
-	sub := s.Subscribe("gone", func(cx context.Context, e Event) {
-		gone.take(cx, e)
-		if e.Seq == 2 {
-			select {
-			case <-block:
-			case <-cx.Done():
+	var subs []*Subscription
+	for range 8 { // closed with an event queued, each had an even chance to take it
+		subs = append(subs, s.Subscribe("gone", func(cx context.Context, e Event) {
+			gone.take(cx, e)
+			if e.Seq == 2 {
+				select {
+				case <-block:
+				case <-cx.Done():
+				}
 			}
-		}
-	})
+		}))
+	}
 	runStream(t, s)
 	feed <- ev(1)
 	feed <- ev(2)
-	eventually(t, "both took 2", func() bool { return len(kept.got()) == 2 && len(gone.got()) == 2 })
+	eventually(t, "all took 2", func() bool { return len(kept.got()) == 2 && len(gone.got()) == 16 })
 	if v := cursorOf(t, st); v != 1 {
 		t.Fatalf("cursor %d while a subscriber is on 2", v)
 	}
-	sub.Close()
-	eventually(t, "cursor 2", func() bool { return cursorOf(t, st) == 2 })
-	close(block)
 	feed <- ev(3)
-	eventually(t, "kept took 3", func() bool { return len(kept.got()) == 3 })
+	eventually(t, "3 queued for all", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.dispatched == 3 })
+	for _, sub := range subs {
+		sub.Close()
+	}
 	eventually(t, "cursor 3", func() bool { return cursorOf(t, st) == 3 })
-	if len(gone.got()) != 2 {
-		t.Fatalf("closed subscriber took %v", gone.got())
+	close(block)
+	time.Sleep(20 * time.Millisecond) // let the released handlers loop
+	if len(gone.got()) != 16 {
+		t.Fatalf("closed subscribers took %v", gone.got())
 	}
 }
 

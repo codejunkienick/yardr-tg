@@ -357,22 +357,23 @@ func (s *Store) RecordTopic(ctx context.Context, name string, threadID int64, cr
 		return errors.New("store: topic needs a name, a positive thread id and a crew")
 	}
 	return s.tx(ctx, func(tx *sql.Tx) error {
+		fold := foldTopic(name)
 		held, err := scanTopic(tx.QueryRowContext(ctx, `SELECT `+topicCols+` FROM topics
-			WHERE kind = 'configured' AND name = ? COLLATE NOCASE`, name))
+			WHERE kind = 'configured' AND name_fold = ?`, fold))
 		if err == nil && held.ThreadID != threadID {
 			return ErrTopicNameTaken
 		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 		other, err := scanTopic(tx.QueryRowContext(ctx, `SELECT `+topicCols+` FROM topics WHERE thread_id = ?`, threadID))
-		if err == nil && (other.Kind != TopicConfigured || !strings.EqualFold(other.Name, name)) {
+		if err == nil && (other.Kind != TopicConfigured || foldTopic(other.Name) != fold) {
 			return ErrThreadTaken
 		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO topics (`+topicCols+`) VALUES (?, ?, 'configured', ?, 0, ?, ?)
+		_, err = tx.ExecContext(ctx, `INSERT INTO topics (`+topicCols+`, name_fold) VALUES (?, ?, 'configured', ?, 0, ?, ?, ?)
 			ON CONFLICT (thread_id) DO UPDATE SET crew = excluded.crew, updated_at = excluded.updated_at`,
-			threadID, name, crew, ms(now), ms(now))
+			threadID, name, crew, ms(now), ms(now), fold)
 		return err
 	})
 }
@@ -417,7 +418,7 @@ func (s *Store) TopicByThread(ctx context.Context, threadID int64) (Topic, bool,
 // ConfiguredTopic is the configured topic of a name, ignoring case.
 func (s *Store) ConfiguredTopic(ctx context.Context, name string) (Topic, bool, error) {
 	t, err := scanTopic(s.db.QueryRowContext(ctx, `SELECT `+topicCols+` FROM topics
-		WHERE kind = 'configured' AND name = ? COLLATE NOCASE`, name))
+		WHERE kind = 'configured' AND name_fold = ?`, foldTopic(name)))
 	ok, err := found(err)
 	return t, ok, err
 }

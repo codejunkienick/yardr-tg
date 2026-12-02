@@ -70,7 +70,7 @@ func TestOpenWALPragmasAndSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	s2.db.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&versions)
-	if versions != SchemaVersion() || SchemaVersion() != 3 {
+	if versions != SchemaVersion() || SchemaVersion() != 4 {
 		t.Fatalf("schema_migrations rows after reopen %d", versions)
 	}
 	// A newer schema than this binary knows is refused.
@@ -304,6 +304,9 @@ func TestTopics(t *testing.T) {
 	s.DeleteTopic(ctx, 20)
 	if _, ok, _ := s.TopicByThread(ctx, 20); ok {
 		t.Fatal("topic not deleted")
+	}
+	if err := s.RecordTopic(ctx, "Отчёты", 12, "x", t0); err != nil || !errors.Is(s.RecordTopic(ctx, "ОТЧЁТЫ", 13, "x", t0), ErrTopicNameTaken) {
+		t.Fatalf("cyrillic name not folded: %v", err)
 	}
 	if err := s.RecordTopic(ctx, "x", 0, "c", t0); err == nil {
 		t.Fatal("thread 0 accepted")
@@ -556,7 +559,8 @@ func TestMigratesAV1DatabaseToCardButtons(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO cards (message_id, card_id, kind, conversation_id, state, created_at, updated_at)
-		VALUES (7, 'ask:b:1', 'ask', '42', 'open', 0, 0)`); err != nil {
+		VALUES (7, 'ask:b:1', 'ask', '42', 'open', 0, 0); INSERT INTO topics (thread_id, name, kind, crew, created_at, updated_at)
+		VALUES (5, 'Отчёты', 'configured', 'old', 0, 1), (6, 'отчёты', 'configured', 'new', 0, 2)`); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
@@ -568,6 +572,9 @@ func TestMigratesAV1DatabaseToCardButtons(t *testing.T) {
 	c, ok, err := s.CardByMessage(ctx, 7)
 	if err != nil || !ok || c.Guard != "" || c.CardID != "ask:b:1" {
 		t.Fatalf("v1 card after v2: %+v %v %v", c, ok, err)
+	}
+	if got, _, _ := s.ConfiguredTopic(ctx, "ОТЧЁТЫ"); got.ThreadID != 6 {
+		t.Fatalf("v4 kept not the newer of two Unicode-folded topics: %+v", got)
 	}
 	if err := s.PutCardButtons(ctx, 7, []CardButton{{Token: "tttttttttttttttttttttt", ChatID: 42, MessageID: 7, CardID: "ask:b:1", Verb: "pick"}}, t0); err != nil {
 		t.Fatal(err)

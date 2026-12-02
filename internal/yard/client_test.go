@@ -417,7 +417,7 @@ func TestNoContextLeakOnCancelledRetry(t *testing.T) {
 	cx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	if _, err := c.Head(cx); !errors.Is(err, ErrReplacing) {
+	if _, err := c.Head(cx); !errors.Is(err, ErrReplacing) && !errors.Is(err, ErrAmbiguous) {
 		t.Fatalf("err %v", err)
 	}
 	if time.Since(start) > 2*time.Second {

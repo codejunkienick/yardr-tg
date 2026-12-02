@@ -356,9 +356,15 @@ func (rs *ReadStates) offer(ctx context.Context) {
 	}
 }
 
+// sendOffer offers a nudge on row's message unless, read again under
+// rs.mu, a step moved it on since offer listed it.
 func (rs *ReadStates) sendOffer(ctx context.Context, row store.ReadState, now time.Time) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
+	row, ok, err := rs.r.st.ReadStateOf(ctx, row.MessageID)
+	if err != nil || !ok || row.State != store.ReadLanded || row.Offer != store.OfferNone {
+		return
+	}
 	mid := strconv.FormatInt(row.MessageID, 10)
 	key := "readstate:offer:" + mid
 	if _, reserved, err := rs.r.st.ReserveDelivery(ctx, key, "offer:"+mid, now); err != nil || !reserved {

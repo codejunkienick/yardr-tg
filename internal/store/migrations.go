@@ -4,15 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 )
 
-// migration is one schema version; its statements run in one transaction
-// with the schema_migrations row that records it.
+// migration is one schema version; its statements, then fill, run in one
+// transaction with the schema_migrations row that records it.
 type migration struct {
 	version int
 	name    string
 	stmts   []string
+	fill    func(context.Context, *sql.Tx) error
 }
 
 // Timestamps are Unix milliseconds (UTC). Every table but schema_migrations
@@ -153,7 +155,63 @@ var migrations = []migration{{
 		`ALTER TABLE read_states ADD COLUMN thread_id INTEGER NOT NULL DEFAULT 0`,
 		`CREATE INDEX read_states_open ON read_states (state) WHERE state != 'done'`,
 	},
+}, {
+	version: 4,
+	name:    "topic name fold",
+	stmts: []string{
+		// A configured topic's name folded as config folds it (Unicode,
+		// where COLLATE NOCASE folds ASCII only): what names match and
+		// conflict by.
+		`ALTER TABLE topics ADD COLUMN name_fold TEXT`,
+		`DROP INDEX topics_configured_name`,
+		`CREATE UNIQUE INDEX topics_configured_fold ON topics (name_fold) WHERE kind = 'configured'`,
+	},
+	fill: foldTopicNames,
 }}
+
+// foldTopic is the key configured topic names match and conflict by.
+func foldTopic(name string) string { return strings.ToLower(name) }
+
+// foldTopicNames fills name_fold; of configured topics whose names only
+// Unicode folding makes equal, the latest updated keeps the name and the
+// rest become auto topics of their crew.
+func foldTopicNames(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `SELECT thread_id, name FROM topics WHERE kind = 'configured'
+		ORDER BY updated_at DESC, thread_id DESC`)
+	if err != nil {
+		return err
+	}
+	type topic struct {
+		thread int64
+		name   string
+	}
+	var all []topic
+	for rows.Next() {
+		var t topic
+		if err := rows.Scan(&t.thread, &t.name); err != nil {
+			rows.Close()
+			return err
+		}
+		all = append(all, t)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, t := range all {
+		fold := foldTopic(t.name)
+		q, args := `UPDATE topics SET name_fold = ? WHERE thread_id = ?`, []any{fold, t.thread}
+		if seen[fold] {
+			q, args = `UPDATE topics SET kind = 'auto' WHERE thread_id = ?`, []any{t.thread}
+		}
+		seen[fold] = true
+		if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // SchemaVersion is the newest schema this binary knows.
 func SchemaVersion() int { return migrations[len(migrations)-1].version }
@@ -201,6 +259,11 @@ func apply(ctx context.Context, db *sql.DB, m migration, now time.Time) error {
 	for i, stmt := range m.stmts {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("store: migration v%d (%s) statement %d: %w", m.version, m.name, i+1, err)
+		}
+	}
+	if m.fill != nil {
+		if err := m.fill(ctx, tx); err != nil {
+			return fmt.Errorf("store: migration v%d (%s) fill: %w", m.version, m.name, err)
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)`,

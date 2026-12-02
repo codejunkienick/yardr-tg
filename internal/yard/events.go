@@ -69,6 +69,7 @@ type Subscription struct {
 	q    chan Event
 	stop chan struct{}
 	once sync.Once
+	gate sync.Mutex    // orders Close against a call about to start
 	done atomic.Uint64 // the last seq fn returned for
 }
 
@@ -109,7 +110,7 @@ func (s *Stream) Subscribe(name string, fn Handler) *Subscription {
 	return sub
 }
 
-// Close removes the subscriber; it takes no event after.
+// Close removes the subscriber; no handler call starts after it returns.
 func (sub *Subscription) Close() {
 	sub.once.Do(func() {
 		s := sub.s
@@ -121,7 +122,9 @@ func (sub *Subscription) Close() {
 			}
 		}
 		s.mu.Unlock()
+		sub.gate.Lock()
 		close(sub.stop)
+		sub.gate.Unlock()
 		s.commit()
 	})
 }
@@ -139,6 +142,16 @@ func (s *Stream) start(sub *Subscription) {
 			case <-sub.stop:
 				return
 			case e := <-sub.q:
+				// select picks at random among ready cases: a closed
+				// subscription with events queued must take none of them.
+				sub.gate.Lock()
+				select {
+				case <-sub.stop:
+					sub.gate.Unlock()
+					return
+				default:
+				}
+				sub.gate.Unlock()
 				sub.fn(ctx, e)
 				if ctx.Err() != nil {
 					return // fn may have given up on e: a restart gives it again
