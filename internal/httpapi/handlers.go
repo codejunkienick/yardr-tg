@@ -11,9 +11,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"yardr-tg/internal/cards"
+	"yardr-tg/internal/commands"
 	"yardr-tg/internal/config"
+	"yardr-tg/internal/hubs"
 	"yardr-tg/internal/i18n"
 	"yardr-tg/internal/media"
 	"yardr-tg/internal/relay"
@@ -135,15 +138,72 @@ func (s *Server) apiSend(ctx context.Context, req request, keyHeader string) (an
 	if o.replyTo, err = req.positive("reply_to"); err != nil {
 		return nil, err
 	}
-	if keyboard(req["keyboard"]) {
-		// Agent keyboards (legacy ask:/act: buttons) are not served: a
-		// decision goes out as a native card through /v1/card.
-		return receipt{Conversation: rt.Conversation, Reason: "invalid_keyboard", FailureKind: permanent}, nil
-	}
 	if o.files, err = attachments(req); err != nil {
 		return nil, err
 	}
+	if keyboard(req["keyboard"]) {
+		if reason := s.agentKeyboard(&o, req["keyboard"]); reason != "" {
+			return receipt{Conversation: rt.Conversation, Reason: reason, FailureKind: permanent}, nil
+		}
+	}
 	return s.send(ctx, o), nil
+}
+
+// agentKeyboard reads an agent's keyboard into o: its buttons are ask: or
+// act: buttons of this very send (relay.AskID of its key) or a [[command]]'s
+// callback prefix; any other data, the bridge's own prefixes among it, is
+// foreign_callback_data. A keyboard goes on text, one photo or one
+// document, never on an album, a video, a voice note or a video note.
+func (s *Server) agentKeyboard(o *outbound, v any) string {
+	if text, ok := v.(string); ok && json.Unmarshal([]byte(text), &v) != nil {
+		return "invalid_keyboard"
+	}
+	rows, reason := commands.Rows(v)
+	if reason != "" {
+		return reason
+	}
+	if len(o.files) > 1 || len(o.files) == 1 && o.files[0].Kind != tg.KindPhoto && o.files[0].Kind != tg.KindDocument {
+		return "invalid_keyboard"
+	}
+	seen, id := map[string]bool{}, relay.AskID(o.key)
+	for _, row := range rows {
+		for _, b := range row {
+			if seen[b.CallbackData] {
+				return "invalid_keyboard"
+			}
+			seen[b.CallbackData] = true
+			prefix, bid, choice, ok := relay.SplitChoice(b.CallbackData)
+			switch {
+			case strings.HasPrefix(b.CallbackData, relay.AskPrefix) || strings.HasPrefix(b.CallbackData, relay.ActPrefix):
+				// The label (and an action's choice) is a field of the line the
+				// yard is told: it may not break or fake one.
+				if !ok || bid != id || breaksLine(b.Text) || prefix == relay.ActPrefix && breaksLine(choice) {
+					return "invalid_keyboard"
+				}
+				o.asks = appendOption(o.asks, prefix+bid, b)
+			case commands.ForCallback(s.cfg, b.CallbackData) == nil:
+				return "foreign_callback_data"
+			}
+		}
+	}
+	o.keyboard = &tg.InlineKeyboardMarkup{InlineKeyboard: rows}
+	return ""
+}
+
+func breaksLine(v string) bool {
+	return strings.ContainsAny(v, "|]") || strings.ContainsFunc(v, func(r rune) bool {
+		return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' || r == '\u0085'
+	})
+}
+
+func appendOption(asks []store.AgentAsk, id string, b tg.InlineKeyboardButton) []store.AgentAsk {
+	for i := range asks {
+		if asks[i].ID == id {
+			asks[i].Options = append(asks[i].Options, store.AskOption{Text: b.Text, Data: b.CallbackData})
+			return asks
+		}
+	}
+	return append(asks, store.AgentAsk{ID: id, Options: []store.AskOption{{Text: b.Text, Data: b.CallbackData}}})
 }
 
 // keyboard reports whether a request carries a keyboard: rows as a list
@@ -270,6 +330,9 @@ func (s *Server) apiTell(ctx context.Context, req request, keyHeader string) (an
 	rt, err := s.route(ctx, req)
 	if err != nil {
 		return nil, err
+	}
+	if !s.wholeMail(ctx, rt) {
+		return nil, &unavailable{}
 	}
 	native := askNativeRE.MatchString(given)
 	askWorded := askSingleRE.MatchString(title) || askBatchRE.MatchString(title) || (native && askKeyedRE.MatchString(title))
@@ -518,6 +581,62 @@ func (s *Server) apiAskCard(ctx context.Context, req request, keyHeader string) 
 		return nil, refuse("ask-card requires a positive ask number")
 	}
 	return s.publish(ctx, req, keyHeader, "ask-card", cards.AskCardID(bead, uint64(n)))
+}
+
+// apiSidingCard is /v1/siding-card: a card of a depot's sidings, their
+// waiting beads and a Fold button where a fold can run, once under key.
+func (s *Server) apiSidingCard(ctx context.Context, req request, keyHeader string) (any, error) {
+	if err := req.only("siding-card", "depot", "flow", "stage", "group", "topic", "conversation", "silent", "key"); err != nil {
+		return nil, err
+	}
+	var sel [4]string
+	for i, name := range []string{"depot", "flow", "stage", "group"} {
+		v, err := req.str(name)
+		if err != nil || (v != "" || i == 0) && !beadRE.MatchString(v) {
+			return nil, refuse("siding-card requires a valid %s", name)
+		}
+		sel[i] = v
+	}
+	key, _ := req.str("key")
+	if key == "" {
+		key = keyHeader
+	}
+	if !cardKeyRE.MatchString(key) {
+		return nil, refuse("siding-card requires an idempotency key")
+	}
+	if err := reservedKey(key); err != nil {
+		return nil, err
+	}
+	rt, err := s.route(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	silent, err := req.flag("silent")
+	if err != nil {
+		return nil, err
+	}
+	if s.hubs == nil {
+		return receipt{Conversation: rt.Conversation, Reason: "operator_not_configured", FailureKind: permanent}, nil
+	}
+	mid, already, err := s.hubs.SidingCard(ctx, hubs.SidingRequest{Depot: sel[0], Flow: sel[1], Stage: sel[2], Group: sel[3],
+		Thread: rt.Thread, Silent: silent, Key: key})
+	var ce *yard.CallError
+	var r receipt
+	switch {
+	case err == nil:
+		r = receipt{Delivered: true, MessageID: strconv.FormatInt(mid, 10), Already: already}
+		s.relay.Reads().Sent(rt.Conversation)
+	case errors.Is(err, hubs.ErrAmbiguous):
+		r = receipt{Reason: reasonAmbiguous, FailureKind: permanent}
+	case errors.Is(err, store.ErrFingerprintMismatch):
+		r = receipt{Reason: "idempotency_key_conflict", FailureKind: permanent}
+	case errors.As(err, &ce):
+		r = receipt{Reason: "yard_refused", FailureKind: permanent}
+	default:
+		r = cardReceipt(err)
+	}
+	r.Conversation = rt.Conversation
+	return r, nil
 }
 
 func (s *Server) publish(ctx context.Context, req request, keyHeader, what, id string) (any, error) {

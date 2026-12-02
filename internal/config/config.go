@@ -51,8 +51,9 @@ var (
 	englishOnlyRE = regexp.MustCompile(`\.en(?:-|$)`)
 )
 
-// Callback prefixes the bridge always owns; a [[command]] prefix may not overlap one.
-var reservedPrefixes = []string{"ask:", "act:", "runask:", "askcard:", "siding:"}
+// Callback prefixes the bridge always owns, native cards' (cb1:) and read
+// state offers' (rs1:) among them; a [[command]] prefix may not overlap one.
+var reservedPrefixes = []string{"ask:", "act:", "runask:", "askcard:", "siding:", "cb1:", "rs1:"}
 
 // Config is one yard's validated settings. Paths are absolute with ~ expanded.
 type Config struct {

@@ -229,7 +229,7 @@ func (s *Service) verbs() map[string]handler {
 		verbCrewList: s.tapCrewList, verbCrewOpen: s.tapCrewOpen, verbCrewPick: s.tapCrewPick, verbCrewForce: s.tapCrewForce,
 		verbNudgeList: s.tapNudgeList, verbNudgePick: s.tapNudgePick, verbNudgeSend: s.tapNudgeSend,
 		verbNudgeWords: s.tapNudgeWords, verbNudgeCancel: s.tapNudgeCancel,
-		verbQuota: s.tapQuota,
+		verbQuota: s.tapQuota, verbSidingFold: s.tapSidingFold, verbSidingLeave: s.tapSidingLeave,
 	}
 }
 
@@ -295,20 +295,26 @@ func (s *Service) markup(rows [][]button, chat, message int64) (*tg.InlineKeyboa
 
 // send draws v as a new message, a reply to replyTo where it is set.
 func (s *Service) send(ctx context.Context, chat, thread, replyTo int64, v view) error {
+	_, err := s.sendView(ctx, chat, thread, replyTo, false, v)
+	return err
+}
+
+// sendView is send, silent where asked, answering the message sent.
+func (s *Service) sendView(ctx context.Context, chat, thread, replyTo int64, silent bool, v view) (*tg.Message, error) {
 	kb, bs := s.markup(v.rows, chat, 0)
 	p := tg.SendMessageParams{ChatID: chat, MessageThreadID: thread, Text: v.text(), ParseMode: tg.ParseModeHTML,
-		LinkPreviewOptions: &tg.LinkPreviewOptions{IsDisabled: true}, ReplyMarkup: kb}
+		LinkPreviewOptions: &tg.LinkPreviewOptions{IsDisabled: true}, ReplyMarkup: kb, DisableNotification: silent}
 	if replyTo > 0 {
 		p.ReplyParameters = &tg.ReplyParameters{MessageID: replyTo, AllowSendingWithoutReply: true}
 	}
 	m, err := s.bot.SendMessage(ctx, p)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for i := range bs {
 		bs[i].MessageID = m.MessageID
 	}
-	return s.st.PutCardButtons(ctx, m.MessageID, bs, s.now())
+	return m, s.st.PutCardButtons(ctx, m.MessageID, bs, s.now())
 }
 
 // show redraws m as v in place. A message Telegram says shows v already

@@ -48,9 +48,20 @@ type fakes struct {
 	nextID   int64
 	updates  chan []map[string]any
 	events   chan string
-	conflict atomic.Bool // getUpdates answers 409
-	cut      atomic.Bool // sendMessage drops the connection unanswered
-	card     string      // GetCard's and Cards' card, JSON
+	conflict atomic.Bool       // getUpdates answers 409
+	cut      atomic.Bool       // sendMessage drops the connection unanswered
+	card     string            // GetCard's and Cards' card, JSON
+	results  map[string]string // yard.sock results by method, JSON
+}
+
+// answer sets the yard's result for method.
+func (f *fakes) answer(method, result string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.results == nil {
+		f.results = map[string]string{}
+	}
+	f.results[method] = result
 }
 
 func (f *fakes) record(method string, body map[string]any) {
@@ -151,8 +162,12 @@ func (f *fakes) yard(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	method := strings.TrimPrefix(r.URL.Path, "/call/")
-	var body map[string]any
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	var raw any
+	_ = json.NewDecoder(r.Body).Decode(&raw)
+	body, ok := raw.(map[string]any)
+	if !ok {
+		body = map[string]any{"args": raw} // a positional call
+	}
 	f.record("yard."+method, body)
 	result := "null"
 	switch method {
@@ -167,6 +182,11 @@ func (f *fakes) yard(w http.ResponseWriter, r *http.Request) {
 	case "NudgeSession":
 		result = `{"id":"n1","text":"","by":"nick","at":"2026-12-01T10:00:00Z","state":"queued"}`
 	}
+	f.mu.Lock()
+	if r, ok := f.results[method]; ok {
+		result = r
+	}
+	f.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	io.WriteString(w, `{"result":`+result+`}`)
 }
@@ -264,8 +284,12 @@ name = "Ops"
 	if err != nil {
 		t.Fatal(err)
 	}
-	api, err := httpapi.New(httpapi.Options{Config: cfg, Secret: secret, Bot: bot, Store: st, Relay: rel, Cards: svc})
+	api, err := httpapi.New(httpapi.Options{Config: cfg, Secret: secret, Bot: bot, Store: st, Relay: rel, Cards: svc,
+		Yard: yc, Hubs: hub})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.StartPeerMail(ctx, stream); err != nil {
 		t.Fatal(err)
 	}
 	b := &bridge{fakes: f, cfg: cfg, st: st, relay: rel, api: httptest.NewServer(api.Handler()), done: make(chan error, 1)}

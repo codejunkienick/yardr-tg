@@ -1,6 +1,7 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os/exec"
@@ -13,8 +14,8 @@ import (
 // open (a grandchild holding them) before its group is killed.
 const procWaitDelay = 2 * time.Second
 
-// errOverflow is a child that printed more than its stdout cap.
-var errOverflow = errors.New("output too large")
+// ErrOverflow is a child that printed more than its stdout cap.
+var ErrOverflow = errors.New("output too large")
 
 // fenceError is a CPU list that could not be applied to a child.
 type fenceError struct{ msg string }
@@ -29,6 +30,7 @@ type procSpec struct {
 	dir       string
 	cpus      []int // fence; nil runs plain
 	fence     bool  // nice 10 and I/O level 7 even without cpus
+	stdin     []byte
 	stdoutCap int
 	stderrCap int
 }
@@ -42,7 +44,7 @@ type procResult struct {
 // runProc runs one child in its own process group until it exits or ctx
 // ends. On ctx's end, a stdout overrun or pipes left open past
 // procWaitDelay, the whole group is killed. It returns ctx's error on its
-// end, errOverflow on an overrun, a *fenceError, or the start error; a
+// end, ErrOverflow on an overrun, a *fenceError, or the start error; a
 // non-zero exit is a result, not an error.
 func runProc(ctx context.Context, p procSpec) (procResult, error) {
 	runCtx, cancel := context.WithCancel(ctx)
@@ -53,6 +55,9 @@ func runProc(ctx context.Context, p procSpec) (procResult, error) {
 	cmd.Env = p.env
 	cmd.Dir = p.dir
 	cmd.Stdout, cmd.Stderr = out, errTail
+	if p.stdin != nil {
+		cmd.Stdin = bytes.NewReader(p.stdin)
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return killGroup(cmd.Process.Pid) }
 	cmd.WaitDelay = procWaitDelay
@@ -76,9 +81,18 @@ func runProc(ctx context.Context, p procSpec) (procResult, error) {
 	case ctx.Err() != nil:
 		return res, ctx.Err()
 	case out.overflowed():
-		return res, errOverflow
+		return res, ErrOverflow
 	}
 	return res, nil
+}
+
+// RunHandler runs argv (never a shell) with stdin, exactly env and dir, in
+// its own process group, until it exits or ctx ends; the group is killed at
+// ctx's end or past stdoutCap bytes of stdout (ErrOverflow). Its stderr is
+// dropped. A non-zero exit is the exit code, not an error.
+func RunHandler(ctx context.Context, argv, env []string, dir string, stdin []byte, stdoutCap int) ([]byte, int, error) {
+	res, err := runProc(ctx, procSpec{argv: argv, env: env, dir: dir, stdin: stdin, stdoutCap: stdoutCap})
+	return res.stdout, res.exitCode, err
 }
 
 func killGroup(pid int) error {

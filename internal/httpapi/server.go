@@ -22,9 +22,11 @@ import (
 
 	"yardr-tg/internal/cards"
 	"yardr-tg/internal/config"
+	"yardr-tg/internal/hubs"
 	"yardr-tg/internal/relay"
 	"yardr-tg/internal/store"
 	"yardr-tg/internal/tg"
+	"yardr-tg/internal/yard"
 )
 
 // MaxBody is the request bound (the Python bridge's YARD_API_MAX_BODY).
@@ -39,6 +41,8 @@ type Options struct {
 	Store  *store.Store
 	Relay  *relay.Relay
 	Cards  *cards.Service
+	Yard   *yard.Client  // nil without [yardr] home and operator
+	Hubs   *hubs.Service // nil without [yardr] home and operator
 	Log    *slog.Logger
 	Now    func() time.Time
 }
@@ -51,6 +55,8 @@ type Server struct {
 	st     *store.Store
 	relay  *relay.Relay
 	cards  *cards.Service
+	yard   *yard.Client
+	hubs   *hubs.Service
 	log    *slog.Logger
 	now    func() time.Time
 
@@ -72,7 +78,7 @@ func New(o Options) (*Server, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &Server{cfg: o.Config, secret: o.Secret, bot: o.Bot, st: o.Store, relay: o.Relay, cards: o.Cards,
+	return &Server{cfg: o.Config, secret: o.Secret, bot: o.Bot, st: o.Store, relay: o.Relay, cards: o.Cards, yard: o.Yard, hubs: o.Hubs,
 		log: o.Log, now: o.Now, pins: map[string]*sync.Mutex{}}, nil
 }
 
@@ -133,6 +139,7 @@ func (s *Server) Handler() http.Handler {
 		"/v1/send": s.apiSend, "/v1/tell": s.apiTell, "/v1/posted": s.apiPosted, "/v1/read": s.apiRead,
 		"/v1/react": s.apiReact, "/v1/pin": s.apiPin, "/v1/unpin": s.apiUnpin, "/v1/ask-close": s.apiAskClose,
 		"/v1/card": s.apiCard, "/v1/run-ask": s.apiAskCard, "/v1/ask-card": s.apiAskCard,
+		"/v1/siding-card": s.apiSidingCard,
 	}
 	gets := map[string]bool{"/v1/posted": true, "/v1/read": true}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

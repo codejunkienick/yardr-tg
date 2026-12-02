@@ -61,6 +61,8 @@ type outbound struct {
 	textOptions bool
 	replyTo     int64
 	files       []file
+	keyboard    *tg.InlineKeyboardMarkup
+	asks        []store.AgentAsk // the ask: and act: ids the keyboard carries
 }
 
 // optionLineRE is one lettered option line of the visible text: a bullet,
@@ -80,35 +82,6 @@ func offersOptions(visible string) bool {
 	return seen["A"] && seen["B"]
 }
 
-// render is the text Telegram gets (HTML for html and markdown) and the
-// visible text it counts; a refusal reason for text it would not take.
-func render(text, format string) (body, visible, reason string) {
-	switch format {
-	case "markdown":
-		html, err := tg.Markdown(text)
-		if err != nil {
-			var me *tg.MarkdownError
-			if errors.As(err, &me) {
-				return "", "", me.Reason
-			}
-			return "", "", "markdown_invalid"
-		}
-		text = html
-		fallthrough
-	case "html":
-		v, err := tg.VisibleText(text)
-		if err != nil {
-			var he *tg.HTMLError
-			if errors.As(err, &he) {
-				return "", "", he.Rule
-			}
-			return "", "", "invalid_html"
-		}
-		return text, v, ""
-	}
-	return text, text, ""
-}
-
 func fingerprint(v any) string {
 	b, _ := json.Marshal(v)
 	sum := sha256.Sum256(b)
@@ -123,7 +96,7 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 	fail := func(reason string) receipt {
 		return receipt{Conversation: conv, Reason: reason, FailureKind: permanent}
 	}
-	body, visible, reason := render(o.text, o.format)
+	body, visible, reason := tg.Render(o.text, o.format)
 	if reason != "" {
 		return fail(reason)
 	}
@@ -139,9 +112,25 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 	if r := albumRefusal(o.files); r != "" {
 		return fail(r)
 	}
-	fp := fingerprint(map[string]any{"conversation": conv, "text": o.text, "format": o.format, "silent": o.silent,
-		"text_options": o.textOptions, "reply_to": o.replyTo, "files": o.files})
-	if !o.textOptions && offersOptions(visible) {
+	if room := tg.MaxTextUnits; len(o.asks) > 0 {
+		if caption {
+			room = tg.MaxCaptionUnits
+		}
+		for _, a := range o.asks { // an answer's "✓ <label>" line must fit
+			for _, opt := range a.Options {
+				if strings.HasPrefix(a.ID, "ask:") && tg.UTF16Len(visible+"\n✓ "+opt.Text) > room {
+					return fail("invalid_keyboard")
+				}
+			}
+		}
+	}
+	what := map[string]any{"conversation": conv, "text": o.text, "format": o.format, "silent": o.silent,
+		"text_options": o.textOptions, "reply_to": o.replyTo, "files": o.files}
+	if o.keyboard != nil { // so a key saved before keyboards keeps its fingerprint
+		what["keyboard"] = o.keyboard
+	}
+	fp := fingerprint(what)
+	if !o.textOptions && o.keyboard == nil && offersOptions(visible) {
 		saved, ok, err := s.st.Delivery(ctx, o.key)
 		if err != nil || !ok || saved.Fingerprint != fp || saved.Status == store.DeliveryFailed {
 			return fail("options_need_keyboard")
@@ -169,7 +158,28 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 		r.Conversation = conv
 		return r
 	}
+	media, format := "text", "plain"
+	if len(o.files) == 1 {
+		media = o.files[0].Kind
+	}
+	if o.format != "plain" {
+		format = "html"
+	}
+	for _, a := range o.asks {
+		a.ConversationID, a.ThreadID, a.Question, a.Format, a.Media = conv, o.route.Thread, body, format, media
+		if err := s.st.PutAgentAsk(ctx, a, s.now()); err != nil {
+			_ = s.st.FinishDelivery(ctx, o.key, store.DeliveryFailed, "", s.now())
+			return fail(reasonNotSent)
+		}
+	}
 	ids, fallback, err := s.telegram(ctx, o, body, files)
+	if err == nil {
+		for _, a := range o.asks {
+			if mid, _ := strconv.ParseInt(ids[0], 10, 64); mid > 0 {
+				_ = s.st.BindAgentAsk(ctx, a.ID, mid, s.now())
+			}
+		}
+	}
 	r := telegramReceipt(err)
 	r.Conversation = conv
 	if ferr := s.st.FinishDelivery(ctx, o.key, statusOf(err), strings.Join(ids, ","), s.now()); ferr != nil {
@@ -236,14 +246,14 @@ func (s *Server) telegram(ctx context.Context, o outbound, body string, files []
 	case 0:
 		m, err := s.bot.SendMessage(ctx, tg.SendMessageParams{ChatID: chat, MessageThreadID: thread, Text: body,
 			ParseMode: parse, LinkPreviewOptions: &tg.LinkPreviewOptions{IsDisabled: true},
-			DisableNotification: o.silent, ReplyParameters: reply, PlainFallback: true})
+			DisableNotification: o.silent, ReplyParameters: reply, PlainFallback: true, ReplyMarkup: o.keyboard})
 		if err != nil {
 			return nil, "", err
 		}
 		sent = []tg.Message{*m}
 	case 1:
 		p := tg.SendMediaParams{ChatID: chat, MessageThreadID: thread, File: files[0].File,
-			DisableNotification: o.silent, ReplyParameters: reply, PlainFallback: true}
+			DisableNotification: o.silent, ReplyParameters: reply, PlainFallback: true, ReplyMarkup: o.keyboard}
 		if strings.TrimSpace(body) != "" {
 			p.Caption, p.ParseMode = body, parse
 		}
@@ -360,7 +370,7 @@ func isNotFound(err error, what string) bool {
 // changes nothing; other text edits it in place. A message the user
 // deleted ends its generation and the next one starts in the same call.
 func (s *Server) pin(ctx context.Context, slot, text, format string) receipt {
-	body, visible, reason := render(text, format)
+	body, visible, reason := tg.Render(text, format)
 	if reason != "" {
 		return receipt{Reason: reason, FailureKind: permanent}
 	}

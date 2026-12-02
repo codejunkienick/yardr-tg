@@ -167,6 +167,38 @@ var migrations = []migration{{
 		`CREATE UNIQUE INDEX topics_configured_fold ON topics (name_fold) WHERE kind = 'configured'`,
 	},
 	fill: foldTopicNames,
+}, {
+	version: 5,
+	name:    "agent asks and peer mail out",
+	stmts: []string{
+		// An agent keyboard's ask:<id> (answered once) or act:<id> (tapped
+		// any number of times) buttons: the message they went out on, the
+		// question as sent and its options as JSON [{"text", "data"}].
+		`CREATE TABLE agent_asks (
+			id              TEXT PRIMARY KEY CHECK (id GLOB 'ask:?*' OR id GLOB 'act:?*'),
+			message_id      INTEGER NOT NULL DEFAULT 0,
+			conversation_id TEXT NOT NULL,
+			thread_id       INTEGER NOT NULL DEFAULT 0,
+			question        TEXT NOT NULL,
+			format          TEXT NOT NULL CHECK (format IN ('plain', 'html')),
+			media           TEXT NOT NULL CHECK (media IN ('text', 'photo', 'document')),
+			options         TEXT NOT NULL,
+			answer          TEXT,
+			relayed         INTEGER NOT NULL DEFAULT 0 CHECK (relayed IN (0, 1)),
+			created_at      INTEGER NOT NULL,
+			updated_at      INTEGER NOT NULL
+		) STRICT`,
+		`CREATE INDEX agent_asks_updated ON agent_asks (updated_at)`,
+		// Mail a listed crew member sent to a linked yard, by the link and
+		// wire id the yard's peer_message_sent names, until it confirms.
+		`CREATE TABLE peer_mail_out (
+			peer       TEXT NOT NULL,
+			wire_id    TEXT NOT NULL,
+			seq        INTEGER NOT NULL CHECK (seq > 0),
+			created_at INTEGER NOT NULL,
+			PRIMARY KEY (peer, wire_id)
+		) STRICT`,
+	},
 }}
 
 // foldTopic is the key configured topic names match and conflict by.

@@ -229,7 +229,7 @@ func build(ctx context.Context, cfg *config.Config, token, secret, hookSecret st
 		return fail(err)
 	}
 	if d.api, err = httpapi.New(httpapi.Options{Config: cfg, Secret: secret, Bot: d.bot, Store: st, Relay: d.relay,
-		Cards: d.cards, Log: log}); err != nil {
+		Cards: d.cards, Yard: d.yard, Hubs: d.hubs, Log: log}); err != nil {
 		return fail(err)
 	}
 	return d, nil
@@ -252,6 +252,13 @@ func (d *daemon) run(ctx context.Context, ln net.Listener, log *slog.Logger) err
 		}()
 	}
 	goRun("http api", func() error { return d.api.Serve(ctx, ln) })
+	// Subscribed before the stream runs, so it misses nothing; a mirror that
+	// cannot start is paused, not the bridge.
+	if sub, err := d.api.StartPeerMail(ctx, d.stream); err != nil {
+		log.Error("yardr-tg: peer mail mirror not started", "err", err)
+	} else if sub != nil {
+		defer sub.Close()
+	}
 	if d.stream != nil {
 		goRun("yard event stream", func() error { return d.stream.Run(ctx) })
 	}

@@ -271,7 +271,7 @@ func (m *Media) runWhisper(ctx context.Context, argv, env []string, cpus []int, 
 		return "", ctx.Err()
 	case errors.Is(err, context.DeadlineExceeded):
 		return "", fail("timeout", "whisper-cli was killed at the run limit")
-	case errors.Is(err, errOverflow):
+	case errors.Is(err, ErrOverflow):
 		return "", fail("output_too_large", "")
 	case errors.As(err, &fe):
 		return "", fail("fence_failed", fe.msg)

@@ -1,6 +1,7 @@
 package tg
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -283,4 +284,33 @@ func linkScheme(href string) string {
 		}
 	}
 	return strings.ToLower(m[1])
+}
+
+// Render is the text Telegram gets (HTML for html and markdown) and the
+// visible text it counts; a refusal reason for text it would not take.
+func Render(text, format string) (body, visible, reason string) {
+	switch format {
+	case "markdown":
+		html, err := Markdown(text)
+		if err != nil {
+			var me *MarkdownError
+			if errors.As(err, &me) {
+				return "", "", me.Reason
+			}
+			return "", "", "markdown_invalid"
+		}
+		text = html
+		fallthrough
+	case "html":
+		v, err := VisibleText(text)
+		if err != nil {
+			var he *HTMLError
+			if errors.As(err, &he) {
+				return "", "", he.Rule
+			}
+			return "", "", "invalid_html"
+		}
+		return text, v, ""
+	}
+	return text, text, ""
 }

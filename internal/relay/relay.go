@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"yardr-tg/internal/cards"
+	"yardr-tg/internal/commands"
 	"yardr-tg/internal/config"
 	"yardr-tg/internal/hubs"
 	"yardr-tg/internal/media"
@@ -259,6 +260,7 @@ func (r *Relay) handle(ctx context.Context, u *tg.Update) error {
 // tap was taken, and Telegram expires an unanswered query.
 func (r *Relay) callback(ctx context.Context, update int64, q *tg.CallbackQuery) error {
 	var err error
+	command := commands.ForCallback(r.cfg, q.Data)
 	switch {
 	case q.Message == nil || !r.paired(q.Message.Chat, &q.From):
 		r.log.Warn("relay: callback dropped: not the paired user in the paired chat", "update", update)
@@ -269,6 +271,14 @@ func (r *Relay) callback(ctx context.Context, update int64, q *tg.CallbackQuery)
 		err = r.hubs.HandleCallback(ctx, q)
 	case isOffer(q.Data):
 		err = r.reads.tap(ctx, q)
+	case strings.HasPrefix(q.Data, AskPrefix) || strings.HasPrefix(q.Data, ActPrefix):
+		if err := r.agentTap(ctx, update, q); err != nil {
+			return fmt.Errorf("agent tap not relayed: %w", err) // held: the tap is taken again
+		}
+	case command != nil:
+		mid, data := q.Message.MessageID, q.Data
+		r.runCommand(ctx, command, commands.Payload{Kind: "callback", UpdateID: update,
+			CallbackData: &data, CallbackMessageID: &mid}, q, topicThread(q.Message))
 	default:
 		r.log.Info("relay: callback dropped: no registered prefix", "update", update)
 		err = r.bot.AnswerCallbackQuery(ctx, tg.AnswerCallbackQueryParams{CallbackQueryID: q.ID})
@@ -277,6 +287,14 @@ func (r *Relay) callback(ctx context.Context, update int64, q *tg.CallbackQuery)
 		r.log.Warn("relay: callback not answered", "update", update, "err", err)
 	}
 	return nil
+}
+
+// topicThread is the forum thread a message is in, 0 for none.
+func topicThread(m *tg.Message) int64 {
+	if m.IsTopicMessage && m.MessageThreadID > 0 {
+		return m.MessageThreadID
+	}
+	return 0
 }
 
 // inbound is a message's raw fields the typed Message does not model.
@@ -321,10 +339,7 @@ func (r *Relay) message(ctx context.Context, update int64, m *tg.Message) error 
 			forwarded = true
 		}
 	}
-	thread := int64(0)
-	if m.IsTopicMessage && m.MessageThreadID > 0 {
-		thread = m.MessageThreadID
-	}
+	thread := topicThread(m)
 	if thread > 0 {
 		if err := r.topics.observe(ctx, thread, m, extra); err != nil {
 			return err
@@ -350,6 +365,11 @@ func (r *Relay) message(ctx context.Context, update int64, m *tg.Message) error 
 	}
 	att, hasFile := media.ExtractAttachment(m)
 	if !forwarded && !hasFile {
+		if c, args, ok := commands.Match(r.cfg, m.Text); ok { // a command goes to its handler, never the yard
+			mid := m.MessageID
+			r.runCommand(ctx, c, commands.Payload{Kind: "command", UpdateID: update, Args: &args, MessageID: &mid}, nil, thread)
+			return nil
+		}
 		switch cmd := Command(m.Text); {
 		case r.hubs.Serves(cmd):
 			_, args, _ := strings.Cut(m.Text, " ")

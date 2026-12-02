@@ -454,6 +454,14 @@ func (c *Client) EditMessageText(ctx context.Context, p EditMessageTextParams) (
 	return e, nil
 }
 
+// EditMessageCaption replaces a media message's caption (and keyboard).
+func (c *Client) EditMessageCaption(ctx context.Context, p EditMessageCaptionParams) (*Edited, error) {
+	if err := checkKeyboard("editMessageCaption", p.ReplyMarkup); err != nil {
+		return nil, err
+	}
+	return c.edit(ctx, "editMessageCaption", p)
+}
+
 // EditMessageReplyMarkup replaces or (nil) removes a message's keyboard.
 func (c *Client) EditMessageReplyMarkup(ctx context.Context, p EditMessageReplyMarkupParams) (*Edited, error) {
 	if err := checkKeyboard("editMessageReplyMarkup", p.ReplyMarkup); err != nil {

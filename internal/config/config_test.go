@@ -330,6 +330,11 @@ name = "go"
 description = "x"
 url = "http://127.0.0.1:1/x"
 callback_prefix = "ask"`), "overlaps the bridge-owned ask: prefix"},
+		{set(`[[command]]
+name = "go"
+description = "x"
+url = "http://127.0.0.1:1/x"
+callback_prefix = "cb1:"`), "overlaps the bridge-owned cb1: prefix"},
 		{set(`[yardr]
 home = "/y"
 operator = "op"

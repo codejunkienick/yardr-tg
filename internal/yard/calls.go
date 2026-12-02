@@ -320,3 +320,44 @@ func (c *Client) EventsOfKind(ctx context.Context, kind string, limit int) ([]Ev
 	var out []Event
 	return out, c.Call(ctx, "EventsOfKind", []any{kind, limit}, &out)
 }
+
+// EventsSince lists up to limit events after seq, oldest first.
+func (c *Client) EventsSince(ctx context.Context, after uint64, limit int) ([]Event, error) {
+	var out []Event
+	return out, c.Call(ctx, "EventsSince", []any{after, limit}, &out)
+}
+
+// Flows reads the flows board as the client's actor may see it.
+func (c *Client) Flows(ctx context.Context) (*FlowsBoard, error) {
+	var out FlowsBoard
+	if err := c.Call(ctx, "Flows", args{"viewer": c.opts.Actor}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SidingBeads reads, in order, what a fold would make of each bead.
+func (c *Client) SidingBeads(ctx context.Context, ids []string) ([]SidingBead, error) {
+	var out []SidingBead
+	return out, c.Call(ctx, "SidingBeads", []any{ids}, &out)
+}
+
+// NextStages reads the stages a bead's flow lets it move to.
+func (c *Client) NextStages(ctx context.Context, id string) (*NextStages, error) {
+	var out NextStages
+	if err := c.Call(ctx, "NextStages", []any{id}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// FoldBeads folds the beads into one carrier that starts in stage to, as
+// the client's actor, and answers the carrier.
+func (c *Client) FoldBeads(ctx context.Context, ids []string, to string) (*Bead, error) {
+	var out Bead
+	// FoldOptions has no JSON names: its fields go by their Go names.
+	if err := c.Call(ctx, "FoldBeads", []any{ids, map[string]string{"To": to, "Title": ""}, c.opts.Actor}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

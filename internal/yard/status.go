@@ -500,3 +500,52 @@ type CrewSwitch struct {
 	Unresolved bool       `json:"unresolved"`
 	Deadline   *time.Time `json:"deadline,omitempty"`
 }
+
+// FlowsBoard is the flows view (Flows): each depot's flows and stages.
+type FlowsBoard struct {
+	Depots []FlowsDepot `json:"depots"`
+}
+
+// FlowsDepot is one depot of the flows view.
+type FlowsDepot struct {
+	Name  string      `json:"name"`
+	Flows []FlowsFlow `json:"flows"`
+}
+
+// FlowsFlow is one flow of a depot, its stages in travel order.
+type FlowsFlow struct {
+	Name   string       `json:"name"`
+	Type   string       `json:"type"`
+	Source string       `json:"source"`
+	Stages []FlowsStage `json:"stages"`
+}
+
+// FlowsStage is one stage and its open beads; Fold is set only where the
+// routed group is a siding.
+type FlowsStage struct {
+	Stage string     `json:"stage"`
+	Group string     `json:"group"`
+	Fold  *int       `json:"fold,omitempty"`
+	Beads []FlowBead `json:"beads"`
+}
+
+// FlowBead is one bead of the flows view.
+type FlowBead struct {
+	Bead  string `json:"bead"`
+	Title string `json:"title"`
+}
+
+// SidingBead is what a fold makes of one bead: Stuck says why it would
+// leave it ("" for a bead it takes).
+type SidingBead struct {
+	Bead   string `json:"bead"`
+	Points int    `json:"points"`
+	Stuck  string `json:"stuck,omitempty"`
+}
+
+// NextStages is where a bead may move next, in the flow's order.
+type NextStages struct {
+	Bead   string   `json:"bead"`
+	Stage  string   `json:"stage"`
+	Stages []string `json:"stages"`
+}
