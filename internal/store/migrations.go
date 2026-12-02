@@ -1,0 +1,177 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"time"
+)
+
+// migration is one schema version; its statements run in one transaction
+// with the schema_migrations row that records it.
+type migration struct {
+	version int
+	name    string
+	stmts   []string
+}
+
+// Timestamps are Unix milliseconds (UTC). Every table but schema_migrations
+// is created by v1; later versions only append.
+var migrations = []migration{{
+	version: 1,
+	name:    "initial",
+	stmts: []string{
+		// Named monotonic cursors: the Telegram getUpdates offset and the
+		// yard.sock event sequence.
+		`CREATE TABLE cursor (
+			name       TEXT PRIMARY KEY,
+			value      INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		) STRICT`,
+		// The outbound idempotency ledger: one row per delivery key, the
+		// request's fingerprint, its status and Telegram's receipt.
+		`CREATE TABLE deliveries (
+			key         TEXT PRIMARY KEY,
+			fingerprint TEXT NOT NULL,
+			status      TEXT NOT NULL CHECK (status IN ('pending', 'sent', 'failed', 'ambiguous')),
+			receipt     TEXT,
+			created_at  INTEGER NOT NULL,
+			updated_at  INTEGER NOT NULL
+		) STRICT`,
+		`CREATE INDEX deliveries_updated ON deliveries (updated_at)`,
+		// The message log backing /v1/read: the newest 500 per conversation.
+		`CREATE TABLE messages (
+			seq             INTEGER PRIMARY KEY AUTOINCREMENT,
+			conversation_id TEXT NOT NULL,
+			direction       TEXT NOT NULL CHECK (direction IN ('in', 'out')),
+			message_id      TEXT NOT NULL,
+			sender          TEXT NOT NULL,
+			text            TEXT NOT NULL,
+			at              INTEGER NOT NULL,
+			UNIQUE (conversation_id, direction, message_id)
+		) STRICT`,
+		`CREATE INDEX messages_conversation ON messages (conversation_id, seq)`,
+		// Forum topics of the paired chat: configured ([[topic]]) ones by
+		// name, auto-discovered ones by thread id, their name once known.
+		`CREATE TABLE topics (
+			thread_id     INTEGER PRIMARY KEY CHECK (thread_id > 0),
+			name          TEXT,
+			kind          TEXT NOT NULL CHECK (kind IN ('configured', 'auto')),
+			crew          TEXT NOT NULL,
+			name_implicit INTEGER NOT NULL DEFAULT 0 CHECK (name_implicit IN (0, 1)),
+			created_at    INTEGER NOT NULL,
+			updated_at    INTEGER NOT NULL,
+			CHECK (kind = 'auto' OR name IS NOT NULL)
+		) STRICT`,
+		`CREATE UNIQUE INDEX topics_configured_name ON topics (name COLLATE NOCASE) WHERE kind = 'configured'`,
+		// /v1/pin slots: the live pinned message and its content hash.
+		`CREATE TABLE pins (
+			slot         TEXT PRIMARY KEY,
+			message_id   INTEGER,
+			content_hash TEXT,
+			generation   INTEGER NOT NULL DEFAULT 1,
+			revision     INTEGER NOT NULL DEFAULT 0,
+			updated_at   INTEGER NOT NULL
+		) STRICT`,
+		// Telegram card messages and the canonical card each shows; legacy
+		// ask:/act: ids map onto the same card.
+		`CREATE TABLE cards (
+			message_id      INTEGER PRIMARY KEY CHECK (message_id > 0),
+			card_id         TEXT NOT NULL,
+			legacy_id       TEXT UNIQUE CHECK (legacy_id IS NULL OR legacy_id GLOB 'ask:?*' OR legacy_id GLOB 'act:?*'),
+			kind            TEXT NOT NULL,
+			conversation_id TEXT NOT NULL,
+			state           TEXT NOT NULL CHECK (state IN ('open', 'closed')),
+			created_at      INTEGER NOT NULL,
+			updated_at      INTEGER NOT NULL,
+			closed_at       INTEGER,
+			CHECK ((state = 'closed') = (closed_at IS NOT NULL))
+		) STRICT`,
+		`CREATE INDEX cards_card ON cards (card_id)`,
+		`CREATE INDEX cards_closed ON cards (closed_at) WHERE closed_at IS NOT NULL`,
+		// Read state of the paired user's messages, and the nudge offer made
+		// on an unread one.
+		`CREATE TABLE read_states (
+			message_id       INTEGER PRIMARY KEY CHECK (message_id > 0),
+			conversation_id  TEXT NOT NULL,
+			state            TEXT NOT NULL CHECK (state IN ('landed', 'read', 'done')),
+			offer            TEXT NOT NULL DEFAULT 'none' CHECK (offer IN ('none', 'offered', 'closed')),
+			offer_message_id INTEGER,
+			landed_at        INTEGER NOT NULL,
+			read_at          INTEGER,
+			done_at          INTEGER,
+			updated_at       INTEGER NOT NULL
+		) STRICT`,
+		`CREATE INDEX read_states_conversation ON read_states (conversation_id, state)`,
+		`CREATE INDEX read_states_updated ON read_states (updated_at)`,
+		// Peer mail mirror: per-peer outbox and inbound cursors (key ''),
+		// and the thread map from a mail thread to its Telegram thread.
+		`CREATE TABLE peer_mail (
+			scope      TEXT NOT NULL CHECK (scope IN ('outbox', 'inbound', 'thread')),
+			peer       TEXT NOT NULL,
+			key        TEXT NOT NULL,
+			cursor     INTEGER,
+			thread_id  INTEGER,
+			message_id INTEGER,
+			updated_at INTEGER NOT NULL,
+			PRIMARY KEY (scope, peer, key),
+			CHECK ((scope = 'thread') = (key != '')),
+			CHECK (scope = 'thread' OR cursor IS NOT NULL)
+		) STRICT`,
+	},
+}}
+
+// SchemaVersion is the newest schema this binary knows.
+func SchemaVersion() int { return migrations[len(migrations)-1].version }
+
+func migrate(ctx context.Context, db *sql.DB, now time.Time) error {
+	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
+		version    INTEGER PRIMARY KEY,
+		name       TEXT NOT NULL,
+		applied_at INTEGER NOT NULL
+	) STRICT`); err != nil {
+		return fmt.Errorf("store: create schema_migrations: %w", err)
+	}
+	var current int
+	if err := db.QueryRowContext(ctx, `SELECT coalesce(max(version), 0) FROM schema_migrations`).Scan(&current); err != nil {
+		return fmt.Errorf("store: read schema version: %w", err)
+	}
+	if current > SchemaVersion() {
+		return fmt.Errorf("store: database schema v%d is newer than this binary's v%d", current, SchemaVersion())
+	}
+	for _, m := range migrations {
+		if m.version <= current {
+			continue
+		}
+		if err := apply(ctx, db, m, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func apply(ctx context.Context, db *sql.DB, m migration, now time.Time) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: migration v%d: %w", m.version, err)
+	}
+	defer tx.Rollback()
+	// A second process may have applied it while this one waited for the lock.
+	var done int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations WHERE version = ?`, m.version).Scan(&done); err != nil {
+		return fmt.Errorf("store: migration v%d: %w", m.version, err)
+	}
+	if done > 0 {
+		return nil
+	}
+	for i, stmt := range m.stmts {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("store: migration v%d (%s) statement %d: %w", m.version, m.name, i+1, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)`,
+		m.version, m.name, ms(now)); err != nil {
+		return fmt.Errorf("store: migration v%d: %w", m.version, err)
+	}
+	return tx.Commit()
+}

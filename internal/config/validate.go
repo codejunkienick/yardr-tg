@@ -1,0 +1,418 @@
+package config
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+func (c *Config) validateYardr(home string) error {
+	y := &c.Yardr
+	var err error
+	if y.HookURL != "" && !ValidHookURL(y.HookURL) {
+		return fail("yardr.hook_url must be http://<loopback address>:<port>/hooks/<name>, with no user, query or fragment")
+	}
+	if y.HookSecretFile, err = pathSetting(y.HookSecretFile, "yardr.hook_secret_file", home, y.HookURL != ""); err != nil {
+		return err
+	}
+	if y.HookSecretFile != "" && (SameFile(y.HookSecretFile, c.TokenFile) || SameFile(y.HookSecretFile, c.CallbackSecretFile)) {
+		return fail("yardr.hook_secret_file must differ from token_file and callback_secret_file")
+	}
+	if !nameRE.MatchString(y.Source) {
+		return fail("yardr.source is missing or malformed")
+	}
+	if y.Operator != "" && y.Home == "" {
+		return fail("[yardr] operator needs home")
+	}
+	if y.Home, err = pathSetting(y.Home, "yardr.home", home, false); err != nil {
+		return err
+	}
+	if y.Home != "" {
+		y.Socket = filepath.Join(y.Home, "yard.sock")
+	}
+	if y.Operator != "" && !operatorRE.MatchString(y.Operator) {
+		return fail("yardr.operator is missing or malformed")
+	}
+	if y.Bin, err = pathSetting(y.Bin, "yardr.bin", home, false); err != nil {
+		return err
+	}
+	acts := y.OperatorActs()
+	if acts && y.Cards == nil {
+		return fail("[yardr] cards is required with home and operator: cards = true on the one bridge that owns this yard's native cards, cards = false on every other")
+	}
+	if y.OwnsCards() && !acts {
+		return fail("[yardr] cards = true needs home and operator")
+	}
+	if y.CardsPush && !y.OwnsCards() {
+		return fail("[yardr] cards_push = true needs [yardr] cards = true")
+	}
+	if y.CardsPushKinds != nil {
+		seen := map[string]bool{}
+		for _, k := range y.CardsPushKinds {
+			if (k != "decision" && k != "run") || seen[k] {
+				return fail(`[yardr] cards_push_kinds must be a non-empty list of distinct "decision", "run"`)
+			}
+			seen[k] = true
+		}
+		if len(seen) == 0 {
+			return fail(`[yardr] cards_push_kinds must be a non-empty list of distinct "decision", "run"`)
+		}
+	}
+	needsOperator := func(table string) error {
+		if !acts {
+			return fail("%s needs [yardr] home and operator together", table)
+		}
+		return nil
+	}
+	if q := y.Quota; q != nil {
+		if err := needsOperator("[yardr.quota]"); err != nil {
+			return err
+		}
+		if !c.set("yardr", "quota", "timeout") {
+			q.Timeout = 30
+		}
+		if !c.set("yardr", "quota", "machine_login") {
+			q.MachineLogin = true
+		}
+		if q.Timeout < 5 || q.Timeout > 120 {
+			return fail("[yardr.quota] timeout must be an integer from 5 to 120")
+		}
+		if len(q.Groups) > 16 || !distinctNames(q.Groups, nameRE) {
+			return fail("[yardr.quota] groups must be a list of at most 16 distinct group names")
+		}
+	}
+	if s := y.SwitchModel; s != nil {
+		if err := needsOperator("[yardr.switch_model]"); err != nil {
+			return err
+		}
+		if !c.set("yardr", "switch_model", "crew") {
+			s.Crew = "yardmaster"
+		}
+		if !c.set("yardr", "switch_model", "timeout") {
+			s.Timeout = 60
+		}
+		if !switchCrewRE.MatchString(s.Crew) {
+			return fail("[yardr.switch_model] crew is missing or malformed")
+		}
+		if s.Timeout < 10 || s.Timeout > 120 {
+			return fail("[yardr.switch_model] timeout must be an integer from 10 to 120")
+		}
+		if err := validatePicks(s.Picks, "[[yardr.switch_model.picks]]"); err != nil {
+			return err
+		}
+	}
+	if y.SwitchCrews != nil {
+		if err := needsOperator("[[yardr.switch_crews]]"); err != nil {
+			return err
+		}
+		if len(y.SwitchCrews) < 1 || len(y.SwitchCrews) > 8 {
+			return fail("[[yardr.switch_crews]] must be 1-8 tables")
+		}
+		seen := map[string]bool{}
+		for i := range y.SwitchCrews {
+			sc := &y.SwitchCrews[i]
+			entry := fmt.Sprintf("[[yardr.switch_crews]] entry %d", i+1)
+			if !switchCrewRE.MatchString(sc.Crew) {
+				return fail("%s crew is missing or malformed", entry)
+			}
+			if seen[sc.Crew] || (y.SwitchModel != nil && y.SwitchModel.Crew == sc.Crew) {
+				return fail("%s crew repeats an earlier crew", entry)
+			}
+			seen[sc.Crew] = true
+			if !printable(sc.Label, 32) {
+				return fail("%s label must be 1-32 printable characters", entry)
+			}
+			if sc.Timeout = defInt(sc.Timeout, 60); sc.Timeout < 10 || sc.Timeout > 120 {
+				return fail("%s timeout must be an integer from 10 to 120", entry)
+			}
+			if err := validatePicks(sc.Picks, entry+" picks"); err != nil {
+				return err
+			}
+		}
+	}
+	if y.Mail != nil {
+		if err := needsOperator("[yardr.mail]"); err != nil {
+			return err
+		}
+	}
+	if p := y.PeerMail; p != nil {
+		if err := needsOperator("[yardr.peer_mail]"); err != nil {
+			return err
+		}
+		if len(p.Crew) == 0 || !distinctNames(p.Crew, nameRE) {
+			return fail("[yardr.peer_mail] crew needs a non-empty list of unique crew names")
+		}
+	}
+	return nil
+}
+
+func validatePicks(picks []SwitchPick, what string) error {
+	if len(picks) < 1 || len(picks) > 8 {
+		return fail("%s must be 1-8 tables", what)
+	}
+	ids := map[string]bool{}
+	for i, p := range picks {
+		label := fmt.Sprintf("%s entry %d", what, i+1)
+		switch {
+		case !pickIDRE.MatchString(p.ID) || ids[p.ID]:
+			return fail("%s id must be a distinct [a-z0-9][a-z0-9_-]{0,31} name", label)
+		case !printable(p.Label, 32):
+			return fail("%s label must be 1-32 printable characters", label)
+		case !pickIDRE.MatchString(p.Kind):
+			return fail("%s kind must be a harness kind", label)
+		case !modelIDRE.MatchString(p.Model):
+			return fail("%s model must be a model id", label)
+		case p.Args == nil || len(p.Args) > 64:
+			return fail("%s args must be a list of at most 64 printable args of 1-1024 characters", label)
+		case p.EnvFile != "" && (!filepath.IsAbs(p.EnvFile) || strings.ContainsRune(p.EnvFile, 0)):
+			return fail("%s env_file must be an absolute path", label)
+		}
+		for _, a := range p.Args {
+			if !printable(a, 1024) {
+				return fail("%s args must be a list of at most 64 printable args of 1-1024 characters", label)
+			}
+		}
+		ids[p.ID] = true
+	}
+	return nil
+}
+
+func (c *Config) validateCommands(home string) error {
+	if len(c.Menu) > 100 || len(c.Commands) > 100 {
+		return fail("menu and command take at most 100 tables each")
+	}
+	menu := map[string]bool{}
+	for i, m := range c.Menu {
+		if !commandRE.MatchString(m.Command) || !textOK(m.Description, 256) {
+			return fail("menu entry %d needs a command name and a description", i+1)
+		}
+		menu[m.Command] = true
+	}
+	reserved := map[string]bool{"start": true}
+	prefixes := append([]string(nil), reservedPrefixes...)
+	if c.Yardr.OwnsCards() {
+		if menu["decide"] {
+			return fail("[[menu]] /decide clashes with the native /decide this bridge owns ([yardr] cards)")
+		}
+		reserved["decide"], prefixes = true, append(prefixes, "decide:")
+	}
+	natives := map[string]string{}
+	if c.Yardr.Quota != nil {
+		natives["quota"] = "quota:"
+	}
+	if c.Yardr.SwitchModel != nil {
+		natives["switch_model"] = "switch-model:"
+	}
+	if c.Yardr.SwitchModel != nil || c.Yardr.SwitchCrews != nil {
+		natives["crew"] = "crew:"
+	}
+	if c.Yardr.OperatorActs() {
+		natives["yard"] = "yard:"
+	}
+	for name, prefix := range natives {
+		if menu[name] {
+			return fail("[[menu]] /%s clashes with the native /%s", name, name)
+		}
+		reserved[name], prefixes = true, append(prefixes, prefix)
+	}
+	seen := map[string]bool{}
+	for i := range c.Commands {
+		cmd := &c.Commands[i]
+		if !commandRE.MatchString(cmd.Name) {
+			return fail("command entry %d name is missing or malformed", i+1)
+		}
+		label := fmt.Sprintf("command entry %d (%s)", i+1, cmd.Name)
+		if seen[cmd.Name] {
+			return fail("%s repeats a command name", label)
+		}
+		if reserved[cmd.Name] || menu[cmd.Name] {
+			return fail("%s clashes with /%s, which the bridge or [[menu]] already has", label, cmd.Name)
+		}
+		seen[cmd.Name] = true
+		if !textOK(cmd.Description, 256) {
+			return fail("%s description is missing or malformed", label)
+		}
+		if cmd.Menu == nil {
+			t := true
+			cmd.Menu = &t
+		}
+		if cmd.Timeout = defInt(cmd.Timeout, 10); cmd.Timeout < 1 || cmd.Timeout > 3600 {
+			return fail("%s timeout must be an integer from 1 to 3600", label)
+		}
+		if (cmd.Handler == "") == (cmd.URL == "") {
+			return fail("%s needs exactly one of handler and url", label)
+		}
+		if cmd.Handler != "" {
+			var err error
+			if cmd.Handler, err = pathSetting(cmd.Handler, label+" handler", home, true); err != nil {
+				return err
+			}
+		} else if m := handlerURLRE.FindStringSubmatch(cmd.URL); m == nil || !validPort(m[2]) {
+			return fail("%s url must be http://127.0.0.1:<port>/<path> or http://[::1]:<port>/<path>", label)
+		}
+		if cmd.CallbackPrefix = def(cmd.CallbackPrefix, cmd.Name+":"); !prefixRE.MatchString(cmd.CallbackPrefix) {
+			return fail("%s callback_prefix must be 1-64 printable ASCII characters, no spaces", label)
+		}
+		for _, other := range c.Commands[:i] {
+			if overlaps(cmd.CallbackPrefix, other.CallbackPrefix) {
+				return fail("%s callback_prefix overlaps the one of /%s", label, other.Name)
+			}
+		}
+		for _, owned := range prefixes {
+			if overlaps(cmd.CallbackPrefix, owned) {
+				return fail("%s callback_prefix overlaps the bridge-owned %s prefix", label, owned)
+			}
+		}
+	}
+	return nil
+}
+
+func (c *Config) validateTopics() error {
+	if len(c.Topic) > 50 {
+		return fail("more than 50 [[topic]] tables")
+	}
+	seen := map[string]int{}
+	for i := range c.Topic {
+		t := &c.Topic[i]
+		n := utf8.RuneCountInString(t.Name)
+		if n < 1 || n > 128 {
+			return fail("topic entry %d: name must be a string of 1-128 characters", i+1)
+		}
+		if t.Name != strings.TrimSpace(t.Name) {
+			return fail("topic entry %d: name has leading or trailing whitespace", i+1)
+		}
+		for _, r := range t.Name {
+			if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+				return fail("topic entry %d: name has a control or line separator character", i+1)
+			}
+		}
+		if strings.ContainsAny(t.Name, "[]|") {
+			return fail("topic entry %d: name has [, ] or |", i+1)
+		}
+		fold := strings.ToLower(t.Name)
+		if prev, dup := seen[fold]; dup {
+			return fail("topic entry %d: name repeats topic entry %d (names differ in more than case)", i+1, prev)
+		}
+		seen[fold] = i + 1
+		if t.Crew = def(t.Crew, c.Crew); !nameRE.MatchString(t.Crew) {
+			return fail("topic entry %d: crew is missing or malformed", i+1)
+		}
+	}
+	if c.set("yardr", "cards_push_topic") && c.TopicByName(c.Yardr.CardsPushTopic) == nil {
+		return fail("[yardr] cards_push_topic must name a configured [[topic]] table")
+	}
+	// No check of [yardr.peer_mail] topic: a missing one pauses the mirror.
+	if c.Topics.Auto == nil {
+		auto := c.AutoTopics != nil && c.AutoTopics.Enabled
+		c.Topics.Auto = &auto
+	}
+	return nil
+}
+
+// TopicByName is the configured topic of that name, ignoring case, or nil.
+func (c *Config) TopicByName(name string) *Topic {
+	for i := range c.Topic {
+		if strings.EqualFold(c.Topic[i].Name, name) {
+			return &c.Topic[i]
+		}
+	}
+	return nil
+}
+
+func (c *Config) validateReactions() error {
+	r := c.Reactions
+	if r == nil {
+		return nil
+	}
+	if !c.set("reactions", "seen") {
+		r.Seen = "\U0001F440"
+	}
+	if !c.set("reactions", "done") {
+		r.Done = "\U0001F44C"
+	}
+	for _, e := range []struct{ key, v string }{{"seen", r.Seen}, {"done", r.Done}, {"read", r.Read}} {
+		if (e.key != "read" || c.set("reactions", "read")) && !ValidReaction(e.v) {
+			return fail("reactions.%s must be one emoji: at most 16 characters, no space, letter or digit", e.key)
+		}
+	}
+	if r.Read != "" && c.Yardr.Home == "" {
+		return fail("reactions.read needs [yardr] home")
+	}
+	if r.NudgeAfter < 0 || r.NudgeAfter > 3600 {
+		return fail("reactions.nudge_after must be an integer from 0 to 3600")
+	}
+	if r.NudgeAfter > 0 && r.Read == "" {
+		return fail("reactions.nudge_after needs reactions.read")
+	}
+	return nil
+}
+
+func (c *Config) validateHandlerWritePaths(home string) error {
+	if len(c.HandlerWritePaths) > 256 {
+		return fail("handler_write_paths must be a list of at most 256 paths")
+	}
+	seen := map[string]bool{}
+	for i, p := range c.HandlerWritePaths {
+		what := fmt.Sprintf("handler_write_paths entry %d", i+1)
+		resolved, err := pathSetting(p, what, home, true)
+		if err != nil {
+			return err
+		}
+		if resolved == "/" || seen[resolved] {
+			return fail("%s must be a distinct directory other than /", what)
+		}
+		seen[resolved] = true
+		c.HandlerWritePaths[i] = resolved
+	}
+	return nil
+}
+
+func (c *Config) validateTranscribe(home string) error {
+	t := &c.Transcribe
+	var err error
+	if t.WhisperCLI, err = pathSetting(t.WhisperCLI, "transcribe.whisper_cli", home, true); err != nil {
+		return err
+	}
+	if t.ModelsDir, err = pathSetting(t.ModelsDir, "transcribe.models_dir", home, true); err != nil {
+		return err
+	}
+	if !modelFileRE.MatchString(t.Model) {
+		return fail("transcribe.model is missing or malformed")
+	}
+	if !modelFileRE.MatchString(t.VADModel) {
+		return fail("transcribe.vad_model is missing or malformed")
+	}
+	if t.Threads < 1 || t.Threads > 64 {
+		return fail("transcribe.threads must be an integer from 1 to 64")
+	}
+	if t.Timeout < 1 || t.Timeout > 3600 {
+		return fail("transcribe.timeout must be an integer from 1 to 3600")
+	}
+	if t.TimeoutPerMinute < 0 || t.TimeoutPerMinute > 3600 {
+		return fail("transcribe.timeout_per_minute must be an integer from 0 to 3600")
+	}
+	if t.CPUs != "" && !cpuListRE.MatchString(t.CPUs) {
+		return fail(`transcribe.cpus must be a CPU list such as "0-3"`)
+	}
+	if t.GPUMinFreeMB < 256 || t.GPUMinFreeMB > 131072 {
+		return fail("transcribe.gpu_min_free_mb must be an integer from 256 to 131072")
+	}
+	if t.Method != "auto" && t.Method != "cpu" && t.Method != "gpu" {
+		return fail(`transcribe.method must be one of "auto", "cpu" or "gpu"`)
+	}
+	if t.GPUCheck != "" && t.Method != "auto" {
+		return fail(`transcribe.gpu_check needs method = "auto"`)
+	}
+	if t.GPUCheck, err = pathSetting(t.GPUCheck, "transcribe.gpu_check", home, false); err != nil {
+		return err
+	}
+	if !langCodeRE.MatchString(t.Language) {
+		return fail(`transcribe.language must be a whisper language code (short lowercase letters, such as "en" or "ru") or "auto"`)
+	}
+	if t.Enabled && t.Language != "en" && englishOnlyRE.MatchString(t.Model) {
+		return fail("transcribe.model is English-only and cannot decode transcribe.language; use a multilingual model or set language = \"en\"")
+	}
+	return nil
+}

@@ -1,0 +1,23 @@
+# yardr-tg
+
+The yard's Telegram bridge: one static Go binary replacing the Python
+`yardr-telegram`.
+
+- Build: `CGO_ENABLED=0 go build ./...` — pure Go only (modernc.org/sqlite,
+  BurntSushi/toml); no cgo, no new dependencies without a reason in the commit.
+- Test: `go test -race ./...` must pass before every hand-off.
+- Every Go source file stays under 1,000 lines; split by concern before that.
+- Packages under `internal/` stay acyclic: `config` and `i18n` import no other
+  internal package; `store` imports neither.
+- Decode external JSON and TOML forward-compatibly: an additive unknown key
+  never fails a read model; unknown settings keys are reported, not fatal.
+- Input that fails to decode is refused with an error naming what was read
+  (key, field, line), never the raw text.
+- Never log, echo or put in an error a token, secret or settings value.
+  Compare secrets with `config.EqualSecret`; check outbound file paths with
+  `IsProtectedPath`.
+- Talk to Telegram over HTTP and to the yard over its socket from Go; never
+  spawn `yardr`, `curl` or a shell.
+- User-facing text lives in `internal/i18n/{en,ru}.json`; both files carry
+  the same keys and placeholders (the test enforces it).
+- Commit subjects: `<type>(<scope>): <imperative summary>`, at most 72 chars.

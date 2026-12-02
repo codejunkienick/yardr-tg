@@ -1,0 +1,49 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"time"
+)
+
+// How long finished state is kept before RunGC prunes it.
+const (
+	DeliveryTTL   = 30 * 24 * time.Hour // the idempotency window of a delivery key
+	ClosedCardTTL = 14 * 24 * time.Hour // a closed card's message still answers taps
+	ReadStateTTL  = 7 * 24 * time.Hour  // since the read state last changed
+)
+
+// GCResult counts the rows one RunGC pruned.
+type GCResult struct {
+	Deliveries int64
+	Cards      int64
+	ReadStates int64
+}
+
+// RunGC prunes, in one transaction, deliveries untouched for DeliveryTTL,
+// cards closed for ClosedCardTTL and read states untouched for ReadStateTTL,
+// all measured back from now. Open cards are never pruned.
+func (s *Store) RunGC(ctx context.Context, now time.Time) (GCResult, error) {
+	var r GCResult
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		for _, step := range []struct {
+			query string
+			ttl   time.Duration
+			count *int64
+		}{
+			{`DELETE FROM deliveries WHERE updated_at < ?`, DeliveryTTL, &r.Deliveries},
+			{`DELETE FROM cards WHERE state = 'closed' AND closed_at < ?`, ClosedCardTTL, &r.Cards},
+			{`DELETE FROM read_states WHERE updated_at < ?`, ReadStateTTL, &r.ReadStates},
+		} {
+			res, err := tx.ExecContext(ctx, step.query, ms(now.Add(-step.ttl)))
+			if err != nil {
+				return err
+			}
+			if *step.count, err = res.RowsAffected(); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return r, err
+}

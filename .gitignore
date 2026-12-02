@@ -1,0 +1,16 @@
+# built binaries
+/yardr-tg
+/bin/
+/dist/
+*.test
+
+# SQLite state
+*.db
+*.db-*
+*.sqlite
+*.sqlite3*
+
+# coverage
+*.out
+*.cover
+coverage.*

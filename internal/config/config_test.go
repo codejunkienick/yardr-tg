@@ -1,0 +1,552 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const home = "/home/alex"
+
+// base is a minimal valid settings file; tests append or replace lines.
+const base = `
+yard = "example"
+state_dir = "~/.local/state/example-telegram"
+port = 8941
+token_file = "~/.config/example-telegram/telegram-bot-token"
+callback_secret_file = "~/.config/example-telegram/callback-secret"
+
+[bot]
+bot_id = 1000000001
+user_id = 1000000002
+chat_id = 1000000002
+account_id = "example_yard_bot"
+`
+
+func parse(t *testing.T, text string) (*Config, error) {
+	t.Helper()
+	return Parse([]byte(text), "/home/alex/.config/example-telegram/telegram-bridge.toml", home)
+}
+
+func mustParse(t *testing.T, text string) *Config {
+	t.Helper()
+	c, err := parse(t, text)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	return c
+}
+
+func refuse(t *testing.T, text, want string) {
+	t.Helper()
+	_, err := parse(t, text)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("error %v, want it to contain %q", err, want)
+	}
+}
+
+func TestParseFullExampleShape(t *testing.T) {
+	c := mustParse(t, `
+yard = "example"
+state_dir = "~/.local/state/example-telegram"
+port = 8941
+token_file = "~/.config/example-telegram/telegram-bot-token"
+callback_secret_file = "~/.config/example-telegram/callback-secret"
+user_display_name = "Alex"
+timezone = "Europe/Berlin"
+language = "ru"
+crew = "secretary"
+pairing_update_id = 0
+handler_write_paths = ["~/example/var/deploy"]
+
+[yardr]
+home = "~/.yardr"
+operator = "operator"
+cards = true
+cards_push = true
+cards_push_topic = "ops"
+cards_push_kinds = ["decision"]
+hook_url = "http://127.0.0.1:8795/hooks/tgbridge"
+hook_secret_file = "~/.config/example-telegram/hook-secret"
+
+[yardr.quota]
+groups = ["builders"]
+
+[yardr.mail]
+
+[yardr.pinned_bar]
+enabled = true
+slot = "yard"
+interval = 60
+
+[yardr.peer_mail]
+crew = ["yardmaster"]
+topic = "ops"
+
+[yardr.switch_model]
+[[yardr.switch_model.picks]]
+id = "sol"
+label = "GPT-6.1 Sol high"
+kind = "codex"
+model = "gpt-6.1-sol"
+args = ["-c", "model_reasoning_effort=\"high\""]
+env_file = "/home/alex/.yardr/crew-yardmaster.env"
+
+[[yardr.switch_crews]]
+crew = "secretary2"
+label = "Secretary"
+[[yardr.switch_crews.picks]]
+id = "opus"
+label = "Opus high"
+kind = "claude"
+model = "opus"
+args = ["--effort", "high"]
+
+[bot]
+bot_id = 1000000001
+user_id = 1000000002
+chat_id = 1000000002
+account_id = "example_yard_bot"
+
+[[menu]]
+command = "brief"
+description = "Request a short status brief"
+
+[[command]]
+name = "deploy"
+description = "Deploy a branch"
+url = "http://127.0.0.1:8095/deploy"
+menu = false
+
+[reactions]
+on_accept = true
+read = "👀"
+nudge_after = 300
+
+[typing]
+seconds = 600
+
+[[topic]]
+name = "ops"
+crew = "secretary"
+[[topic]]
+name = "web"
+
+[auto_topics]
+enabled = true
+
+[transcribe]
+enabled = true
+language = "ru"
+cpus = "0-3"
+method = "auto"
+`)
+	if c.Yard != "example" || c.StateDir != "/home/alex/.local/state/example-telegram" || c.Port != 8941 {
+		t.Fatalf("top level: %+v", c)
+	}
+	if c.HTTP.Listen != "127.0.0.1:8941" {
+		t.Fatalf("listen %q", c.HTTP.Listen)
+	}
+	if c.LockDir != "/home/alex/.config/example-telegram" || c.Unit != "example-telegram.service" {
+		t.Fatalf("defaults: lock %q unit %q", c.LockDir, c.Unit)
+	}
+	if c.Timezone.String() != "Europe/Berlin" || c.Language != "ru" || c.PairingUpdateID != 0 {
+		t.Fatalf("tz %v lang %q pairing %d", c.Timezone, c.Language, c.PairingUpdateID)
+	}
+	y := c.Yardr
+	if !y.OperatorActs() || !y.OwnsCards() || y.Socket != "/home/alex/.yardr/yard.sock" || y.Source != "tgbridge" {
+		t.Fatalf("yardr: %+v", y)
+	}
+	if y.Quota.Timeout != 30 || !y.Quota.MachineLogin || y.Mail == nil || y.PeerMail.Topic != "ops" {
+		t.Fatalf("yardr natives: quota %+v mail %v peer %+v", y.Quota, y.Mail, y.PeerMail)
+	}
+	if y.SwitchModel.Crew != "yardmaster" || y.SwitchModel.Timeout != 60 || y.SwitchCrews[0].Timeout != 60 {
+		t.Fatalf("switch: %+v %+v", y.SwitchModel, y.SwitchCrews)
+	}
+	if len(c.Commands) != 1 || c.Commands[0].CallbackPrefix != "deploy:" || *c.Commands[0].Menu || c.Commands[0].Timeout != 10 {
+		t.Fatalf("command: %+v", c.Commands)
+	}
+	if c.Reactions.Seen != "\U0001F440" || c.Reactions.Done != "\U0001F44C" || c.Typing.Seconds != 600 {
+		t.Fatalf("reactions %+v typing %+v", c.Reactions, c.Typing)
+	}
+	if c.Topic[0].Crew != "secretary" || c.Topic[1].Crew != "secretary" || !*c.Topics.Auto {
+		t.Fatalf("topics: %+v auto %v", c.Topic, c.Topics.Auto)
+	}
+	tr := c.Transcribe
+	if !tr.Enabled || tr.WhisperCLI != "/home/alex/work/whisper.cpp/build/bin/whisper-cli" || tr.Threads != 4 ||
+		tr.TimeoutPerMinute != 120 || tr.Method != "auto" {
+		t.Fatalf("transcribe: %+v", tr)
+	}
+	if len(c.Unknown) != 0 {
+		t.Fatalf("unknown %v: [yardr.pinned_bar] must be dropped silently", c.Unknown)
+	}
+}
+
+func TestParseDefaults(t *testing.T) {
+	c := mustParse(t, base)
+	if c.Timezone != time.UTC || c.Language != "en" || c.Crew != "yardmaster" || c.UserDisplayName != "User" {
+		t.Fatalf("defaults: %+v", c)
+	}
+	if c.PairingUpdateID != -1 || c.Python != "/usr/bin/python3" || *c.Topics.Auto || c.Yardr.OperatorActs() {
+		t.Fatalf("defaults: %+v", c)
+	}
+}
+
+func TestUnknownKeysAreListedNotFatal(t *testing.T) {
+	c := mustParse(t, set("future_key = 1")+`
+[bot2]
+x = 1
+[yardr]
+newer = "x"
+[yardr.pinned_bar]
+interval = 9999
+`)
+	want := []string{"future_key", "bot2", "bot2.x", "yardr.newer"}
+	if strings.Join(c.Unknown, ",") != strings.Join(want, ",") {
+		t.Fatalf("unknown %v, want %v", c.Unknown, want)
+	}
+}
+
+func TestTimezone(t *testing.T) {
+	for in, offset := range map[string]int{"+05:00": 5 * 3600, "-03:30": -(3*3600 + 30*60), "UTC": 0, "+00:00": 0} {
+		loc, err := ParseTimezone(in)
+		if err != nil {
+			t.Fatalf("%s: %v", in, err)
+		}
+		if _, off := time.Date(2026, 1, 1, 0, 0, 0, 0, loc).Zone(); off != offset {
+			t.Fatalf("%s: offset %d, want %d", in, off, offset)
+		}
+	}
+	loc, err := ParseTimezone("Asia/Yekaterinburg")
+	if err != nil || loc.String() != "Asia/Yekaterinburg" {
+		t.Fatalf("iana: %v %v", loc, err)
+	}
+	for _, bad := range []string{"", "Local", "Mars/Olympus", "+15:00", "+05:60", "05:00", "../../etc/passwd", "+5:00"} {
+		if _, err := ParseTimezone(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if c := mustParse(t, set(`timezone = "-08:00"`)); c.Timezone.String() != "-08:00" {
+		t.Fatalf("tz %v", c.Timezone)
+	}
+	refuse(t, set(`timezone = ""`), "timezone")
+}
+
+// set inserts top-level lines before the [bot] table.
+func set(lines string) string {
+	return strings.Replace(base, "\n[bot]", "\n"+lines+"\n[bot]", 1)
+}
+
+func TestRefusals(t *testing.T) {
+	cases := []struct{ text, want string }{
+		{strings.Replace(base, `yard = "example"`, `yard = "-bad"`, 1), "yard is missing"},
+		{strings.Replace(base, "chat_id = 1000000002", "chat_id = 5", 1), "bot.chat_id must equal bot.user_id"},
+		{strings.Replace(base, "bot_id = 1000000001", "bot_id = 0", 1), "bot.bot_id must be an integer"},
+		{strings.Replace(base, `account_id = "example_yard_bot"`, `account_id = ""`, 1), "bot.account_id"},
+		{strings.Replace(base, `"~/.config/example-telegram/callback-secret"`, `"~/.config/example-telegram/telegram-bot-token"`, 1), "must name different files"},
+		{strings.Replace(base, `state_dir = "~/.local/state/example-telegram"`, `state_dir = "relative/dir"`, 1), "state_dir must be an absolute"},
+		{strings.Replace(base, `state_dir = "~/.local/state/example-telegram"`, `state_dir = "/a/../b"`, 1), "state_dir must be an absolute"},
+		{strings.Replace(base, "port = 8941", "", 1), "http.listen (or the legacy port) is required"},
+		{strings.Replace(base, "port = 8941", "port = 80", 1), "port must be"},
+		{set(`language = "de"`), "language must be"},
+		{set(`pairing_update_id = -2`), "pairing_update_id"},
+		{set(`[http]
+listen = "0.0.0.0:8941"`), "http.listen must be <loopback"},
+		{set(`[http]
+listen = "127.0.0.1:9000"`), "name different ports"},
+		{set(`[yardr]
+hook_url = "https://127.0.0.1:8795/hooks/x"
+hook_secret_file = "/s/h"`), "yardr.hook_url"},
+		{set(`[yardr]
+hook_url = "http://user@127.0.0.1:8795/hooks/x"
+hook_secret_file = "/s/h"`), "yardr.hook_url"},
+		{set(`[yardr]
+hook_url = "http://10.0.0.1:8795/hooks/x"
+hook_secret_file = "/s/h"`), "yardr.hook_url"},
+		{set(`[yardr]
+hook_url = "http://127.0.0.1:8795/hooks/x"`), "yardr.hook_secret_file must be a path"},
+		{set(`[yardr]
+operator = "op"`), "operator needs home"},
+		{set(`[yardr]
+home = "/y"
+operator = "op"`), "[yardr] cards is required"},
+		{set(`[yardr]
+cards = true`), "cards = true needs home and operator"},
+		{set(`[yardr]
+home = "/y"
+operator = "op"
+cards = false
+cards_push = true`), "cards_push = true needs"},
+		{set(`[yardr]
+home = "/y"
+operator = "op"
+cards = true
+cards_push_kinds = []`), "cards_push_kinds"},
+		{set(`[yardr]
+home = "/y"
+operator = "op"
+cards = true
+cards_push_topic = "nope"`), "cards_push_topic must name a configured"},
+		{set(`[yardr.quota]`), "[yardr.quota] needs [yardr] home and operator"},
+		{set(`[yardr]
+home = "/y"
+operator = "op"
+cards = false
+[yardr.quota]
+timeout = 0`), "[yardr.quota] timeout"},
+		{set(`[yardr]
+home = "/y"
+operator = "op"
+cards = false
+[yardr.switch_model]
+[[yardr.switch_model.picks]]
+id = "a"
+label = "A"
+kind = "k"
+model = "m"
+args = []
+[[yardr.switch_model.picks]]
+id = "a"
+label = "B"
+kind = "k"
+model = "n"
+args = []`), "id must be a distinct"},
+		{set(`[[command]]
+name = "start"
+description = "x"
+url = "http://127.0.0.1:1/x"`), "clashes with /start"},
+		{set(`[[command]]
+name = "go"
+description = "x"
+url = "http://example.com:1/x"`), "url must be http://127.0.0.1"},
+		{set(`[[command]]
+name = "go"
+description = "x"`), "needs exactly one of handler and url"},
+		{set(`[[command]]
+name = "go"
+description = "x"
+url = "http://127.0.0.1:1/x"
+callback_prefix = "ask"`), "overlaps the bridge-owned ask: prefix"},
+		{set(`[[command]]
+name = "go"
+description = "x"
+url = "http://127.0.0.1:1/x"
+[[command]]
+name = "gone"
+description = "y"
+url = "http://127.0.0.1:1/y"
+callback_prefix = "go:x"`), "overlaps the one of /go"},
+		{set(`[[topic]]
+name = "Ops"
+[[topic]]
+name = "ops"`), "repeats topic entry 1"},
+		{set(`[[topic]]
+name = "a|b"`), "has [, ] or |"},
+		{set(`[[topic]]
+name = " ops"`), "leading or trailing whitespace"},
+		{set(`[reactions]
+seen = "ok"`), "reactions.seen must be one emoji"},
+		{set(`[reactions]
+read = ""`), "reactions.read must be one emoji"},
+		{set(`[reactions]
+read = "👀"`), "reactions.read needs [yardr] home"},
+		{set(`[reactions]
+nudge_after = 30`), "nudge_after needs reactions.read"},
+		{set(`[typing]
+seconds = 901`), "typing.seconds"},
+		{set(`[transcribe]
+timeout = 0`), "transcribe.timeout must be"},
+		{set(`[transcribe]
+method = "tpu"`), "transcribe.method"},
+		{set(`[transcribe]
+gpu_check = "/x"`), "gpu_check needs method"},
+		{set(`[transcribe]
+enabled = true
+model = "base.en"
+language = "ru"`), "English-only"},
+		{set(`handler_write_paths = ["/"]`), "distinct directory other than /"},
+	}
+	for i, tc := range cases {
+		_, err := parse(t, tc.text)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("case %d: error %v, want %q", i, err, tc.want)
+		}
+	}
+}
+
+func TestHTTPListenAndTopicsTables(t *testing.T) {
+	c := mustParse(t, strings.Replace(base, "port = 8941", "", 1)+`
+[http]
+listen = "[::1]:9001"
+[topics]
+auto = true
+[auto_topics]
+enabled = false
+`)
+	if c.Port != 9001 || c.HTTP.Listen != "[::1]:9001" || !*c.Topics.Auto {
+		t.Fatalf("port %d listen %q auto %v", c.Port, c.HTTP.Listen, *c.Topics.Auto)
+	}
+}
+
+func TestErrorsNeverEchoValues(t *testing.T) {
+	for _, text := range []string{
+		base + "\nbroken = \"SENSITIVE-VALUE\n",
+		set("broken = SENSITIVE-VALUE"),
+		strings.Replace(base, "bot_id = 1000000001", `bot_id = "SENSITIVE-VALUE"`, 1),
+		base + "\n[yardr]\nhook_url = \"http://SENSITIVE-VALUE@127.0.0.1:1/hooks/x\"\nhook_secret_file = \"/x\"\n",
+		set(`timezone = "SENSITIVE-VALUE"`),
+		base + "\x00SENSITIVE-VALUE",
+	} {
+		_, err := parse(t, text)
+		if err == nil {
+			t.Fatalf("accepted %q", text)
+		}
+		if strings.Contains(err.Error(), "SENSITIVE") {
+			t.Fatalf("error echoes the value: %v", err)
+		}
+	}
+	_, err := parse(t, strings.Replace(base, "bot_id = 1000000001", `bot_id = "x"`, 1))
+	if err == nil || !strings.Contains(err.Error(), "bot.bot_id") {
+		t.Fatalf("type error should name the key: %v", err)
+	}
+	_, err = parse(t, "\xff")
+	if err == nil || !strings.Contains(err.Error(), "not UTF-8") {
+		t.Fatalf("utf8: %v", err)
+	}
+}
+
+func TestLoadFileChecks(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "telegram-bridge.toml")
+	if err := os.WriteFile(path, []byte(base), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path, home); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path, home); err == nil || !strings.Contains(err.Error(), "owner-only") {
+		t.Fatalf("group-readable accepted: %v", err)
+	}
+	if _, err := Load(dir, home); err == nil || !strings.Contains(err.Error(), "owner-only") {
+		t.Fatalf("directory accepted: %v", err)
+	}
+	if _, err := Load(filepath.Join(dir, "missing"), home); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("missing: %v", err)
+	}
+	big := filepath.Join(dir, "big.toml")
+	if err := os.WriteFile(big, []byte(base+"#"+strings.Repeat("x", MaxBytes)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(big, home); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Fatalf("big: %v", err)
+	}
+}
+
+func TestSettingsPath(t *testing.T) {
+	t.Setenv(EnvSettings, "/env/path.toml")
+	if p, _ := SettingsPath("/flag.toml"); p != "/flag.toml" {
+		t.Fatalf("flag: %q", p)
+	}
+	if p, _ := SettingsPath(""); p != "/env/path.toml" {
+		t.Fatalf("env: %q", p)
+	}
+	t.Setenv(EnvSettings, "")
+	if _, err := SettingsPath(""); err == nil {
+		t.Fatal("no path accepted")
+	}
+}
+
+func TestEqualSecret(t *testing.T) {
+	if !EqualSecret("abc", "abc") || EqualSecret("abc", "abd") || EqualSecret("abc", "abcd") || EqualSecret("", "") {
+		t.Fatal("EqualSecret")
+	}
+}
+
+func TestIsProtectedPath(t *testing.T) {
+	h := t.TempDir()
+	t.Setenv("HOME", h)
+	write := func(rel string) string {
+		p := filepath.Join(h, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	plain := write("work/report.pdf")
+	key := write(".ssh/id_ed25519")
+	link := filepath.Join(h, "work/innocent.txt")
+	if err := os.Symlink(key, link); err != nil {
+		t.Fatal(err)
+	}
+	dirLink := filepath.Join(h, "work/dotssh")
+	if err := os.Symlink(filepath.Join(h, ".ssh"), dirLink); err != nil {
+		t.Fatal(err)
+	}
+	dangling := filepath.Join(h, "work/dangling")
+	if err := os.Symlink(filepath.Join(h, "nowhere"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	hard := filepath.Join(h, "work/copy.txt")
+	if err := os.Link(write("work/orig.txt"), hard); err != nil {
+		t.Fatal(err)
+	}
+
+	allowed := []string{plain, filepath.Join(h, "work/not-yet-written.pdf"), "/usr/share/doc/readme"}
+	for _, p := range allowed {
+		if IsProtectedPath(p) {
+			t.Errorf("%s protected", p)
+		}
+	}
+	protected := []string{
+		"", "relative/file", filepath.Join(h, "work/../.ssh/id_ed25519"), key, link,
+		filepath.Join(dirLink, "config"), filepath.Join(dirLink, "future-file"), dangling, hard,
+		filepath.Join(h, ".ssh"), filepath.Join(h, ".gnupg/x"), filepath.Join(h, ".netrc"),
+		filepath.Join(h, ".config/example-telegram/anything"), filepath.Join(h, ".config/yardr-tg/x"),
+		"/proc/self/environ", "/etc/shadow", "/tmp/x/bot-token", "/tmp/x/hook-secret", "/tmp/x/state.db",
+		"/tmp/x/state.db-wal", "/tmp/x/telegram-bridge.toml", "/tmp/x/server.pem", "/tmp/x/.env",
+		"/tmp/x/CREDENTIALS.json", "/tmp/x/a\x00b",
+	}
+	for _, p := range protected {
+		if !IsProtectedPath(p) {
+			t.Errorf("%q not protected", p)
+		}
+	}
+}
+
+func TestConfigIsProtectedPathCoversConfiguredFiles(t *testing.T) {
+	h := t.TempDir()
+	t.Setenv("HOME", h)
+	dir := filepath.Join(h, "creds")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bot := filepath.Join(dir, "tg-a")
+	if err := os.WriteFile(bot, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(h, "alias")
+	if err := os.Symlink(bot, alias); err != nil {
+		t.Fatal(err)
+	}
+	c := &Config{Path: filepath.Join(h, "settings.conf"), TokenFile: bot, CallbackSecretFile: filepath.Join(dir, "cb"),
+		Yardr: Yardr{SwitchModel: &SwitchModel{Picks: []SwitchPick{{EnvFile: filepath.Join(h, "crew.vars")}}}}}
+	for _, p := range []string{bot, alias, c.Path, c.CallbackSecretFile, filepath.Join(h, "crew.vars")} {
+		if IsProtectedPath(p) && p != bot && p != alias {
+			t.Fatalf("%s already generically protected; pick a neutral name", p)
+		}
+		if !c.IsProtectedPath(p) {
+			t.Errorf("%s not protected by the config", p)
+		}
+	}
+	if c.IsProtectedPath(filepath.Join(h, "other.txt")) {
+		t.Fatal("unrelated file protected")
+	}
+}
