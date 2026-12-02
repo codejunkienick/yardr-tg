@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -456,7 +457,9 @@ func TestChildrenAreFencedAndTheBridgeIsNot(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(filepath.Join(r.bin, "fence"))
-	if got := strings.TrimSpace(string(b)); got != "cpus=0 nice=10" {
+	// A parent already nicer than 10 keeps its nice.
+	want := fmt.Sprintf("cpus=0 nice=%d", max(10, 20-prioBefore))
+	if got := strings.TrimSpace(string(b)); got != want {
 		t.Fatalf("whisper ran with %q", got)
 	}
 	if after, _ := syscall.Getpriority(syscall.PRIO_PROCESS, 0); after != prioBefore {

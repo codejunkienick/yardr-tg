@@ -27,15 +27,34 @@ const (
 // best effort.
 func startFenced(cmd *exec.Cmd, cpus []int) error {
 	done := make(chan error, 1)
-	go func() {
-		runtime.LockOSThread()
+	go onSideThread(func() {
 		if err := fenceThread(cpus); err != nil {
 			done <- err
 			return
 		}
 		done <- cmd.Start()
-	}()
+	})
 	return <-done
+}
+
+// onSideThread runs f on a locked OS thread that is not the process's main
+// thread, which /proc/self/status reports and which must stay unfenced. A
+// goroutine that lands on the main thread stays locked there, so the next
+// one is forced onto another. A side thread is never unlocked: it exits with
+// its goroutine and takes the fence with it.
+func onSideThread(f func()) {
+	runtime.LockOSThread()
+	if unix.Gettid() != unix.Getpid() {
+		f()
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		onSideThread(f)
+	}()
+	<-done
+	runtime.UnlockOSThread() // untouched main thread: hand it back
 }
 
 func fenceThread(cpus []int) error {
@@ -67,9 +86,6 @@ func checkFence(cpus []int) error {
 		return nil
 	}
 	done := make(chan error, 1)
-	go func() {
-		runtime.LockOSThread() // never unlocked: the thread exits with the goroutine
-		done <- fenceThread(cpus)
-	}()
+	go onSideThread(func() { done <- fenceThread(cpus) })
 	return <-done
 }
