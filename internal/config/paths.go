@@ -94,9 +94,10 @@ func (c *Config) IsProtectedPath(path string) bool {
 	return isProtected(path, homeDir(), c.protectedFiles())
 }
 
-// homeDir is $HOME, else the passwd entry's home; empty when neither is known.
+// homeDir is $HOME, else the passwd entry's home; empty when neither is an
+// absolute path.
 func homeDir() string {
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
+	if home, err := os.UserHomeDir(); err == nil && filepath.IsAbs(home) {
 		return home
 	}
 	if u, err := user.Current(); err == nil && filepath.IsAbs(u.HomeDir) {

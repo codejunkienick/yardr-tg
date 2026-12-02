@@ -254,8 +254,8 @@ func (d *daemon) run(ctx context.Context, ln net.Listener, log *slog.Logger) err
 	goRun("http api", func() error { return d.api.Serve(ctx, ln) })
 	// Subscribed before the stream runs, so it misses nothing; a mirror that
 	// cannot start is paused, not the bridge.
-	if sub, err := d.api.StartPeerMail(ctx, d.stream); err != nil {
-		log.Error("yardr-tg: peer mail mirror not started", "err", err)
+	if sub, err := d.api.StartMail(ctx, d.stream); err != nil {
+		log.Error("yardr-tg: mail mirror not started", "err", err)
 	} else if sub != nil {
 		defer sub.Close()
 	}

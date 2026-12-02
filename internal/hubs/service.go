@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -274,7 +275,10 @@ func newToken() string {
 	return base64.RawURLEncoding.EncodeToString(b[:])
 }
 
-func (s *Service) markup(rows [][]button, chat, message int64) (*tg.InlineKeyboardMarkup, []store.CardButton) {
+// markup mints rows' buttons; a button bound exactly as one of was (same
+// subject, guard, verb and choice) keeps its token, so an unchanged redraw
+// is the same markup.
+func (s *Service) markup(rows [][]button, chat, message int64, was []store.CardButton) (*tg.InlineKeyboardMarkup, []store.CardButton) {
 	if len(rows) == 0 {
 		return nil, nil
 	}
@@ -283,9 +287,14 @@ func (s *Service) markup(rows [][]button, chat, message int64) (*tg.InlineKeyboa
 	for _, row := range rows {
 		var out []tg.InlineKeyboardButton
 		for _, b := range row {
+			bound := store.CardButton{ChatID: chat, MessageID: message, CardID: b.subject, Guard: b.guard, Verb: b.verb, Choice: b.choice}
 			token := newToken()
-			bs = append(bs, store.CardButton{Token: token, ChatID: chat, MessageID: message, CardID: b.subject,
-				Guard: b.guard, Verb: b.verb, Choice: b.choice})
+			if i := slices.IndexFunc(was, func(w store.CardButton) bool { w.Token, w.CreatedAt = "", time.Time{}; return w == bound }); i >= 0 {
+				token = was[i].Token
+				was = slices.Delete(was, i, i+1)
+			}
+			bound.Token = token
+			bs = append(bs, bound)
 			out = append(out, tg.InlineKeyboardButton{Text: clamp(b.text, buttonUnits), CallbackData: Prefix + token})
 		}
 		kb.InlineKeyboard = append(kb.InlineKeyboard, out)
@@ -301,7 +310,7 @@ func (s *Service) send(ctx context.Context, chat, thread, replyTo int64, v view)
 
 // sendView is send, silent where asked, answering the message sent.
 func (s *Service) sendView(ctx context.Context, chat, thread, replyTo int64, silent bool, v view) (*tg.Message, error) {
-	kb, bs := s.markup(v.rows, chat, 0)
+	kb, bs := s.markup(v.rows, chat, 0, nil)
 	p := tg.SendMessageParams{ChatID: chat, MessageThreadID: thread, Text: v.text(), ParseMode: tg.ParseModeHTML,
 		LinkPreviewOptions: &tg.LinkPreviewOptions{IsDisabled: true}, ReplyMarkup: kb, DisableNotification: silent}
 	if replyTo > 0 {
@@ -320,7 +329,11 @@ func (s *Service) sendView(ctx context.Context, chat, thread, replyTo int64, sil
 // show redraws m as v in place. A message Telegram says shows v already
 // keeps the buttons it carries.
 func (s *Service) show(ctx context.Context, m *tg.Message, v view) (unchanged bool, err error) {
-	kb, bs := s.markup(v.rows, m.Chat.ID, m.MessageID)
+	was, err := s.st.CardButtons(ctx, m.MessageID)
+	if err != nil {
+		return false, err
+	}
+	kb, bs := s.markup(v.rows, m.Chat.ID, m.MessageID, was)
 	ed, err := s.bot.EditMessageText(ctx, tg.EditMessageTextParams{ChatID: m.Chat.ID, MessageID: m.MessageID,
 		Text: v.text(), ParseMode: tg.ParseModeHTML, LinkPreviewOptions: &tg.LinkPreviewOptions{IsDisabled: true}, ReplyMarkup: kb})
 	if err != nil {

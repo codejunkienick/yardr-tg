@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -176,12 +177,19 @@ type mailData struct {
 	Kind     string         `json:"kind"`
 }
 
-// StartPeerMail mirrors linked-yard mail of the [yardr.peer_mail] crew: mail
-// from a link to a listed crew member when the yard accepts it, and mail a
-// listed crew member sent to a link when the yard confirms it went. Mail of
-// a crew member from before it was first listed (its floor, the yard's
-// head then) is never mirrored.
-func (s *Server) StartPeerMail(ctx context.Context, stream *yard.Stream) (*yard.Subscription, error) {
+// StartMail starts the mirrors. Whole mail's start is set now, so no
+// letter that came after this first start is ever skipped as older.
+// Linked-yard mail of the [yardr.peer_mail] crew is mirrored from a link to
+// a listed crew member when the yard accepts it, and from a listed crew
+// member to a link when the yard confirms it went. Mail of a crew member
+// from before it was first listed (its floor, the yard's head then, or at
+// its first event while the yard did not answer) is never mirrored.
+func (s *Server) StartMail(ctx context.Context, stream *yard.Stream) (*yard.Subscription, error) {
+	if s.cfg.Yardr.Mail != nil {
+		if _, err := s.st.SetCursorOnce(ctx, mailStart, s.now().UnixMilli(), s.now()); err != nil {
+			s.log.Warn("httpapi: whole mail start not set", "err", err)
+		}
+	}
 	pm := s.cfg.Yardr.PeerMail
 	if pm == nil || s.yard == nil || stream == nil {
 		return nil, nil
@@ -196,19 +204,26 @@ func (s *Server) StartPeerMail(ctx context.Context, stream *yard.Stream) (*yard.
 	}
 	floors := map[string]int64{}
 	for _, crew := range pm.Crew {
-		v, ok, err := s.st.PeerCursor(ctx, store.PeerInbound, crew)
-		if err == nil && !ok {
-			var head uint64
-			if head, err = s.yard.Head(ctx); err == nil {
-				v, err = s.st.AdvancePeerCursor(ctx, store.PeerInbound, crew, int64(head), s.now())
-			}
-		}
-		if err != nil {
-			return nil, errors.New("peer mail paused: crew floor not read")
-		}
-		floors[crew] = v
+		s.floor(ctx, floors, crew)
 	}
 	return stream.Subscribe("peer mail", func(ctx context.Context, e yard.Event) { s.peerEvent(ctx, e, floors, rt) }), nil
+}
+
+// floor reads crew's floor into floors: as stored, else the yard's head
+// now, stored; nothing while neither answers.
+func (s *Server) floor(ctx context.Context, floors map[string]int64, crew string) {
+	v, ok, err := s.st.PeerCursor(ctx, store.PeerInbound, crew)
+	if err == nil && !ok {
+		var head uint64
+		if head, err = s.yard.Head(ctx); err == nil {
+			v, err = s.st.AdvancePeerCursor(ctx, store.PeerInbound, crew, int64(head), s.now())
+		}
+	}
+	if err != nil {
+		s.log.Warn("httpapi: peer mail crew floor not read; read again at its next event", "crew", crew, "err", err)
+		return
+	}
+	floors[crew] = v
 }
 
 func (s *Server) peerEvent(ctx context.Context, e yard.Event, floors map[string]int64, rt relay.Route) {
@@ -216,7 +231,13 @@ func (s *Server) peerEvent(ctx context.Context, e yard.Event, floors map[string]
 	if len(e.Data) == 0 || json.Unmarshal(e.Data, &d) != nil {
 		return
 	}
-	listed := func(crew string) bool { f, ok := floors[crew]; return ok && int64(e.Seq) > f }
+	listed := func(crew string) bool {
+		if _, ok := floors[crew]; !ok && slices.Contains(s.cfg.Yardr.PeerMail.Crew, crew) {
+			s.floor(ctx, floors, crew)
+		}
+		f, ok := floors[crew]
+		return ok && int64(e.Seq) > f
+	}
 	switch {
 	case e.Kind == "mail" && d.FromPeer != "" && d.ToPeer == "":
 		if listed(d.To) && !d.ToUser {
@@ -229,24 +250,39 @@ func (s *Server) peerEvent(ctx context.Context, e yard.Event, floors map[string]
 			}
 		}
 	case (e.Kind == "peer_message_sent" || e.Kind == "peer_message_failed") && d.Kind == "mail" && e.Actor == "yard":
-		seq, ok, err := s.st.TakePeerMailOut(ctx, d.Peer, d.ID)
-		if err != nil || !ok || e.Kind == "peer_message_failed" {
+		// The row goes once the letter is mirrored or never will be; a read
+		// or send that may yet work keeps it for the event's replay.
+		seq, ok, err := s.st.PeerMailOut(ctx, d.Peer, d.ID)
+		if err != nil || !ok {
 			return
 		}
-		evs, err := s.yard.EventsSince(ctx, uint64(seq)-1, 1)
-		var out mailData
-		if err != nil || len(evs) != 1 || evs[0].Seq != uint64(seq) || evs[0].Kind != "mail" || json.Unmarshal(evs[0].Data, &out) != nil {
-			s.log.Warn("httpapi: peer mail not mirrored: its letter was not read back", "seq", seq)
-			return
+		if e.Kind == "peer_message_sent" {
+			evs, err := s.yard.EventsSince(ctx, uint64(seq)-1, 1)
+			var out mailData
+			var ce *yard.CallError
+			switch {
+			case err != nil && !errors.As(err, &ce):
+				s.log.Warn("httpapi: peer mail not mirrored for now: its letter was not read back", "seq", seq, "err", err)
+				return
+			case err != nil || len(evs) != 1 || evs[0].Seq != uint64(seq) || evs[0].Kind != "mail" || json.Unmarshal(evs[0].Data, &out) != nil:
+				s.log.Warn("httpapi: peer mail not mirrored: its letter was not read back", "seq", seq)
+			default:
+				out.FromPeer = d.Peer // the link as it is called now
+				if !s.mirror(ctx, rt, uint64(seq), out, false, evs[0].Actor) {
+					return
+				}
+			}
 		}
-		out.FromPeer = d.Peer // the link as it is called now
-		s.mirror(ctx, rt, uint64(seq), out, false, evs[0].Actor)
+		if err := s.st.DropPeerMailOut(ctx, d.Peer, d.ID); err != nil {
+			s.log.Warn("httpapi: peer mail out not dropped", "seq", seq, "err", err)
+		}
 	}
 }
 
 // mirror sends one peer letter, retrying a send Telegram did not take for
-// a while; the ledger keeps a part from going twice.
-func (s *Server) mirror(ctx context.Context, rt relay.Route, seq uint64, d mailData, incoming bool, crew string) {
+// a while; the ledger keeps a part from going twice. It is true once the
+// letter is sent or refused for good.
+func (s *Server) mirror(ctx context.Context, rt relay.Route, seq uint64, d mailData, incoming bool, crew string) bool {
 	cat := i18n.MustFor(s.cfg.Language)
 	remote, peer := d.From, d.FromPeer
 	if !incoming {
@@ -260,18 +296,21 @@ func (s *Server) mirror(ctx context.Context, rt relay.Route, seq uint64, d mailD
 	parts := mailParts(cat, letter{seq: seq, header: head, text: d.Text, files: d.Files})
 	for wait := time.Second; ; wait = min(wait*2, 30*time.Second) {
 		first, r := s.sendParts(ctx, rt, "peermail:", parts, seq)
-		if r.Delivered {
+		switch {
+		case r.Delivered:
 			_ = s.st.PutPeerThread(ctx, store.PeerThread{Peer: peer, Key: strconv.FormatUint(seq, 10), ThreadID: rt.Thread,
 				MessageID: first}, s.now())
-			return
-		}
-		if wait >= 30*time.Second {
+			return true
+		case r.FailureKind == permanent:
+			s.log.Error("httpapi: peer mail part refused; letter left", "seq", seq, "reason", r.Reason)
+			return true
+		case wait >= 30*time.Second:
 			s.log.Error("httpapi: peer mail part not sent; letter left", "seq", seq)
-			return
+			return false
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-time.After(wait):
 		}
 	}

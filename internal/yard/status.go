@@ -417,9 +417,11 @@ type Limits struct {
 }
 
 // ProviderLimits is one provider's windows, or one source's that answers
-// for itself (Source set, Provider empty).
+// for itself (Source set, Provider empty); a read of a group or kind names
+// the kind asked for instead of the provider.
 type ProviderLimits struct {
 	Provider string        `json:"provider,omitempty"`
+	Kind     string        `json:"kind,omitempty"`
 	Source   string        `json:"source,omitempty"`
 	Kinds    []string      `json:"kinds,omitempty"`
 	BurnedBy []string      `json:"burned_by,omitempty"`

@@ -1,6 +1,7 @@
 package hubs
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"sort"
@@ -109,7 +110,7 @@ func (s *Service) quotaBlock(ctx context.Context) string {
 			continue
 		}
 		for _, p := range r.l.Limits {
-			lines = append(lines, s.limitRows(p.Provider+" · "+g, p, false)...)
+			lines = append(lines, s.limitRows(cmp.Or(p.Provider, p.Kind)+" · "+g, p, false)...)
 		}
 	}
 	if len(lines) == 0 {

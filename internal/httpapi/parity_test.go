@@ -1,16 +1,19 @@
 package httpapi_test
 
 import (
-	"context"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"yardr-tg/internal/relay"
+	"yardr-tg/internal/testutil"
 )
 
 // tap is a callback query update from the paired user on message mid.
@@ -70,16 +73,16 @@ func TestAgentKeyboards(t *testing.T) {
 		t.Fatalf("keyboard send %d %v", code, ans)
 	}
 	mid, _ := strconv.Atoi(ans["message_id"].(string))
-	b.updates <- tap(20, mid+1, "ask:"+id+":y") // another message: dropped
-	b.updates <- tap(21, mid, "ask:"+id+":y")
-	wait(t, "ask relay and edit", func() bool { return len(b.called("editMessageText")) == 1 })
+	b.tg.Updates <- tap(20, mid+1, "ask:"+id+":y") // another message: dropped
+	b.tg.Updates <- tap(21, mid, "ask:"+id+":y")
+	testutil.Wait(t, "ask relay and edit", func() bool { return len(b.called("editMessageText")) == 1 })
 	hook := b.called("hook")
 	if len(hook) != 1 || hook[0].Body["text"] != "[ask answer | choice: Yes | message: "+ans["message_id"].(string)+"]\nquestion: Ship?" ||
 		lastText(b, "editMessageText") != "Ship?\n✓ Yes" {
 		t.Fatalf("relay %v, edit %q", hook, lastText(b, "editMessageText"))
 	}
-	b.updates <- tap(22, mid, "ask:"+id+":n")
-	wait(t, "already answered", func() bool { return len(b.called("answerCallbackQuery")) == 3 })
+	b.tg.Updates <- tap(22, mid, "ask:"+id+":n")
+	testutil.Wait(t, "already answered", func() bool { return len(b.called("answerCallbackQuery")) == 3 })
 	if b.called("answerCallbackQuery")[2].Body["text"] != "Already answered" || len(b.called("hook")) != 1 {
 		t.Fatalf("second tap %v", b.called("answerCallbackQuery")[2].Body)
 	}
@@ -96,23 +99,22 @@ func TestCommandHandler(t *testing.T) {
 	}
 	t.Setenv("YTG_LEAK_CHECK", "token")
 	b := startWith(t, "[[command]]\nname = \"deploy\"\ndescription = \"Deploy\"\nhandler = \""+script+"\"")
-	b.updates <- []map[string]any{message(30, 9, "/deploy now", nil)}
-	wait(t, "handler answer", func() bool { return len(b.called("sendMessage")) == 1 })
+	b.tg.Updates <- []map[string]any{message(30, 9, "/deploy now", nil)}
+	testutil.Wait(t, "handler answer", func() bool { return len(b.called("sendMessage")) == 1 })
 	if text := lastText(b, "sendMessage"); strings.Contains(text, "YTG_LEAK_CHECK") || !strings.Contains(text, "TELEGRAM_BRIDGE_COMMAND") ||
 		len(b.called("hook")) != 0 {
 		t.Fatalf("handler env %q, hook %v", text, b.called("hook"))
 	}
-	b.updates <- tap(31, 1, "deploy:again")
-	wait(t, "callback run", func() bool { return len(b.called("sendMessage")) == 2 && len(b.called("answerCallbackQuery")) == 1 })
+	b.tg.Updates <- tap(31, 1, "deploy:again")
+	testutil.Wait(t, "callback run", func() bool { return len(b.called("sendMessage")) == 2 && len(b.called("answerCallbackQuery")) == 1 })
 }
 
 // [yardr.mail] sends the operator's unread mail whole, once, before a tell.
 // A letter that cannot go again ends; it never holds later tells.
 func TestWholeMailBeforeTell(t *testing.T) {
 	b := startWith(t, "[yardr.mail]")
-	_, _ = b.st.SetCursorOnce(context.Background(), "yardmail_start", time.Now().Add(-time.Hour).UnixMilli(), time.Now())
-	at := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
-	b.answer("UserInbox", `{"mail":[{"seq":14,"at":"`+at+`","from":"yardmaster","to":"nick","text":"The shed <is> painted.","read":false,"new":1},
+	at := time.Now().UTC().Format(time.RFC3339Nano) // came after the start, before the first tell
+	b.y.Result("UserInbox", `{"mail":[{"seq":14,"at":"`+at+`","from":"yardmaster","to":"nick","text":"The shed <is> painted.","read":false,"new":1},
 		{"seq":9,"at":"`+at+`","from":"jo","to":"nick","text":"old","read":true}],"unread":1,"last":14}`)
 	for range 2 {
 		if code, ans := b.post(t, "/v1/tell", secret, map[string]any{"title": "mail from yardmaster", "text": "The shed"}); code != 200 || ans["delivered"] != true {
@@ -136,20 +138,28 @@ func TestWholeMailBeforeTell(t *testing.T) {
 
 // [yardr.peer_mail] mirrors a listed crew member's linked-yard mail: in when
 // the yard accepts it, out once the link confirms it, nothing else.
+// The yard not answering at boot sets the floor at the crew's first event;
+// a refused letter holds nothing up; a letter not read back stays for the
+// confirmation's replay.
 func TestPeerMailMirror(t *testing.T) {
-	b := startWith(t, "[yardr.peer_mail]\ncrew = [\"yardmaster\"]")
+	b := startWith(t, "[yardr.peer_mail]\ncrew = [\"yardmaster\"]", func(f *fakes) { flaky(f.y, "Head", "18") })
 	line := func(seq int, kind, actor, data string) string {
 		return `{"seq":` + strconv.Itoa(seq) + `,"kind":"` + kind + `","actor":"` + actor + `","at":"2026-12-01T10:00:00Z","data":` + data + `}`
 	}
 	out := line(21, "mail", "yardmaster", `{"to":"clerk","to_peer":"north","id":"w2","text":"Closed?"}`)
-	b.answer("EventsSince", "["+out+"]")
-	b.events <- line(20, "mail", "clerk@north", `{"to":"yardmaster","from":"clerk","from_peer":"north","id":"w1","text":"Ledger closed.","later":true}`)
-	b.events <- line(20, "mail", "clerk@north", `{"to":"yardmaster","from":"clerk","from_peer":"north","id":"w1","text":"Ledger closed."}`)
-	b.events <- out
-	b.events <- line(22, "mail", "clerk@north", `{"to":"jo","from":"clerk","from_peer":"north","id":"w3","text":"not listed"}`)
-	b.events <- line(23, "peer_message_sent", "yard", `{"peer":"north","kind":"mail","id":"w2","way":"push"}`)
-	wait(t, "outgoing mirror", func() bool { return len(b.called("sendMessage")) == 2 })
-	sent := b.called("sendMessage")
+	flaky(b.y, "EventsSince", "["+out+"]")
+	b.tg.Cut.Store(true)
+	b.y.Events <- line(19, "mail", "clerk@north", `{"to":"yardmaster","from":"clerk","from_peer":"north","id":"w0","text":"lost"}`)
+	testutil.Wait(t, "cut send", func() bool { return len(b.called("sendMessage")) == 1 })
+	b.tg.Cut.Store(false)
+	b.y.Events <- line(20, "mail", "clerk@north", `{"to":"yardmaster","from":"clerk","from_peer":"north","id":"w1","text":"Ledger closed.","later":true}`)
+	b.y.Events <- line(20, "mail", "clerk@north", `{"to":"yardmaster","from":"clerk","from_peer":"north","id":"w1","text":"Ledger closed."}`)
+	b.y.Events <- out
+	b.y.Events <- line(22, "mail", "clerk@north", `{"to":"jo","from":"clerk","from_peer":"north","id":"w3","text":"not listed"}`)
+	b.y.Events <- line(23, "peer_message_sent", "yard", `{"peer":"north","kind":"mail","id":"w2","way":"push"}`)
+	b.y.Events <- line(24, "peer_message_sent", "yard", `{"peer":"north","kind":"mail","id":"w2","way":"push"}`)
+	testutil.Wait(t, "outgoing mirror", func() bool { return len(b.called("sendMessage")) == 3 })
+	sent := b.called("sendMessage")[1:]
 	if sent[0].Body["text"] != "Incoming · clerk@north → yardmaster\n<blockquote>Ledger closed.</blockquote>" ||
 		sent[1].Body["text"] != "Outgoing · yardmaster → clerk@north\n<blockquote>Closed?</blockquote>" {
 		t.Fatalf("mirror %v", sent)
@@ -160,12 +170,12 @@ func TestPeerMailMirror(t *testing.T) {
 // key, and a Fold tap folds exactly the beads shown, unless they changed.
 func TestSidingCard(t *testing.T) {
 	b := start(t)
-	b.answer("Flows", `{"travelling":2,"new_field":{},"depots":[{"name":"yard","kind":"git","flows":[{"name":"default","source":"store",
+	b.y.Result("Flows", `{"travelling":2,"new_field":{},"depots":[{"name":"yard","kind":"git","flows":[{"name":"default","source":"store",
 		"stages":[{"stage":"new","group":"builders","beads":[]},{"stage":"siding","group":"sid","fold":3,"lamp":"none",
 		"beads":[{"bead":"y-a","title":"A","tone":"none"},{"bead":"y-b","title":"B"}]}]}]}]}`)
-	b.answer("SidingBeads", `[{"bead":"y-a","points":1,"entered":"2026-12-01T10:00:00Z"},{"bead":"y-b","points":2,"extra":"x"}]`)
-	b.answer("NextStages", `{"bead":"y-a","stage":"siding","stages":["new","backlog"],"flow":{"name":"default"}}`)
-	b.answer("FoldBeads", `{"id":"y-c","stage":"new","title":"yard bundle"}`)
+	b.y.Result("SidingBeads", `[{"bead":"y-a","points":1,"entered":"2026-12-01T10:00:00Z"},{"bead":"y-b","points":2,"extra":"x"}]`)
+	b.y.Result("NextStages", `{"bead":"y-a","stage":"siding","stages":["new","backlog"],"flow":{"name":"default"}}`)
+	b.y.Result("FoldBeads", `{"id":"y-c","stage":"new","title":"yard bundle"}`)
 	fold := func(key string) (int, string) {
 		code, ans := b.post(t, "/v1/siding-card", secret, map[string]any{"depot": "yard", "key": key})
 		if code != 200 || ans["delivered"] != true {
@@ -184,18 +194,30 @@ func TestSidingCard(t *testing.T) {
 	if _, ans := b.post(t, "/v1/siding-card", secret, map[string]any{"depot": "other", "key": "s1"}); ans["reason"] != "idempotency_key_conflict" {
 		t.Fatalf("key reuse %v", ans)
 	}
-	b.answer("SidingBeads", `[{"bead":"y-a","points":1},{"bead":"y-b","points":2,"stuck":"held"}]`)
-	b.updates <- tap(40, mid, data)
-	wait(t, "stale tap", func() bool { return len(b.called("answerCallbackQuery")) == 1 })
+	b.y.Result("SidingBeads", `[{"bead":"y-a","points":1},{"bead":"y-b","points":2,"stuck":"held"}]`)
+	b.tg.Updates <- tap(40, mid, data)
+	testutil.Wait(t, "stale tap", func() bool { return len(b.called("answerCallbackQuery")) == 1 })
 	if len(b.called("yard.FoldBeads")) != 0 {
 		t.Fatal("a changed siding folded")
 	}
-	b.answer("SidingBeads", `[{"bead":"y-a","points":1},{"bead":"y-b","points":2}]`)
+	b.y.Result("SidingBeads", `[{"bead":"y-a","points":1},{"bead":"y-b","points":2}]`)
 	mid, data = fold("s2")
-	b.updates <- tap(41, mid, data)
-	wait(t, "fold", func() bool { return len(b.called("answerCallbackQuery")) == 2 })
+	b.tg.Updates <- tap(41, mid, data)
+	testutil.Wait(t, "fold", func() bool { return len(b.called("answerCallbackQuery")) == 2 })
 	got := b.called("yard.FoldBeads")
 	if len(got) != 1 || fmt.Sprint(got[0].Body["args"]) != "[[y-a y-b] map[Title: To:new] nick]" || !strings.Contains(lastText(b, "editMessageText"), "Folded into y-c") {
 		t.Fatalf("fold %v, card %q", got, lastText(b, "editMessageText"))
 	}
+}
+
+// flaky answers method HTTP 500 once, then result.
+func flaky(y *testutil.Yard, method, result string) {
+	var failed atomic.Bool
+	y.Handle(method, func(w http.ResponseWriter, _ *http.Request) {
+		if failed.CompareAndSwap(false, true) {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		io.WriteString(w, `{"result":`+result+`}`)
+	})
 }

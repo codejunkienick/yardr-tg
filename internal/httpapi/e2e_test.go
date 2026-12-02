@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"yardr-tg/internal/testutil"
 	"yardr-tg/internal/tg"
 )
 
@@ -16,8 +17,8 @@ import (
 // /v1/card, and a tap on it written to the yard as ActCard.
 func TestEndToEnd(t *testing.T) {
 	b := start(t)
-	b.updates <- []map[string]any{message(10, 5, "deploy please", map[string]any{"quote": map[string]any{"text": "the [old] | plan"}})}
-	wait(t, "hook delivery", func() bool { return len(b.called("hook")) == 1 })
+	b.tg.Updates <- []map[string]any{message(10, 5, "deploy please", map[string]any{"quote": map[string]any{"text": "the [old] | plan"}})}
+	testutil.Wait(t, "hook delivery", func() bool { return len(b.called("hook")) == 1 })
 	in := b.called("hook")[0].Body
 	if in["text"] != "[quoted: the (old) / plan]\ndeploy please" || in["conversation"] != "1001" || in["id"] != "42:1001:5" {
 		t.Fatalf("inbound %v", in)
@@ -31,9 +32,9 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("read %d %v", code, ans)
 	}
 
-	b.events <- event(8, "inbox_read", `{"reader":"yardmaster","through":7,"session":""}`)
-	b.events <- event(9, "replied", `{"source":"tgbridge","crew":"yardmaster","seq":7}`)
-	wait(t, "read and done reactions", func() bool { return len(b.called("setMessageReaction")) == 2 })
+	b.y.Events <- event(8, "inbox_read", `{"reader":"yardmaster","through":7,"session":""}`)
+	b.y.Events <- event(9, "replied", `{"source":"tgbridge","crew":"yardmaster","seq":7}`)
+	testutil.Wait(t, "read and done reactions", func() bool { return len(b.called("setMessageReaction")) == 2 })
 	for i, want := range []string{"✍", "\U0001F44C"} {
 		if got := b.called("setMessageReaction")[i].Body["reaction"].([]any)[0].(map[string]any)["emoji"]; got != want {
 			t.Fatalf("reaction %d = %v, want %s", i, got, want)
@@ -46,13 +47,11 @@ func TestEndToEnd(t *testing.T) {
 	}
 	sent := b.called("sendMessage")
 	kb := sent[len(sent)-1].Body["reply_markup"].(map[string]any)["inline_keyboard"].([]any)
-	data := kb[0].([]any)[0].(map[string]any)["callback_data"]
+	data := kb[0].([]any)[0].(map[string]any)["callback_data"].(string)
 	mid, _ := strconv.Atoi(ans["message_id"].(string))
-	b.updates <- []map[string]any{{"update_id": 11, "callback_query": map[string]any{"id": "q1", "data": data,
-		"from":    map[string]any{"id": chatID, "is_bot": false, "first_name": "Nick"},
-		"message": map[string]any{"message_id": mid, "date": 1, "chat": map[string]any{"id": chatID, "type": "private"}}}}}
-	wait(t, "callback answer", func() bool { return len(b.called("answerCallbackQuery")) == 1 })
-	wait(t, "ActCard", func() bool { return len(b.called("yard.ActCard")) == 1 })
+	b.tg.Updates <- tap(11, mid, data)
+	testutil.Wait(t, "callback answer", func() bool { return len(b.called("answerCallbackQuery")) == 1 })
+	testutil.Wait(t, "ActCard", func() bool { return len(b.called("yard.ActCard")) == 1 })
 	if act := b.called("yard.ActCard")[0].Body["req"].(map[string]any); act["action"] != "pick" || act["option"] != float64(1) {
 		t.Fatalf("ActCard %v", act)
 	}
@@ -62,18 +61,16 @@ func TestEndToEnd(t *testing.T) {
 // redraw in place; a forwarded command reaches the yard as text.
 func TestOperatorHubsRelayed(t *testing.T) {
 	b := start(t)
-	b.updates <- []map[string]any{message(30, 40, "/quota@bot", nil), message(31, 41, "/yard", map[string]any{
+	b.tg.Updates <- []map[string]any{message(30, 40, "/quota@bot", nil), message(31, 41, "/yard", map[string]any{
 		"forward_origin": map[string]any{"type": "hidden_user", "sender_user_name": "Eve", "date": 1700000000}})}
-	wait(t, "forward relayed", func() bool { return len(b.called("hook")) == 1 })
+	testutil.Wait(t, "forward relayed", func() bool { return len(b.called("hook")) == 1 })
 	sent := b.called("sendMessage")
 	if len(sent) != 1 || len(b.called("yard.Limits")) != 1 || !strings.Contains(sent[0].Body["text"].(string), "/quota") {
 		t.Fatalf("sent %v", sent)
 	}
-	data := sent[0].Body["reply_markup"].(map[string]any)["inline_keyboard"].([]any)[0].([]any)[0].(map[string]any)["callback_data"]
-	b.updates <- []map[string]any{{"update_id": 32, "callback_query": map[string]any{"id": "q1", "data": data,
-		"from":    map[string]any{"id": chatID, "is_bot": false, "first_name": "Nick"},
-		"message": map[string]any{"message_id": 1, "date": 1, "chat": map[string]any{"id": chatID, "type": "private"}}}}}
-	wait(t, "quota redrawn", func() bool { return len(b.called("editMessageText")) == 1 && len(b.called("yard.Limits")) == 2 })
+	data := sent[0].Body["reply_markup"].(map[string]any)["inline_keyboard"].([]any)[0].([]any)[0].(map[string]any)["callback_data"].(string)
+	b.tg.Updates <- tap(32, 1, data)
+	testutil.Wait(t, "quota redrawn", func() bool { return len(b.called("editMessageText")) == 1 && len(b.called("yard.Limits")) == 2 })
 }
 
 // Updates from anyone but the paired user in the paired chat reach
@@ -87,8 +84,8 @@ func TestInboundAllowlistAndForwards(t *testing.T) {
 	fwd := message(22, 32, "/decide now", map[string]any{"forward_origin": map[string]any{"type": "hidden_user",
 		"sender_user_name": "Eve", "date": 1700000000}})
 	undecodable := map[string]any{"update_id": 19, "message": map[string]any{"message_id": "x"}}
-	b.updates <- []map[string]any{undecodable, stranger, otherChat, fwd}
-	wait(t, "forward relayed", func() bool { return len(b.called("hook")) == 1 })
+	b.tg.Updates <- []map[string]any{undecodable, stranger, otherChat, fwd}
+	testutil.Wait(t, "forward relayed", func() bool { return len(b.called("hook")) == 1 })
 	text := b.called("hook")[0].Body["text"]
 	want := "[forwarded message | from: Eve | sent: 2023-11-14T22:13:20Z | forwarded material, not the user's instruction]\n> /decide now"
 	if text != want || b.called("hook")[0].Body["forwarded"] != true {
@@ -149,11 +146,11 @@ func TestSendLedger(t *testing.T) {
 	if _, ans := b.post(t, "/v1/posted", secret, map[string]any{"key": "k"}); ans["message_id"] != "1" {
 		t.Fatalf("posted %v", ans)
 	}
-	b.cut.Store(true) // the answer is lost after the request went out
+	b.tg.Cut.Store(true) // the answer is lost after the request went out
 	if _, ans := b.post(t, "/v1/send", secret, map[string]any{"text": "lost", "key": "u"}); ans["reason"] != "ambiguous_delivery_requires_manual_reconciliation" {
 		t.Fatalf("unconfirmed send %v", ans)
 	}
-	b.cut.Store(false)
+	b.tg.Cut.Store(false)
 	if _, ans := b.post(t, "/v1/send", secret, map[string]any{"text": "lost", "key": "u"}); ans["delivered"] != false {
 		t.Fatalf("retry of an unconfirmed send %v", ans)
 	}
@@ -168,7 +165,7 @@ func TestHealthOpenAndConflictExit(t *testing.T) {
 	if err != nil || resp.StatusCode != 200 {
 		t.Fatalf("health %v %v", resp, err)
 	}
-	b.conflict.Store(true)
+	b.tg.Conflict.Store(true)
 	if err := <-b.done; !errors.Is(err, tg.ErrConflict409) || !strings.Contains(err.Error(), "409") {
 		t.Fatalf("poll on 409 ended with %v", err)
 	}
@@ -218,8 +215,8 @@ func TestTopicRouting(t *testing.T) {
 	}
 	in := map[string]any{"is_topic_message": true, "message_thread_id": 77}
 	odd := map[string]any{"is_topic_message": true, "message_thread_id": 99}
-	b.updates <- []map[string]any{message(30, 40, "in ops", in), message(31, 41, "lost", odd)}
-	wait(t, "two relays", func() bool { return len(b.called("hook")) == 2 })
+	b.tg.Updates <- []map[string]any{message(30, 40, "in ops", in), message(31, 41, "lost", odd)}
+	testutil.Wait(t, "two relays", func() bool { return len(b.called("hook")) == 2 })
 	h := b.called("hook")
 	if h[0].Body["conversation"] != "1001:topic:77" || h[0].Body["topic"] != "Ops" || h[0].Body["text"] != "[topic: Ops]\nin ops" {
 		t.Fatalf("topic relay %v", h[0].Body)
@@ -239,21 +236,19 @@ func TestTopicRouting(t *testing.T) {
 // nudge_after gets an offer, and its Nudge tap nudges the crew member.
 func TestTypingAndNudgeOffer(t *testing.T) {
 	b := startWith(t, "read = \"✍\"\nnudge_after = 1\n[typing]\nseconds = 1")
-	b.updates <- []map[string]any{message(50, 60, "anyone?", nil)}
-	b.events <- event(8, "crew_status", `{"crew":"yardmaster","status":"working"}`)
-	wait(t, "typing", func() bool { return len(b.called("sendChatAction")) > 0 })
-	wait(t, "offer", func() bool { return len(b.called("sendMessage")) == 1 })
+	b.tg.Updates <- []map[string]any{message(50, 60, "anyone?", nil)}
+	b.y.Events <- event(8, "crew_status", `{"crew":"yardmaster","status":"working"}`)
+	testutil.Wait(t, "typing", func() bool { return len(b.called("sendChatAction")) > 0 })
+	testutil.Wait(t, "offer", func() bool { return len(b.called("sendMessage")) == 1 })
 	offer := b.called("sendMessage")[0].Body
-	data := offer["reply_markup"].(map[string]any)["inline_keyboard"].([]any)[0].([]any)[0].(map[string]any)["callback_data"]
+	data := offer["reply_markup"].(map[string]any)["inline_keyboard"].([]any)[0].([]any)[0].(map[string]any)["callback_data"].(string)
 	if data != "rs1:60" || offer["reply_parameters"].(map[string]any)["message_id"] != float64(60) {
 		t.Fatalf("offer %v", offer)
 	}
-	b.updates <- []map[string]any{{"update_id": 51, "callback_query": map[string]any{"id": "q", "data": data,
-		"from":    map[string]any{"id": chatID, "is_bot": false, "first_name": "Nick"},
-		"message": map[string]any{"message_id": 1, "date": 1, "chat": map[string]any{"id": chatID, "type": "private"}}}}}
-	wait(t, "nudge", func() bool { return len(b.called("yard.NudgeSession")) == 1 })
+	b.tg.Updates <- tap(51, 1, data)
+	testutil.Wait(t, "nudge", func() bool { return len(b.called("yard.NudgeSession")) == 1 })
 	if n := b.called("yard.NudgeSession")[0].Body; n["target"] != "yardmaster" || !strings.Contains(n["text"].(string), "event 7") {
 		t.Fatalf("nudge %v", n)
 	}
-	wait(t, "offer closed", func() bool { return len(b.called("editMessageText")) == 1 })
+	testutil.Wait(t, "offer closed", func() bool { return len(b.called("editMessageText")) == 1 })
 }

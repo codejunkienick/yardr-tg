@@ -4,15 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +18,7 @@ import (
 	"yardr-tg/internal/media"
 	"yardr-tg/internal/relay"
 	"yardr-tg/internal/store"
+	"yardr-tg/internal/testutil"
 	"yardr-tg/internal/tg"
 	"yardr-tg/internal/yard"
 )
@@ -33,107 +29,23 @@ const (
 	secret = "s3cret-bearer"
 )
 
-// call is one request a fake received.
-type call struct {
-	Method string
-	Body   map[string]any
-}
-
-// fakes are the Telegram Bot API, the yard's hook and yard.sock, each the
-// least that answers what the bridge asks.
+// fakes are the Telegram Bot API, the yard's hook and yard.sock.
 type fakes struct {
-	t        *testing.T
-	mu       sync.Mutex
-	calls    []call
-	nextID   int64
-	updates  chan []map[string]any
-	events   chan string
-	conflict atomic.Bool       // getUpdates answers 409
-	cut      atomic.Bool       // sendMessage drops the connection unanswered
-	card     string            // GetCard's and Cards' card, JSON
-	results  map[string]string // yard.sock results by method, JSON
+	tg    *testutil.Telegram
+	y     *testutil.Yard
+	hooks testutil.Log
 }
 
-// answer sets the yard's result for method.
-func (f *fakes) answer(method, result string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.results == nil {
-		f.results = map[string]string{}
+// called is every call of method so far: "hook", "yard.<method>", or a
+// Telegram method.
+func (f *fakes) called(method string) []testutil.Call {
+	if m, ok := strings.CutPrefix(method, "yard."); ok {
+		return f.y.Called(m)
 	}
-	f.results[method] = result
-}
-
-func (f *fakes) record(method string, body map[string]any) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.calls = append(f.calls, call{method, body})
-}
-
-// called is every call of method so far.
-func (f *fakes) called(method string) []call {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []call
-	for _, c := range f.calls {
-		if c.Method == method {
-			out = append(out, c)
-		}
+	if method == "hook" {
+		return f.hooks.Called("hook")
 	}
-	return out
-}
-
-// wait polls until fn holds or the test times out.
-func wait(t *testing.T, what string, fn func() bool) {
-	t.Helper()
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-		if fn() {
-			return
-		}
-	}
-	t.Fatalf("timed out waiting for %s", what)
-}
-
-func reply(w http.ResponseWriter, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-func (f *fakes) telegram(w http.ResponseWriter, r *http.Request) {
-	method := r.URL.Path[strings.LastIndexByte(r.URL.Path, '/')+1:]
-	var body map[string]any
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	f.record(method, body)
-	switch method {
-	case "getUpdates":
-		if f.conflict.Load() {
-			w.WriteHeader(http.StatusConflict)
-			reply(w, map[string]any{"ok": false, "error_code": 409, "description": "Conflict: terminated by other getUpdates"})
-			return
-		}
-		select {
-		case ups := <-f.updates:
-			reply(w, map[string]any{"ok": true, "result": ups})
-		case <-time.After(20 * time.Millisecond):
-			reply(w, map[string]any{"ok": true, "result": []any{}})
-		}
-	case "sendMessage", "editMessageText":
-		if f.cut.Load() {
-			conn, _, _ := w.(http.Hijacker).Hijack()
-			conn.Close()
-			return
-		}
-		f.mu.Lock()
-		f.nextID++
-		id := f.nextID
-		f.mu.Unlock()
-		reply(w, map[string]any{"ok": true, "result": map[string]any{"message_id": id, "date": 1,
-			"chat": map[string]any{"id": chatID, "type": "private"}}})
-	case "createForumTopic":
-		reply(w, map[string]any{"ok": true, "result": map[string]any{"message_thread_id": 77, "name": body["name"]}})
-	default:
-		reply(w, map[string]any{"ok": true, "result": true})
-	}
+	return f.tg.Called(method)
 }
 
 func (f *fakes) hook(w http.ResponseWriter, r *http.Request) {
@@ -143,52 +55,8 @@ func (f *fakes) hook(w http.ResponseWriter, r *http.Request) {
 	}
 	var body map[string]any
 	_ = json.NewDecoder(r.Body).Decode(&body)
-	f.record("hook", body)
-	reply(w, map[string]any{"seq": 7})
-}
-
-func (f *fakes) yard(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/events" {
-		w.Header().Set("Content-Type", "application/x-ndjson")
-		w.(http.Flusher).Flush()
-		for {
-			select {
-			case <-r.Context().Done():
-				return
-			case line := <-f.events:
-				fmt.Fprintln(w, line)
-				w.(http.Flusher).Flush()
-			}
-		}
-	}
-	method := strings.TrimPrefix(r.URL.Path, "/call/")
-	var raw any
-	_ = json.NewDecoder(r.Body).Decode(&raw)
-	body, ok := raw.(map[string]any)
-	if !ok {
-		body = map[string]any{"args": raw} // a positional call
-	}
-	f.record("yard."+method, body)
-	result := "null"
-	switch method {
-	case "Head":
-		result = "0"
-	case "GetCard":
-		result = f.card
-	case "Cards":
-		result = "[" + f.card + "]"
-	case "ActCard":
-		result = `{"id":"ask:yt-2:1","action":"pick","state":"answered","turn":2}`
-	case "NudgeSession":
-		result = `{"id":"n1","text":"","by":"nick","at":"2026-12-01T10:00:00Z","state":"queued"}`
-	}
-	f.mu.Lock()
-	if r, ok := f.results[method]; ok {
-		result = r
-	}
-	f.mu.Unlock()
-	w.Header().Set("Content-Type", "application/json")
-	io.WriteString(w, `{"result":`+result+`}`)
+	f.hooks.Record(testutil.Call{Method: "hook", Body: body})
+	testutil.JSON(w, 200, map[string]any{"seq": 7})
 }
 
 // event is one stream line.
@@ -209,29 +77,27 @@ type bridge struct {
 func start(t *testing.T) *bridge { return startWith(t, `read = "✍"`) }
 
 // startWith is start with its own [reactions] table body, and more
-// top-level tables after it.
-func startWith(t *testing.T, reactions string) *bridge {
+// top-level tables after it; setup changes the fakes before the bridge runs.
+func startWith(t *testing.T, reactions string, setup ...func(*fakes)) *bridge {
 	t.Helper()
-	f := &fakes{t: t, updates: make(chan []map[string]any, 8), events: make(chan string, 8),
-		card: `{"id":"ask:yt-2:1","kind":"stage_ask","state":"open","turn":1,"bead":"yt-2","ask":1,
-			"since":"2026-12-01T09:00:00Z","title":"Ship it?","options":[{"label":"Yes"},{"label":"No"}],
-			"actions":[{"action":"pick","label":"Pick","options":[{"number":1,"label":"Yes"},{"number":2,"label":"No"}]}]}`}
-	tgs := httptest.NewServer(http.HandlerFunc(f.telegram))
-	t.Cleanup(tgs.Close)
+	f := &fakes{y: testutil.NewYard(t)}
+	var bot *tg.Client
+	f.tg, bot = testutil.NewTelegram(t)
+	const card = `{"id":"ask:yt-2:1","kind":"stage_ask","state":"open","turn":1,"bead":"yt-2","ask":1,
+		"since":"2026-12-01T09:00:00Z","title":"Ship it?","options":[{"label":"Yes"},{"label":"No"}],
+		"actions":[{"action":"pick","label":"Pick","options":[{"number":1,"label":"Yes"},{"number":2,"label":"No"}]}]}`
+	for m, v := range map[string]string{"Head": "0", "GetCard": card, "Cards": "[" + card + "]",
+		"ActCard":      `{"id":"ask:yt-2:1","action":"pick","state":"answered","turn":2}`,
+		"NudgeSession": `{"id":"n1","text":"","by":"nick","at":"2026-12-01T10:00:00Z","state":"queued"}`} {
+		f.y.Result(m, v)
+	}
+	f.y.Result("*", "null")
+	for _, fn := range setup {
+		fn(f)
+	}
 	hook := httptest.NewServer(http.HandlerFunc(f.hook))
 	t.Cleanup(hook.Close)
-	home, err := os.MkdirTemp("", "ytg")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(home) })
-	ln, err := net.Listen("unix", filepath.Join(home, "yard.sock"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ys := &httptest.Server{Listener: ln, Config: &http.Server{Handler: http.HandlerFunc(f.yard)}}
-	ys.Start()
-	t.Cleanup(ys.Close)
+	home := filepath.Dir(f.y.Socket)
 
 	state := t.TempDir()
 	raw := fmt.Sprintf(`yard = "test"
@@ -265,7 +131,6 @@ name = "Ops"
 	if err != nil {
 		t.Fatal(err)
 	}
-	bot := &tg.Client{BaseURL: tgs.URL, Token: "42:tok", HTTP: tgs.Client(), RequestTimeout: 5 * time.Second}
 	h, _ := yard.NewHook(cfg.Yardr.HookURL, "hook-secret")
 	yc, _ := yard.NewClient(yard.Options{Socket: cfg.Yardr.Socket, Source: "tgbridge", Actor: "nick"})
 	stream, _ := yc.NewStream(yard.StreamOptions{Cursor: st})
@@ -289,7 +154,7 @@ name = "Ops"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := api.StartPeerMail(ctx, stream); err != nil {
+	if _, err := api.StartMail(ctx, stream); err != nil {
 		t.Fatal(err)
 	}
 	b := &bridge{fakes: f, cfg: cfg, st: st, relay: rel, api: httptest.NewServer(api.Handler()), done: make(chan error, 1)}

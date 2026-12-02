@@ -534,9 +534,11 @@ func TestIsProtectedPath(t *testing.T) {
 			t.Errorf("%q not protected", p)
 		}
 	}
-	t.Setenv("HOME", "") // without HOME the passwd home is still guarded
-	if u, err := user.Current(); err == nil && !IsProtectedPath(filepath.Join(u.HomeDir, ".ssh/absent")) {
-		t.Error("home .ssh not protected without HOME")
+	for _, home := range []string{"", "rel/home"} { // without an absolute HOME the passwd home is still guarded
+		t.Setenv("HOME", home)
+		if u, err := user.Current(); err == nil && !IsProtectedPath(filepath.Join(u.HomeDir, ".ssh/absent")) {
+			t.Errorf("home .ssh not protected with HOME=%q", home)
+		}
 	}
 }
 

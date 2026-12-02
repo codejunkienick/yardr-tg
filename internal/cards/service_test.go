@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"yardr-tg/internal/store"
+	"yardr-tg/internal/testutil"
 	"yardr-tg/internal/tg"
 	"yardr-tg/internal/yard"
 )
@@ -19,11 +20,11 @@ func TestReconcileDrawsWhatWasDecidedElsewhere(t *testing.T) {
 	h.y.put(routineRunCard())
 	h.y.put(moveCard())
 	ask, run, move := h.publish("ask:yt-1:3"), h.publish("ask:yt-9:2"), h.publish("move:yt-8")
-	edits := len(h.tgf.calls("editMessageText"))
+	edits := len(h.tgf.Called("editMessageText"))
 	if err := h.s.Reconcile(h.ctx()); err != nil {
 		t.Fatal(err)
 	}
-	if n := len(h.tgf.calls("editMessageText")); n != edits {
+	if n := len(h.tgf.Called("editMessageText")); n != edits {
 		t.Fatalf("an unmoved card was redrawn: %d edits", n-edits)
 	}
 	// Footplate answered the ask, the CLI declined the run and the move
@@ -37,13 +38,9 @@ func TestReconcileDrawsWhatWasDecidedElsewhere(t *testing.T) {
 		c.Decision = &yard.CardDecision{Words: "not today", By: "operator"}
 	})
 	h.y.remove("move:yt-8")
-	h.tgf.mu.Lock()
-	h.tgf.down = true // an edit that may not have got through keeps a gone card's row open
-	h.tgf.mu.Unlock()
+	h.tgf.Down.Store(true) // an edit that may not have got through keeps a gone card's row open
 	h.s.Reconcile(h.ctx())
-	h.tgf.mu.Lock()
-	h.tgf.down = false
-	h.tgf.mu.Unlock()
+	h.tgf.Down.Store(false)
 	if r := h.row(move); r.State != store.CardOpen {
 		t.Fatalf("gone card closed on a 502: %+v", r)
 	}
@@ -55,14 +52,14 @@ func TestReconcileDrawsWhatWasDecidedElsewhere(t *testing.T) {
 		run:  {"✕ Declined", "Reason: not today"},
 		move: {"no longer in the yard"},
 	} {
-		m := h.tgf.message(msg)
+		m := h.tgf.Message(msg)
 		for _, w := range want {
 			if !strings.Contains(m.Text, w) {
 				t.Errorf("message %d lacks %q:\n%s", msg, w, m.Text)
 			}
 		}
 		if len(m.Keyboard) != 0 {
-			t.Errorf("message %d keeps buttons %q", msg, labels(m.Keyboard))
+			t.Errorf("message %d keeps buttons %q", msg, testutil.Labels(m.Keyboard))
 		}
 		if r := h.row(msg); r.State != store.CardClosed {
 			t.Errorf("message %d row %+v", msg, r)
@@ -76,12 +73,12 @@ func TestReconcileDrawsWhatWasDecidedElsewhere(t *testing.T) {
 	stage := h.publish("ask:yt-2:1")
 	h.y.edit("ask:yt-2:1", func(c *yard.Card) { c.Turn, c.Title = 2, "Ship it now?" })
 	h.s.Reconcile(h.ctx())
-	if m := h.tgf.message(stage); !strings.Contains(m.Text, "Ship it now?") || h.row(stage).Guard != "open/t2" {
+	if m := h.tgf.Message(stage); !strings.Contains(m.Text, "Ship it now?") || h.row(stage).Guard != "open/t2" {
 		t.Fatalf("moved card: %s", m.Text)
 	}
-	edits = len(h.tgf.calls("editMessageText"))
+	edits = len(h.tgf.Called("editMessageText"))
 	h.s.Reconcile(h.ctx())
-	if n := len(h.tgf.calls("editMessageText")); n != edits {
+	if n := len(h.tgf.Called("editMessageText")); n != edits {
 		t.Fatalf("redrawn again: %d", n-edits)
 	}
 }
@@ -91,7 +88,7 @@ func TestReconcileTakesOffAStepLostToARestart(t *testing.T) {
 	h.y.put(runCard())
 	msg := h.publish("ask:yt-3:7")
 	h.tap(msg, "Approve")
-	s2, err := New(h.y.client(t), h.s.bot, h.st, h.s.opts)
+	s2, err := New(h.y.Client(t, "operator"), h.s.bot, h.st, h.s.opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +96,7 @@ func TestReconcileTakesOffAStepLostToARestart(t *testing.T) {
 	if err := h.s.Reconcile(h.ctx()); err != nil {
 		t.Fatal(err)
 	}
-	if got := labels(h.tgf.message(msg).Keyboard); strings.Join(got, "|") != "✓ Approve|⏳ Later|↻ Refresh" {
+	if got := testutil.Labels(h.tgf.Message(msg).Keyboard); strings.Join(got, "|") != "✓ Approve|⏳ Later|↻ Refresh" {
 		t.Fatalf("keyboard %q", got)
 	}
 }
@@ -122,11 +119,11 @@ func TestPushSendsCardsOpenedSinceArmedOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	sent := h.tgf.calls("sendMessage")
+	sent := h.tgf.Called("sendMessage")
 	if len(sent) != 1 || sent[0].Params.MessageThreadID != 9 || !strings.Contains(sent[0].Params.Text, "Ship it?") {
 		t.Fatalf("pushed %+v", sent)
 	}
-	if r := h.row(h.tgf.lastSent().ID); r.ConversationID != "42:topic:9" || r.CardID != fresh.ID {
+	if r := h.row(h.tgf.Last().ID); r.ConversationID != "42:topic:9" || r.CardID != fresh.ID {
 		t.Fatalf("row %+v", r)
 	}
 	// Decided and pushed again? Never: a card shown once is not pushed.
@@ -134,7 +131,7 @@ func TestPushSendsCardsOpenedSinceArmedOnce(t *testing.T) {
 	h.s.Reconcile(h.ctx())
 	h.y.edit(fresh.ID, func(c *yard.Card) { c.State = "open" })
 	h.s.Reconcile(h.ctx())
-	if n := len(h.tgf.calls("sendMessage")); n != 1 {
+	if n := len(h.tgf.Called("sendMessage")); n != 1 {
 		t.Fatalf("%d sends", n)
 	}
 
@@ -153,7 +150,7 @@ func TestPushSendsCardsOpenedSinceArmedOnce(t *testing.T) {
 		t.Fatalf("rearmed %v %v", h.s.armedAt, err)
 	}
 	h.s.Reconcile(h.ctx())
-	if n := len(h.tgf.calls("sendMessage")); n != 1 {
+	if n := len(h.tgf.Called("sendMessage")); n != 1 {
 		t.Fatalf("pushed what opened while off: %d sends", n)
 	}
 }
@@ -172,37 +169,29 @@ func TestPushNeverResendsAnUnconfirmedCard(t *testing.T) {
 	if err := h.s.Reconcile(h.ctx()); err != nil {
 		t.Fatal(err)
 	}
-	if n := len(h.tgf.calls("sendMessage")); n != 0 {
+	if n := len(h.tgf.Called("sendMessage")); n != 0 {
 		t.Fatalf("%d sends", n)
 	}
 	// A send Telegram refused outright is tried again on the next pass;
 	// one that may have got through (a 502) is not.
 	h.y.put(stageAskCard())
-	h.tgf.mu.Lock()
-	h.tgf.refuse = true
-	h.tgf.mu.Unlock()
+	h.tgf.Refuse.Store(true)
 	if err := h.s.Reconcile(h.ctx()); err == nil {
 		t.Fatal("a failed push reported nothing")
 	}
-	h.tgf.mu.Lock()
-	h.tgf.refuse = false
-	h.tgf.mu.Unlock()
+	h.tgf.Refuse.Store(false)
 	if err := h.s.Reconcile(h.ctx()); err != nil {
 		t.Fatal(err)
 	}
-	if sent := h.tgf.calls("sendMessage"); len(sent) != 1 || !strings.Contains(sent[0].Params.Text, "Ship it?") {
+	if sent := h.tgf.Called("sendMessage"); len(sent) != 1 || !strings.Contains(sent[0].Params.Text, "Ship it?") {
 		t.Fatalf("sent %+v", sent)
 	}
 	h.y.put(identityCard())
-	h.tgf.mu.Lock()
-	h.tgf.down = true
-	h.tgf.mu.Unlock()
+	h.tgf.Down.Store(true)
 	h.s.Reconcile(h.ctx())
-	h.tgf.mu.Lock()
-	h.tgf.down = false
-	h.tgf.mu.Unlock()
+	h.tgf.Down.Store(false)
 	h.s.Reconcile(h.ctx())
-	if n := len(h.tgf.calls("sendMessage")); n != 1 {
+	if n := len(h.tgf.Called("sendMessage")); n != 1 {
 		t.Fatalf("a maybe-sent push was sent again: %d", n)
 	}
 	identity := identityCard()
@@ -220,15 +209,15 @@ func TestReopenedCardIsShownAgain(t *testing.T) {
 	if err := h.s.Reconcile(h.ctx()); err != nil {
 		t.Fatal(err)
 	}
-	pushed := h.tgf.lastSent()
+	pushed := h.tgf.Last()
 	if err := h.s.HandleDecide(h.ctx(), operatorMessage(3)); err != nil {
 		t.Fatal(err)
 	}
-	list := h.tgf.lastSent()
+	list := h.tgf.Last()
 	if got := h.tap(list.ID, "1. Fix it"); got != "Card sent" {
 		t.Fatalf("open %q", got)
 	}
-	opened := h.tgf.lastSent()
+	opened := h.tgf.Last()
 	// decide -> plan: the bead moves on and its card goes.
 	h.y.remove("move:yt-8")
 	if err := h.s.Reconcile(h.ctx()); err != nil {
@@ -244,30 +233,30 @@ func TestReopenedCardIsShownAgain(t *testing.T) {
 	back := moveCard()
 	back.Since, back.Revision = t0.Add(time.Hour), "r9"
 	h.y.put(back)
-	sends := len(h.tgf.calls("sendMessage"))
+	sends := len(h.tgf.Called("sendMessage"))
 	if err := h.s.Reconcile(h.ctx()); err != nil {
 		t.Fatal(err)
 	}
-	if n := len(h.tgf.calls("sendMessage")); n != sends+1 {
+	if n := len(h.tgf.Called("sendMessage")); n != sends+1 {
 		t.Fatalf("reopened card pushed %d times", n-sends)
 	}
-	if again := h.tgf.lastSent(); again.ID == pushed.ID || h.row(again.ID).State != store.CardOpen || len(again.Keyboard) == 0 {
+	if again := h.tgf.Last(); again.ID == pushed.ID || h.row(again.ID).State != store.CardOpen || len(again.Keyboard) == 0 {
 		t.Fatalf("pushed again %+v", again)
 	}
 	h.tap(list.ID, "Refresh")
 	if got := h.tap(list.ID, "1. Fix it"); got != "Card sent" {
 		t.Fatalf("open reopened %q", got)
 	}
-	if again := h.tgf.lastSent(); again.ID == opened.ID || again.Thread != 3 || h.row(again.ID).State != store.CardOpen {
+	if again := h.tgf.Last(); again.ID == opened.ID || again.Thread != 3 || h.row(again.ID).State != store.CardOpen {
 		t.Fatalf("opened again %+v", again)
 	}
 	// One opening is still shown once in each conversation.
 	if got := h.tap(list.ID, "1. Fix it"); got != "This card is already open in this chat." {
 		t.Fatalf("open twice %q", got)
 	}
-	sends = len(h.tgf.calls("sendMessage"))
+	sends = len(h.tgf.Called("sendMessage"))
 	h.s.Reconcile(h.ctx())
-	if n := len(h.tgf.calls("sendMessage")); n != sends {
+	if n := len(h.tgf.Called("sendMessage")); n != sends {
 		t.Fatalf("pushed twice: %d", n-sends)
 	}
 }
@@ -304,11 +293,11 @@ func TestPublishOncePerConversationAndClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, msg := range []int64{first.MessageID, topic.MessageID} {
-		if m := h.tgf.message(msg); len(m.Keyboard) != 0 || !strings.Contains(m.Text, "✕ Taken back") {
+		if m := h.tgf.Message(msg); len(m.Keyboard) != 0 || !strings.Contains(m.Text, "✕ Taken back") {
 			t.Fatalf("message %d: %s", msg, m.Text)
 		}
 	}
-	if err := h.s.CloseMessage(h.ctx(), 1); !errors.Is(err, ErrNoCard) {
+	if err := h.s.CloseMessage(h.ctx(), 999); !errors.Is(err, ErrNoCard) {
 		t.Fatalf("unknown message: %v", err)
 	}
 }
@@ -332,28 +321,28 @@ func TestDecidePagesAndOpensCards(t *testing.T) {
 	if err := h.s.HandleDecide(h.ctx(), cmd); err != nil {
 		t.Fatal(err)
 	}
-	list := h.tgf.lastSent()
+	list := h.tgf.Last()
 	if list.Thread != 3 || !strings.Contains(list.Text, "8 questions need your answer · page 1/2") ||
 		!strings.Contains(list.Text, "6. Decision: Question 6 · yt-6") || strings.Contains(list.Text, "Question 7") {
 		t.Fatalf("page 1:\n%s", list.Text)
 	}
-	if got := labels(list.Keyboard); got[6] != "↻ Refresh" || got[7] != "Next ›" || len(got) != 8 {
+	if got := testutil.Labels(list.Keyboard); got[6] != "↻ Refresh" || got[7] != "Next ›" || len(got) != 8 {
 		t.Fatalf("page 1 buttons %q", got)
 	}
 	if got := h.tap(list.ID, "Next"); got != "" {
 		t.Fatalf("next %q", got)
 	}
-	page := h.tgf.message(list.ID)
+	page := h.tgf.Message(list.ID)
 	if !strings.Contains(page.Text, "page 2/2") || !strings.Contains(page.Text, "2. Decision: Question 8") {
 		t.Fatalf("page 2:\n%s", page.Text)
 	}
-	if got := labels(page.Keyboard); strings.Join(got, "|") != "1. Question 7|2. Question 8|‹ Prev|↻ Refresh" {
+	if got := testutil.Labels(page.Keyboard); strings.Join(got, "|") != "1. Question 7|2. Question 8|‹ Prev|↻ Refresh" {
 		t.Fatalf("page 2 buttons %q", got)
 	}
 	if got := h.tap(list.ID, "2. Question 8"); got != "Card sent" {
 		t.Fatalf("open %q", got)
 	}
-	card := h.tgf.lastSent()
+	card := h.tgf.Last()
 	if card.Thread != 3 || !strings.Contains(card.Text, "Question 8") || h.row(card.ID).CardID != "ask:yt-8:1" {
 		t.Fatalf("card %+v", card)
 	}
@@ -363,7 +352,7 @@ func TestDecidePagesAndOpensCards(t *testing.T) {
 	// Answer it from the opened card; the list reads the yard again.
 	h.tap(card.ID, "1. SQLite")
 	h.tap(list.ID, "Refresh")
-	if page := h.tgf.message(list.ID); !strings.Contains(page.Text, "7 questions") || strings.Contains(page.Text, "Question 8") {
+	if page := h.tgf.Message(list.ID); !strings.Contains(page.Text, "7 questions") || strings.Contains(page.Text, "Question 8") {
 		t.Fatalf("after answer:\n%s", page.Text)
 	}
 	// Past the end shows the last page; none open says so.
@@ -371,7 +360,7 @@ func TestDecidePagesAndOpensCards(t *testing.T) {
 		h.y.edit(fmt.Sprintf("ask:yt-%d:1", i), func(c *yard.Card) { c.State = "answered" })
 	}
 	h.tap(list.ID, "Refresh")
-	if page := h.tgf.message(list.ID); page.Text != "You're all caught up." {
+	if page := h.tgf.Message(list.ID); page.Text != "You're all caught up." {
 		t.Fatalf("empty:\n%s", page.Text)
 	}
 }
@@ -382,7 +371,7 @@ func operatorMessage(thread int64) *tg.Message {
 
 func TestRunFollowsTheStreamUnderTheCardsLock(t *testing.T) {
 	h := newHarness(t, func(o *Options) { o.Push = true })
-	stream, err := h.y.client(t).NewStream(yard.StreamOptions{Cursor: h.st, MinBackoff: 10 * time.Millisecond})
+	stream, err := h.y.Client(t, "operator").NewStream(yard.StreamOptions{Cursor: h.st, MinBackoff: 10 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,7 +392,7 @@ func TestRunFollowsTheStreamUnderTheCardsLock(t *testing.T) {
 		}
 	}()
 	// A second owner of the same yard is refused.
-	waitFor(t, func() bool {
+	testutil.Wait(t, "the cards lock", func() bool {
 		l, err := yard.LockCards(locks, home)
 		if err == nil {
 			l.Close()
@@ -412,24 +401,13 @@ func TestRunFollowsTheStreamUnderTheCardsLock(t *testing.T) {
 	})
 	// The first reconcile ran; the card opens after it, and only the
 	// event brings it.
-	waitFor(t, func() bool { return len(h.y.taken("Cards")) >= 1 })
+	testutil.Wait(t, "first reconcile", func() bool { return len(h.y.Called("Cards")) >= 1 })
 	c := stageAskCard()
 	c.Since = t0.Add(30 * time.Second)
 	h.y.put(c)
-	h.y.events <- `{"seq":2,"kind":"ask","actor":"yardmaster","at":"2026-12-02T12:00:30Z","bead":"yt-2"}`
-	waitFor(t, func() bool { return len(h.tgf.calls("sendMessage")) == 1 })
-	if !strings.Contains(h.tgf.lastSent().Text, "Ship it?") {
+	h.y.Events <- `{"seq":2,"kind":"ask","actor":"yardmaster","at":"2026-12-02T12:00:30Z","bead":"yt-2"}`
+	testutil.Wait(t, "pushed card", func() bool { return len(h.tgf.Called("sendMessage")) == 1 })
+	if !strings.Contains(h.tgf.Last().Text, "Ship it?") {
 		t.Fatal("pushed the wrong card")
 	}
-}
-
-func waitFor(t *testing.T, ok func() bool) {
-	t.Helper()
-	for range 400 {
-		if ok() {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("timed out")
 }

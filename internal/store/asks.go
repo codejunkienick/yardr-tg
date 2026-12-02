@@ -97,13 +97,20 @@ func (s *Store) PutPeerMailOut(ctx context.Context, peer, wireID string, seq int
 	return err
 }
 
-// TakePeerMailOut removes and returns the seq of the mail a link's
-// confirmation names; false when none waits under it.
-func (s *Store) TakePeerMailOut(ctx context.Context, peer, wireID string) (int64, bool, error) {
+// PeerMailOut is the seq of the mail a link's confirmation names; false
+// when none waits under it.
+func (s *Store) PeerMailOut(ctx context.Context, peer, wireID string) (int64, bool, error) {
 	var seq int64
-	ok, err := found(s.db.QueryRowContext(ctx, `DELETE FROM peer_mail_out WHERE peer = ? AND wire_id = ? RETURNING seq`,
+	ok, err := found(s.db.QueryRowContext(ctx, `SELECT seq FROM peer_mail_out WHERE peer = ? AND wire_id = ?`,
 		peer, wireID).Scan(&seq))
 	return seq, ok, err
+}
+
+// DropPeerMailOut forgets the mail a link's confirmation names, once it is
+// mirrored or never will be.
+func (s *Store) DropPeerMailOut(ctx context.Context, peer, wireID string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM peer_mail_out WHERE peer = ? AND wire_id = ?`, peer, wireID)
+	return err
 }
 
 // SetCursorOnce sets a named cursor unless it is set, and returns its value.

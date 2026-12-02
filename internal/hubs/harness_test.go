@@ -2,115 +2,16 @@ package hubs
 
 import (
 	"context"
-	"encoding/json"
-	"net"
-	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"yardr-tg/internal/config"
 	"yardr-tg/internal/store"
+	"yardr-tg/internal/testutil"
 	"yardr-tg/internal/tg"
-	"yardr-tg/internal/yard"
 )
-
-// answer is a stub method's reply: a result, or an error code.
-type answer struct {
-	result any
-	code   string
-}
-
-// stubYard serves POST /call/<method> on a unix socket from a map of
-// answers, and records each call's body.
-type stubYard struct {
-	mu     sync.Mutex
-	socket string
-	on     map[string]func(body string) answer
-	calls  []string // "<method> <body>"
-}
-
-func (y *stubYard) set(method string, fn func(body string) answer) {
-	y.mu.Lock()
-	defer y.mu.Unlock()
-	y.on[method] = fn
-}
-
-func (y *stubYard) result(method string, v any) {
-	y.set(method, func(string) answer { return answer{result: v} })
-}
-
-// called is the bodies of every call of method, in order.
-func (y *stubYard) called(method string) []string {
-	y.mu.Lock()
-	defer y.mu.Unlock()
-	var out []string
-	for _, c := range y.calls {
-		if m, body, _ := strings.Cut(c, " "); m == method {
-			out = append(out, body)
-		}
-	}
-	return out
-}
-
-func (y *stubYard) serve(w http.ResponseWriter, r *http.Request) {
-	var body json.RawMessage
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	method := r.PathValue("method")
-	y.mu.Lock()
-	y.calls = append(y.calls, method+" "+string(body))
-	fn := y.on[method]
-	y.mu.Unlock()
-	a := answer{code: "error"}
-	if fn != nil {
-		a = fn(string(body))
-	}
-	if a.code != "" {
-		json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": a.code, "message": "x"}})
-		return
-	}
-	json.NewEncoder(w).Encode(map[string]any{"result": a.result})
-}
-
-// fakeBot records what is drawn and numbers the messages it sends.
-type fakeBot struct {
-	mu          sync.Mutex
-	next        int64
-	sent        []tg.SendMessageParams
-	edits       []tg.EditMessageTextParams
-	notModified bool
-	last        *tg.InlineKeyboardMarkup
-	lastText    string
-}
-
-func (b *fakeBot) SendMessage(_ context.Context, p tg.SendMessageParams) (*tg.Message, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.next++
-	b.sent = append(b.sent, p)
-	if p.ReplyMarkup != nil || p.ParseMode != "" {
-		b.last, b.lastText = p.ReplyMarkup, p.Text
-	}
-	return &tg.Message{MessageID: b.next, Chat: tg.Chat{ID: p.ChatID, Type: "private"}}, nil
-}
-
-func (b *fakeBot) EditMessageText(_ context.Context, p tg.EditMessageTextParams) (*tg.Edited, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.notModified {
-		return &tg.Edited{NotModified: true}, nil
-	}
-	b.edits = append(b.edits, p)
-	b.last, b.lastText = p.ReplyMarkup, p.Text
-	return &tg.Edited{}, nil
-}
-
-func (b *fakeBot) AnswerCallbackQuery(context.Context, tg.AnswerCallbackQueryParams) error {
-	return nil
-}
 
 const (
 	chatID = 100
@@ -119,31 +20,18 @@ const (
 
 type harness struct {
 	t   *testing.T
-	y   *stubYard
-	bot *fakeBot
+	y   *testutil.Yard
+	tg  *testutil.Telegram
 	s   *Service
 	st  *store.Store
 	now time.Time
 }
 
-// newHarness is a Service over a stub yard, with the switchable yardmaster
-// and times in +05:00; edit changes the settings first.
+// newHarness is a Service over a fake yard and Telegram, with the
+// switchable yardmaster and times in +05:00; edit changes the settings first.
 func newHarness(t *testing.T, edit func(*config.Config)) *harness {
-	dir, err := os.MkdirTemp("", "hb")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	y := &stubYard{socket: filepath.Join(dir, "yard.sock"), on: map[string]func(string) answer{}}
-	ln, err := net.Listen("unix", y.socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /call/{method}", y.serve)
-	srv := &http.Server{Handler: mux}
-	go srv.Serve(ln)
-	t.Cleanup(func() { srv.Close() })
+	h := &harness{t: t, y: testutil.NewYard(t), now: time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)}
+	dir := filepath.Dir(h.y.Socket)
 	st, err := store.Open(context.Background(), filepath.Join(dir, "s.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -157,15 +45,33 @@ func newHarness(t *testing.T, edit func(*config.Config)) *harness {
 	if edit != nil {
 		edit(cfg)
 	}
-	client, err := yard.NewClient(yard.Options{Socket: y.socket, Actor: "nick", RetryFor: time.Millisecond})
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := &harness{t: t, y: y, bot: &fakeBot{}, st: st, now: time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)}
-	if h.s, err = New(Options{Config: cfg, Yard: client, Bot: h.bot, Store: st, Now: func() time.Time { return h.now }}); err != nil {
+	var bot *tg.Client
+	h.tg, bot = testutil.NewTelegram(t)
+	h.st = st
+	if h.s, err = New(Options{Config: cfg, Yard: h.y.Client(t, "nick"), Bot: bot, Store: st, Now: func() time.Time { return h.now }}); err != nil {
 		t.Fatal(err)
 	}
 	return h
+}
+
+// called is the bodies of every yard call of method, in order.
+func (h *harness) called(method string) []string {
+	var out []string
+	for _, c := range h.y.Called(method) {
+		out = append(out, c.Raw)
+	}
+	return out
+}
+
+// drawn is the last hub drawn: sent or edited as HTML or with buttons.
+func (h *harness) drawn() testutil.Params {
+	var p testutil.Params
+	for _, c := range h.tg.Called("sendMessage", "editMessageText") {
+		if c.Params.ReplyMarkup != nil || c.Params.ParseMode != "" {
+			p = c.Params
+		}
+	}
+	return p
 }
 
 func (h *harness) ctx() context.Context { return context.Background() }
@@ -177,39 +83,21 @@ func (h *harness) command(name, args string) int64 {
 	if err := h.s.HandleCommand(h.ctx(), m, name, args); err != nil {
 		h.t.Fatal(err)
 	}
-	return h.bot.next
+	return h.tg.Last().ID
 }
 
 // button is the callback data of the last drawn button whose text holds
-// label; every drawn button's data must fit Telegram's 64 bytes.
+// label.
 func (h *harness) button(label string) string {
 	h.t.Helper()
-	h.bot.mu.Lock()
-	defer h.bot.mu.Unlock()
-	found := ""
-	if h.bot.last != nil {
-		for _, row := range h.bot.last.InlineKeyboard {
-			for _, b := range row {
-				if len(b.CallbackData) > 64 {
-					h.t.Fatalf("callback_data of %q is %d bytes", b.Text, len(b.CallbackData))
-				}
-				if found == "" && strings.Contains(b.Text, label) {
-					found = b.CallbackData
-				}
-			}
-		}
+	var kb [][]tg.InlineKeyboardButton
+	if d := h.drawn(); d.ReplyMarkup != nil {
+		kb = d.ReplyMarkup.InlineKeyboard
 	}
-	if found == "" {
-		h.t.Fatalf("no button %q in %s", label, h.bot.lastText)
-	}
-	return found
+	return testutil.Button(h.t, kb, label)
 }
 
-func (h *harness) text() string {
-	h.bot.mu.Lock()
-	defer h.bot.mu.Unlock()
-	return h.bot.lastText
-}
+func (h *harness) text() string { return h.drawn().Text }
 
 // tapAs taps data on message msg as user from; it is the toast.
 func (h *harness) tapAs(from, msg int64, data string) string {

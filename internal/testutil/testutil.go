@@ -1,0 +1,415 @@
+// Package testutil holds the far ends the package tests drive the real
+// clients against: a Telegram Bot API and a yard.sock, each the least that
+// answers what the bridge asks, recording every call.
+package testutil
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"yardr-tg/internal/tg"
+	"yardr-tg/internal/yard"
+)
+
+// JSON answers v with status.
+func JSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// Wait polls until fn holds, failing t after five seconds.
+func Wait(t testing.TB, what string, fn func() bool) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if fn() {
+			return
+		}
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+// Params are the Bot API fields the tests read typed.
+type Params struct {
+	ChatID          int64                    `json:"chat_id"`
+	MessageThreadID int64                    `json:"message_thread_id"`
+	MessageID       int64                    `json:"message_id"`
+	Text            string                   `json:"text"`
+	ParseMode       string                   `json:"parse_mode"`
+	ReplyMarkup     *tg.InlineKeyboardMarkup `json:"reply_markup"`
+	ReplyParameters *tg.ReplyParameters      `json:"reply_parameters"`
+}
+
+// Call is one request a fake took: its body raw, as JSON (a positional
+// yard call's under "args") and, for Telegram, typed.
+type Call struct {
+	Method string
+	Raw    string
+	Body   map[string]any
+	Params Params
+}
+
+// Log is a fake's calls.
+type Log struct {
+	mu  sync.Mutex
+	all []Call
+}
+
+// Record takes c.
+func (l *Log) Record(c Call) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.all = append(l.all, c)
+}
+
+// Len is how many calls were taken.
+func (l *Log) Len() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.all)
+}
+
+// Called is every call of the methods so far, in order.
+func (l *Log) Called(methods ...string) []Call {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []Call
+	for _, c := range l.all {
+		if slices.Contains(methods, c.Method) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func decode(raw []byte) map[string]any {
+	var v any
+	_ = json.Unmarshal(raw, &v)
+	if m, ok := v.(map[string]any); ok {
+		return m
+	}
+	return map[string]any{"args": v}
+}
+
+// Button is the callback data of the first button in kb whose text holds
+// label; the test fails without one, or on data past Telegram's 64 bytes.
+func Button(t testing.TB, kb [][]tg.InlineKeyboardButton, label string) string {
+	t.Helper()
+	found := ""
+	for _, row := range kb {
+		for _, b := range row {
+			if len(b.CallbackData) > 64 {
+				t.Fatalf("callback_data of %q is %d bytes", b.Text, len(b.CallbackData))
+			}
+			if found == "" && strings.Contains(b.Text, label) {
+				found = b.CallbackData
+			}
+		}
+	}
+	if found == "" {
+		t.Fatalf("no button %q in %q", label, Labels(kb))
+	}
+	return found
+}
+
+// Labels are kb's button texts, row by row.
+func Labels(kb [][]tg.InlineKeyboardButton) []string {
+	var out []string
+	for _, row := range kb {
+		for _, b := range row {
+			out = append(out, b.Text)
+		}
+	}
+	return out
+}
+
+// ---- yard.sock ----------------------------------------------------------
+
+// Yard serves POST /call/{method} from per-method handlers (a method
+// without one is refused) and streams GET /events from Events.
+type Yard struct {
+	Log
+	Socket string
+	Events chan string
+	mu     sync.Mutex
+	on     map[string]http.HandlerFunc
+}
+
+// NewYard listens on a socket in a short temp dir: a unix socket path
+// must fit 108 bytes, and t.TempDir's often does not.
+func NewYard(t testing.TB) *Yard {
+	dir, err := os.MkdirTemp("", "yt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	y := &Yard{Socket: filepath.Join(dir, "yard.sock"), Events: make(chan string, 16), on: map[string]http.HandlerFunc{}}
+	ln, err := net.Listen("unix", y.Socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /call/{method}", y.call)
+	mux.HandleFunc("GET /events", y.events)
+	srv := &http.Server{Handler: mux}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	return y
+}
+
+// Handle answers method with fn, which may read the call's body again;
+// "*" answers every method without its own.
+func (y *Yard) Handle(method string, fn http.HandlerFunc) {
+	y.mu.Lock()
+	defer y.mu.Unlock()
+	y.on[method] = fn
+}
+
+// Result answers method with v; a string is raw JSON.
+func (y *Yard) Result(method string, v any) {
+	if s, ok := v.(string); ok {
+		v = json.RawMessage(s)
+	}
+	y.Handle(method, func(w http.ResponseWriter, _ *http.Request) { JSON(w, 200, map[string]any{"result": v}) })
+}
+
+// Refuse answers method with the yard's error code.
+func (y *Yard) Refuse(method, code string) {
+	y.Handle(method, func(w http.ResponseWriter, _ *http.Request) { JSON(w, 200, Refusal(code, "refused")) })
+}
+
+// Refusal is the yard's error answer.
+func Refusal(code, msg string) map[string]any {
+	return map[string]any{"error": map[string]string{"code": code, "message": msg}}
+}
+
+func (y *Yard) call(w http.ResponseWriter, r *http.Request) {
+	m := r.PathValue("method")
+	raw, _ := io.ReadAll(r.Body)
+	raw = bytes.TrimSpace(raw)
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	y.Record(Call{Method: m, Raw: string(raw), Body: decode(raw)})
+	y.mu.Lock()
+	fn, ok := y.on[m]
+	if !ok {
+		fn = y.on["*"]
+	}
+	y.mu.Unlock()
+	if fn == nil {
+		JSON(w, 200, Refusal("error", "no such method "+m))
+		return
+	}
+	fn(w, r)
+}
+
+func (y *Yard) events(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.WriteHeader(200)
+	w.(http.Flusher).Flush()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case line := <-y.Events:
+			io.WriteString(w, line+"\n")
+			w.(http.Flusher).Flush()
+		}
+	}
+}
+
+// Client is a yard client of the socket acting as actor, quick to give up.
+func (y *Yard) Client(t testing.TB, actor string) *yard.Client {
+	c, err := yard.NewClient(yard.Options{Socket: y.Socket, Source: "tgbridge", Actor: actor,
+		Timeout: 2 * time.Second, RetryFor: 200 * time.Millisecond, RetryEvery: 10 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// ---- Telegram -----------------------------------------------------------
+
+// Message is one message the fake Telegram holds.
+type Message struct {
+	ID, Chat, Thread, ReplyTo int64
+	Text                      string
+	Keyboard                  [][]tg.InlineKeyboardButton
+	Document                  string // name:content of a sent document
+}
+
+// Telegram is the Bot API: messages sent and edited (an edit to what a
+// message shows already is "not modified"), getUpdates from Updates.
+type Telegram struct {
+	Log
+	t       testing.TB
+	mu      sync.Mutex
+	next    int64
+	msgs    map[int64]*Message
+	Updates chan []map[string]any
+	// Down answers 502 and Refuse 400 before the call is taken; Cut takes
+	// a send or edit and hangs up; Conflict answers getUpdates 409.
+	Down, Refuse, Cut, Conflict atomic.Bool
+	// Strict fails the test on a method the fake does not model.
+	Strict bool
+}
+
+// NewTelegram is the fake and a client of it.
+func NewTelegram(t testing.TB) (*Telegram, *tg.Client) {
+	f := &Telegram{t: t, msgs: map[int64]*Message{}, Updates: make(chan []map[string]any, 8)}
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	c := tg.New("123:secret")
+	c.BaseURL, c.HTTP, c.RequestTimeout = srv.URL, srv.Client(), 5*time.Second
+	return f, c
+}
+
+func failure(code int, desc string) map[string]any {
+	return map[string]any{"ok": false, "error_code": code, "description": desc}
+}
+
+func (f *Telegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	method := r.URL.Path[strings.LastIndexByte(r.URL.Path, '/')+1:]
+	c := Call{Method: method, Body: map[string]any{}}
+	doc := ""
+	if ct, params, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct == "multipart/form-data" {
+		mr := multipart.NewReader(r.Body, params["boundary"])
+		for part, err := mr.NextPart(); err == nil; part, err = mr.NextPart() {
+			b, _ := io.ReadAll(part)
+			switch {
+			case part.FileName() != "":
+				doc = part.FileName() + ":" + string(b)
+			case part.FormName() == "chat_id":
+				fmt.Sscan(string(b), &c.Params.ChatID)
+			case part.FormName() == "reply_parameters":
+				json.Unmarshal(b, &c.Params.ReplyParameters)
+			}
+			c.Body[part.FormName()] = string(b)
+		}
+	} else {
+		raw, _ := io.ReadAll(r.Body)
+		c.Raw, c.Body = string(raw), decode(raw)
+		if err := json.Unmarshal(raw, &c.Params); err != nil {
+			f.t.Errorf("%s body: %v", method, err)
+		}
+	}
+	switch {
+	case f.Down.Load():
+		JSON(w, 502, failure(502, "Bad Gateway"))
+		return
+	case f.Refuse.Load():
+		JSON(w, 400, failure(400, "Bad Request: chat not found"))
+		return
+	}
+	f.Record(c)
+	if f.Cut.Load() && (method == "sendMessage" || method == "editMessageText") {
+		conn, _, _ := w.(http.Hijacker).Hijack()
+		conn.Close()
+		return
+	}
+	p := c.Params
+	var kb [][]tg.InlineKeyboardButton
+	if p.ReplyMarkup != nil {
+		kb = p.ReplyMarkup.InlineKeyboard
+	}
+	sent := func(id int64) map[string]any {
+		return map[string]any{"ok": true, "result": map[string]any{"message_id": id, "date": 1,
+			"chat": map[string]any{"id": p.ChatID, "type": "private"}}}
+	}
+	if method == "getUpdates" {
+		if f.Conflict.Load() {
+			JSON(w, 409, failure(409, "Conflict: terminated by other getUpdates"))
+			return
+		}
+		select {
+		case ups := <-f.Updates:
+			JSON(w, 200, map[string]any{"ok": true, "result": ups})
+		case <-time.After(20 * time.Millisecond):
+			JSON(w, 200, map[string]any{"ok": true, "result": []any{}})
+		}
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch method {
+	case "sendMessage", "sendDocument":
+		f.next++
+		m := &Message{ID: f.next, Chat: p.ChatID, Thread: p.MessageThreadID, Text: p.Text, Keyboard: kb, Document: doc}
+		if p.ReplyParameters != nil {
+			m.ReplyTo = p.ReplyParameters.MessageID
+		}
+		f.msgs[m.ID] = m
+		JSON(w, 200, sent(m.ID))
+	case "editMessageText":
+		m := f.msgs[p.MessageID]
+		switch {
+		case m == nil:
+			JSON(w, 400, failure(400, "Bad Request: message to edit not found"))
+		case m.Text == p.Text && reflect.DeepEqual(m.Keyboard, kb):
+			JSON(w, 400, failure(400, "Bad Request: message is not modified: specified new message content and reply markup are exactly the same"))
+		default:
+			m.Text, m.Keyboard = p.Text, kb
+			JSON(w, 200, sent(m.ID))
+		}
+	case "createForumTopic":
+		JSON(w, 200, map[string]any{"ok": true, "result": map[string]any{"message_thread_id": 77, "name": c.Body["name"]}})
+	default:
+		if f.Strict && method != "answerCallbackQuery" {
+			f.t.Errorf("unexpected Telegram method %s", method)
+			JSON(w, 400, failure(400, "Bad Request"))
+			return
+		}
+		JSON(w, 200, map[string]any{"ok": true, "result": true})
+	}
+}
+
+// Find is message id as it stands, if it was sent.
+func (f *Telegram) Find(id int64) (Message, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if m := f.msgs[id]; m != nil {
+		return *m, true
+	}
+	return Message{}, false
+}
+
+// Message is message id as it stands; the test fails if none was sent.
+func (f *Telegram) Message(id int64) Message {
+	m, ok := f.Find(id)
+	if !ok {
+		f.t.Fatalf("no message %d", id)
+	}
+	return m
+}
+
+// Last is the newest message sent.
+func (f *Telegram) Last() Message {
+	f.mu.Lock()
+	id := f.next
+	f.mu.Unlock()
+	return f.Message(id)
+}
+
+// Answers are the callback answers' texts, in order.
+func (f *Telegram) Answers() []string {
+	var out []string
+	for _, c := range f.Called("answerCallbackQuery") {
+		out = append(out, c.Params.Text)
+	}
+	return out
+}

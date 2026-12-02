@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"yardr-tg/internal/testutil"
 	"yardr-tg/internal/tg"
 	"yardr-tg/internal/yard"
 )
@@ -14,7 +15,7 @@ func shown(t *testing.T, h *harness, c yard.Card) (string, []string, int64) {
 	t.Helper()
 	h.y.put(c)
 	msg := h.publish(c.ID)
-	m := h.tgf.message(msg)
+	m := h.tgf.Message(msg)
 	vis, err := tg.VisibleText(m.Text)
 	if err != nil {
 		t.Fatalf("%s: invalid HTML: %v\n%s", c.Kind, err, m.Text)
@@ -32,7 +33,7 @@ func shown(t *testing.T, h *harness, c yard.Card) (string, []string, int64) {
 			}
 		}
 	}
-	return vis, labels(m.Keyboard), msg
+	return vis, testutil.Labels(m.Keyboard), msg
 }
 
 func TestRendersEveryKindFromItsJSON(t *testing.T) {
@@ -183,20 +184,20 @@ func TestPreviewInlineWhenSmallElseReport(t *testing.T) {
 	small.Preview = &yard.CardPreview{Title: "run", Filename: "run.md", Markdown: "# Run\n\nRuns **the tests**."}
 	m := h.tgf
 	_, buttons, msg := shown(t, h, small)
-	if !strings.Contains(m.message(msg).Text, "<blockquote expandable>") || strings.Contains(strings.Join(buttons, "|"), "Report") {
-		t.Fatalf("small preview not inline: %q\n%s", buttons, m.message(msg).Text)
+	if !strings.Contains(m.Message(msg).Text, "<blockquote expandable>") || strings.Contains(strings.Join(buttons, "|"), "Report") {
+		t.Fatalf("small preview not inline: %q\n%s", buttons, m.Message(msg).Text)
 	}
 
 	big := routineRunCard()
 	big.Preview = &yard.CardPreview{Title: "diff", Filename: "../../etc/diff.md", Markdown: strings.Repeat("- a changed line\n", 400)}
 	_, buttons, msg = shown(t, h, big)
-	if strings.Contains(m.message(msg).Text, "blockquote") || !strings.Contains(strings.Join(buttons, "|"), "📄 Report") {
+	if strings.Contains(m.Message(msg).Text, "blockquote") || !strings.Contains(strings.Join(buttons, "|"), "📄 Report") {
 		t.Fatalf("big preview: %q", buttons)
 	}
 	if got := h.tap(msg, "Report"); got != "Report sent" {
 		t.Fatalf("report: %q", got)
 	}
-	doc := m.lastSent()
+	doc := m.Last()
 	if doc.ReplyTo != msg || !strings.HasPrefix(doc.Document, "diff.md:- a changed line") {
 		t.Fatalf("document %+v", doc)
 	}
