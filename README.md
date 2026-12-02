@@ -30,7 +30,7 @@
 - **Talks to the yard directly.** Typed calls (`POST /call/<Method>`) and one shared event stream (`GET /events?after=<seq>`, `application/x-ndjson`) over the yard's unix socket, `yard.sock`.
 - **Durable by default.** Poll cursor, stream cursor, delivery ledger, topics and card buttons live in one SQLite database in WAL mode (`modernc.org/sqlite`, no cgo), with versioned migrations.
 - **Small surface.** Three direct dependencies: `github.com/BurntSushi/toml`, `golang.org/x/sys`, `modernc.org/sqlite`.
-- **Drop-in.** Reads the same owner-only `telegram-bridge.toml` the Python bridge uses, serves the same `/v1/*` routes, and shares its whisper queue and pending-transcript files, so the two can swap in either direction.
+- **Built for the yard.** Reads one owner-only `telegram-bridge.toml`, serves the loopback `/v1/*` HTTP API the `yardr` source packs and CLI call, and runs voice notes through the host-wide whisper FIFO queue.
 
 ## Architecture
 
@@ -81,7 +81,7 @@ flowchart LR
 | `internal/cards` | Native cards drawn from the yard's `Cards` / `GetCard` JSON; every tap becomes one guarded `ActCard` |
 | `internal/commands` | The user's own `[[command]]` handlers (executable or loopback URL) |
 | `internal/media` | Inbound files, outbound path policy, voice transcription through the shared whisper queue |
-| `internal/httpapi` | Loopback `/v1/*` API, drop-in for the Python bridge's |
+| `internal/httpapi` | Loopback `/v1/*` HTTP API for the `yardr` source packs and CLI |
 | `internal/store` | One pure-Go SQLite database in WAL mode with migrations and TTL GC |
 | `internal/tg` | Bot API client, delivery classifier, Telegram HTML formatting, splitting and Markdown rendering |
 | `internal/yard` | `yard.sock` client, event stream, hook sender, per-bot and card-owner locks |
@@ -92,6 +92,7 @@ flowchart LR
 
 - **Private allowlist relay.** Only the paired user in the paired private chat (`bot.chat_id` = `bot.user_id`) is read; the allowlist is applied before anything an update names is read. Messages go to the yard's hook.
 - **Forum topics.** Configured `[[topic]]` tables are created once and routed to their crew; with `[topics] auto = true`, topics the user creates are picked up too.
+- **Bridge notices apart from agents.** The bridge's own plain notices (reply usage and errors, `/decide` and hub errors, a failed `[[command]]`) lead with `[telegram] system_prefix` (`⚙️ Yard:` by default, `""` for none); agents' messages, mail mirrors, cards, hub panels and button toasts never do. A text reply a card takes gets the `done` reaction instead of a chat bubble, or a short prefixed receipt where Telegram refuses the reaction.
 - **Reactions, pins, typing and read states.** `[reactions]` marks accepted (`seen`) and finished (`done`) messages; with `read`, it follows the yard's event stream (landed → read → done), and `nudge_after` offers a nudge for a message left unread. `[typing]` shows typing while the crew works on one. `/v1/pin` keeps named pin slots.
 - **Operator hubs** (with `[yardr] home` + `operator`):
   - `/yard` — a tabbed yard status hub with bead controls, re-read from the yard on every open and tap.
@@ -99,7 +100,7 @@ flowchart LR
   - `/nudge` — pick a session and nudge it.
   - `/quota` — quota windows from the yard's native `Limits` call (`[yardr.quota]`).
 - **Native cards and `/decide`** (with `[yardr] cards = true` on exactly one bridge per yard). Cards are drawn from the yard's own card JSON, with no per-kind list: asks, stage asks, runs, setup and secret requests, depot pushes, identity and pairing cards, moves, previews and outcomes all go through one renderer. Weighty actions take a second **Confirm** tap (or a reply with the ask's number) within 60 s, and every write is an `ActCard` carrying the guard (turn, held count, revision) the card was drawn at. `cards_push` can post new cards unprompted, optionally into `cards_push_topic`.
-- **Media and voice.** Inbound files and albums are saved owner-only under `state_dir`; outbound attachments (one file or an album) pass the protected-path policy. With `[transcribe] enabled = true`, voice notes are relayed first and their transcript second, through the host-wide whisper queue shared with the Python transcriber; `method = "auto"` tries the GPU and falls back to the CPU, and pending transcripts resume after a restart.
+- **Media and voice.** Inbound files and albums are saved owner-only under `state_dir`; outbound attachments (one file or an album) pass the protected-path policy. With `[transcribe] enabled = true`, voice notes are relayed first and their transcript second, through the host-wide whisper FIFO queue; `method = "auto"` tries the GPU and falls back to the CPU, and pending transcripts resume after a restart.
 - **Mail mirrors.** `[yardr.mail]` mirrors a tell's whole mail into the chat; `[yardr.peer_mail]` mirrors linked-yard mail of the listed crew into a topic.
 - **Siding cards.** `POST /v1/siding-card` shows a depot's sidings and their waiting beads, with a **Fold** button that folds exactly the beads shown (re-read first) and **Leave waiting**.
 - **Custom commands.** `[[command]]` adds `/name` handlers — an executable or a `http://127.0.0.1:<port>/…` URL — answering `{"actions": [...]}` over JSON, with their own callback prefixes; `[[menu]]` adds plain menu entries. The `/` menu is set from all of these.
@@ -138,6 +139,9 @@ account_id = "myyard_bot"
 [http]
 listen = "127.0.0.1:8765"                    # loopback only
 
+[telegram]
+system_prefix = "⚙️ Yard:"                   # leads the bridge's own notices; "" for none
+
 [yardr]
 hook_url         = "http://127.0.0.1:8700/hooks/telegram"   # the yard's inbound hook
 hook_secret_file = "/home/operator/.config/myyard-telegram/hook-secret"
@@ -154,7 +158,7 @@ crew = "yardmaster"
 
 [reactions]
 seen = "👀"
-done = "👌"
+done = "👌"                                   # also marks a card reply taken; a Telegram reaction emoji
 
 [transcribe]                                 # optional voice notes
 enabled     = false

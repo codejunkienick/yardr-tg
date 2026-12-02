@@ -27,9 +27,10 @@ import (
 // ends are fakes.
 
 const (
-	opChat  = int64(42) // the paired private chat
-	opUser  = int64(42) // the paired operator
-	strange = int64(77) // anyone else
+	opChat  = int64(42)          // the paired private chat
+	opUser  = int64(42)          // the paired operator
+	strange = int64(77)          // anyone else
+	receipt = "react:\U0001F44C" // the default reaction on a reply the card took
 )
 
 // fakeYard models cards for Cards, GetCard and ActCard over a
@@ -301,14 +302,15 @@ func (h *harness) tap(msg int64, label string) string {
 }
 
 // replyAs replies text to message msg as user from in chat; it answers
-// whether the reply was the card's and the bot's reply text, if any.
+// whether the reply was the card's and the bot's reply text, if any, or
+// "react:<emoji>" for a reaction set on the reply with no text sent.
 func (h *harness) replyAs(from, chat, msg int64, text string) (bool, string) {
 	h.t.Helper()
 	h.mu.Lock()
 	h.seq++
 	id := h.seq
 	h.mu.Unlock()
-	before := len(h.tgf.Called("sendMessage"))
+	before, reacted := len(h.tgf.Called("sendMessage")), len(h.tgf.Called("setMessageReaction"))
 	m := &tg.Message{MessageID: id, From: &tg.User{ID: from}, Chat: tg.Chat{ID: chat, Type: "private"}, Text: text,
 		ReplyToMessage: &tg.Message{MessageID: msg, Chat: tg.Chat{ID: chat, Type: "private"}}}
 	handled, err := h.s.HandleReply(h.ctx(), m)
@@ -318,6 +320,18 @@ func (h *harness) replyAs(from, chat, msg int64, text string) (bool, string) {
 	sent := h.tgf.Called("sendMessage")
 	if len(sent) > before {
 		return handled, sent[len(sent)-1].Params.Text
+	}
+	if rs := h.tgf.Called("setMessageReaction"); len(rs) > reacted {
+		r := rs[len(rs)-1]
+		var got struct {
+			ChatID    int64             `json:"chat_id"`
+			MessageID int64             `json:"message_id"`
+			Reaction  []tg.ReactionType `json:"reaction"`
+		}
+		if err := json.Unmarshal([]byte(r.Raw), &got); err != nil || got.ChatID != chat || got.MessageID != id || len(got.Reaction) != 1 {
+			h.t.Fatalf("reaction %s", r.Raw)
+		}
+		return handled, "react:" + got.Reaction[0].Emoji
 	}
 	return handled, ""
 }

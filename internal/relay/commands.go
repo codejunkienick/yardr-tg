@@ -28,7 +28,7 @@ func (r *Relay) runCommand(ctx context.Context, cmd *config.Command, p commands.
 			reason = f.Reason
 		}
 		r.log.Warn("relay: command failed", "command", cmd.Name, "update", p.UpdateID, "reason", reason)
-		notice := i18n.MustFor(r.cfg.Language).T("bridge.command_failed", map[string]any{"name": cmd.Name})
+		notice := config.Notice(r.cfg.Telegram.SystemPrefix, i18n.MustFor(r.cfg.Language).T("bridge.command_failed", map[string]any{"name": cmd.Name}))
 		actions = []commands.Action{{Type: "send", Text: notice}}
 		prefix += "notice:"
 	}

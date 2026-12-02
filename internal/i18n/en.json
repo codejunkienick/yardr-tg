@@ -54,6 +54,7 @@
  "cards.notice.needs_words_n": "Reply to this card with {n} and your words.",
  "cards.notice.no_report": "This card has no report.",
  "cards.notice.nothing_to_confirm": "Nothing to confirm; nothing was done.",
+ "cards.notice.recorded_short": "Recorded",
  "cards.notice.report_not_sent": "Report not sent.",
  "cards.notice.unavailable": "The yard is unavailable; nothing was listed. Send /decide again.",
  "cards.notice.unconfirmed": "An earlier send of this card is not confirmed; it is not sent again. Use Footplate or the yard cards.",

@@ -88,7 +88,7 @@ func TestMoveThatNeedsANoteTakesAReply(t *testing.T) {
 	if len(h.y.acts()) != 0 {
 		t.Fatal("acted without its note")
 	}
-	if got := h.reply(msg, "2 needs another look"); got != "Canonical decision recorded" {
+	if got := h.reply(msg, "2 needs another look"); got != receipt {
 		t.Fatalf("reply answered %q", got)
 	}
 	a := h.y.acts()[0]
@@ -354,7 +354,7 @@ func TestSecondStepByReplyingTheAskNumber(t *testing.T) {
 	if len(h.y.acts()) != 0 {
 		t.Fatal("wrong number confirmed")
 	}
-	if got := h.reply(msg, "7"); got != "Canonical decision recorded" {
+	if got := h.reply(msg, "7"); got != receipt {
 		t.Fatalf("number reply %q", got)
 	}
 	if a := h.y.acts(); len(a) != 1 || !a[0].Weighed || a[0].Action != "approve" {
@@ -372,7 +372,7 @@ func TestRepliesAnswerTheCard(t *testing.T) {
 	if got := h.reply(msg, "Hello there"); got != "Reply to this card with <n> [words] · decline <reason> · take back <reason>." {
 		t.Fatalf("usage %q", got)
 	}
-	if got := h.reply(msg, "2) because it scales"); got != "Canonical decision recorded" {
+	if got := h.reply(msg, "2) because it scales"); got != receipt {
 		t.Fatalf("pick %q", got)
 	}
 	a := h.y.acts()
@@ -386,7 +386,7 @@ func TestRepliesAnswerTheCard(t *testing.T) {
 
 	h.y.put(stageAskCard())
 	msg = h.publish("ask:yt-2:1")
-	if got := h.reply(msg, "Decline: not now"); got != "Canonical decision recorded" {
+	if got := h.reply(msg, "Decline: not now"); got != receipt {
 		t.Fatalf("decline %q", got)
 	}
 	if a := h.y.acts(); a[1].Action != "decline" || a[1].Words != "not now" {
@@ -395,7 +395,7 @@ func TestRepliesAnswerTheCard(t *testing.T) {
 
 	h.y.put(identityCard())
 	msg = h.publish("ask:yard:9")
-	if got := h.reply(msg, "LATER"); got != "Canonical decision recorded" {
+	if got := h.reply(msg, "LATER"); got != receipt {
 		t.Fatalf("later %q", got)
 	}
 	if a := h.y.acts(); a[2].Action != "defer" || a[2].Held != nil {
@@ -404,6 +404,36 @@ func TestRepliesAnswerTheCard(t *testing.T) {
 	// Put aside, the card stays live, with no Later.
 	if got := testutil.Labels(h.tgf.Message(msg).Keyboard); strings.Join(got, "|") != "1. operator|2. nobody|↻ Refresh" {
 		t.Fatalf("aside keyboard %q", got)
+	}
+}
+
+// A reply the card took is marked by a reaction, with no bubble; the
+// bridge's own notices carry the prefix, and a refused reaction falls back
+// to a short prefixed receipt.
+func TestReplyReceiptAndNoticePrefix(t *testing.T) {
+	for _, tc := range []struct {
+		name, react, want string
+		refuse            bool
+	}{
+		{"configured reaction", "\U0001F525", "react:\U0001F525", false},
+		{"refused reaction", "", "\u2699\ufe0f Yard: Recorded", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, func(o *Options) { o.SystemPrefix, o.DoneReaction = "\u2699\ufe0f Yard:", tc.react })
+			h.tgf.NoReact.Store(tc.refuse)
+			h.y.put(askCard())
+			msg := h.publish("ask:yt-1:3")
+			if got := h.reply(msg, "decline"); got != "\u2699\ufe0f Yard: Reply to this card with your words." {
+				t.Fatalf("usage %q", got)
+			}
+			if got := h.reply(msg, "2 fine"); got != tc.want || len(h.y.acts()) != 1 {
+				t.Fatalf("receipt %q, acts %d", got, len(h.y.acts()))
+			}
+			h.y.Refuse("Cards", "unavailable")
+			if err := h.s.HandleDecide(h.ctx(), operatorMessage(0)); err != nil || !strings.HasPrefix(h.tgf.Last().Text, "\u2699\ufe0f Yard: The yard is unavailable") {
+				t.Fatalf("/decide unavailable %v %q", err, h.tgf.Last().Text)
+			}
+		})
 	}
 }
 

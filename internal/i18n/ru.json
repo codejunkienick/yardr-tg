@@ -54,6 +54,7 @@
  "cards.notice.needs_words_n": "Ответьте на эту карточку: {n} и ваши слова.",
  "cards.notice.no_report": "У этой карточки нет отчёта.",
  "cards.notice.nothing_to_confirm": "Нечего подтверждать; ничего не сделано.",
+ "cards.notice.recorded_short": "Записано",
  "cards.notice.report_not_sent": "Отчёт не отправлен.",
  "cards.notice.unavailable": "Ярд недоступен; список не получен. Отправьте /decide ещё раз.",
  "cards.notice.unconfirmed": "Прежняя отправка этой карточки не подтверждена; повторно она не отправляется. Используйте Footplate или карточки ярда.",

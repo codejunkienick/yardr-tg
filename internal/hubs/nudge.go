@@ -247,7 +247,7 @@ func (s *Service) HandleReply(ctx context.Context, m *tg.Message) (handled bool,
 			return true, nil
 		}
 	}
-	_, err = s.bot.SendMessage(ctx, tg.SendMessageParams{ChatID: m.Chat.ID, MessageThreadID: m.MessageThreadID, Text: notice,
+	_, err = s.bot.SendMessage(ctx, tg.SendMessageParams{ChatID: m.Chat.ID, MessageThreadID: m.MessageThreadID, Text: s.notice(notice),
 		ReplyParameters: &tg.ReplyParameters{MessageID: m.MessageID, AllowSendingWithoutReply: true}})
 	return true, err
 }

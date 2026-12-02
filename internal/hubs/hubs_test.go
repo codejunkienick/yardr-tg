@@ -131,8 +131,15 @@ func TestCrewPickReadsTheCrewLive(t *testing.T) {
 	h := newHarness(t, nil)
 	h.y.Result("CrewSwitchCapabilities", map[string]any{"crew_handoff_switch": 1})
 	h.y.Result("GetCrew", crewMember("r1", "g1", nil))
+	// A plain notice carries the bridge's prefix; a hub panel never does.
+	h.command("crew", "nobody")
+	if got := h.text(); got != "⚙️ Yard: Unknown crew nobody; switchable: yardmaster." {
+		t.Fatalf("unknown crew: %q", got)
+	}
 	msg := h.command("crew", "")
-	h.contains(h.text(), "yardmaster: claude · opus · ctx 40%")
+	if h.contains(h.text(), "yardmaster: claude · opus · ctx 40%"); strings.Contains(h.text(), "Yard:") {
+		t.Fatalf("panel prefixed: %q", h.text())
+	}
 	h.tap(msg, "yardmaster")
 	h.contains(h.text(), "Current: claude · opus")
 	h.button("✓ Opus")
@@ -201,11 +208,11 @@ func TestNudgeByButtonAndReply(t *testing.T) {
 	if handled, _ := reply(card+100, "go on"); handled {
 		t.Fatal("a reply to no nudge card was taken")
 	}
-	if _, notice := reply(card, "go\x07on"); notice != "Words are one line with no control characters. Nothing nudged." {
+	if _, notice := reply(card, "go\x07on"); notice != "⚙️ Yard: Words are one line with no control characters. Nothing nudged." {
 		t.Fatalf("control words: %q", notice)
 	}
 	h.y.Refuse("NudgeSession", "conflict")
-	if _, notice := reply(card, "go on"); notice != "Another nudge stands already; nothing nudged." {
+	if _, notice := reply(card, "go on"); notice != "⚙️ Yard: Another nudge stands already; nothing nudged." {
 		t.Fatalf("standing: %q", notice)
 	}
 	got := h.called("NudgeSession")

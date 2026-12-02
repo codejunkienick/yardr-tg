@@ -87,6 +87,9 @@ func New(o Options) (*Service, error) {
 
 func (s *Service) t(key string, args map[string]any) string { return s.cat.T(key, args) }
 
+// notice is a plain bridge notice, led by [telegram] system_prefix.
+func (s *Service) notice(text string) string { return config.Notice(s.cfg.Telegram.SystemPrefix, text) }
+
 // ---- commands -------------------------------------------------------------
 
 // natives are the hub commands in menu order, with their menu text key.

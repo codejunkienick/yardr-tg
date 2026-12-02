@@ -25,8 +25,8 @@ func TestEndToEnd(t *testing.T) {
 	}
 
 	code, ans := b.post(t, "/v1/send", secret, map[string]any{"text": "on it", "key": "k1", "reply_to": "5"})
-	if code != 200 || ans["delivered"] != true || ans["message_id"] != "1" {
-		t.Fatalf("send %d %v", code, ans)
+	if code != 200 || ans["delivered"] != true || ans["message_id"] != "1" || lastText(b, "sendMessage") != "on it" {
+		t.Fatalf("send %d %v %q: an agent's send carries no bridge prefix", code, ans, lastText(b, "sendMessage"))
 	}
 	if code, ans = b.post(t, "/v1/read", secret, map[string]any{"conversation": "1001"}); len(ans["messages"].([]any)) != 2 {
 		t.Fatalf("read %d %v", code, ans)

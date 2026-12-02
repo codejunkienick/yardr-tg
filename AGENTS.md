@@ -1,7 +1,8 @@
 # yardr-tg
 
-The yard's Telegram bridge: one static Go binary replacing the Python
-`yardr-telegram`.
+The yard's Telegram bridge: one static Go binary holding the Telegram long
+poll, the yard's event stream, native cards and the loopback `/v1/*` HTTP API
+(`internal/httpapi`) the `yardr` source packs and CLI call.
 
 - Build: `CGO_ENABLED=0 go build ./...` — pure Go only (modernc.org/sqlite,
   BurntSushi/toml); no cgo, no new dependencies without a reason in the commit.

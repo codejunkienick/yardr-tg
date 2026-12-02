@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode"
 
+	"yardr-tg/internal/config"
 	"yardr-tg/internal/store"
 	"yardr-tg/internal/tg"
 	"yardr-tg/internal/yard"
@@ -35,10 +36,29 @@ func (s *Service) HandleReply(ctx context.Context, m *tg.Message) (handled bool,
 	if notice == "" {
 		return true, nil
 	}
-	_, err = s.bot.SendMessage(ctx, tg.SendMessageParams{ChatID: chat, MessageThreadID: thread, Text: notice,
+	if s.recorded(notice) {
+		// The card redraws itself above: a reaction on the reply is the
+		// receipt, and a short notice only where Telegram refuses it.
+		rerr := s.bot.SetMessageReaction(ctx, chat, m.MessageID, tg.EmojiReaction(s.opts.DoneReaction))
+		if rerr == nil {
+			return true, nil
+		}
+		s.opts.Log.Warn("cards: reply receipt reaction not set", "err", rerr)
+		notice = s.cat.T("cards.notice.recorded_short", nil)
+	}
+	_, err = s.bot.SendMessage(ctx, tg.SendMessageParams{ChatID: chat, MessageThreadID: thread, Text: s.notice(notice),
 		ReplyParameters: &tg.ReplyParameters{MessageID: m.MessageID, AllowSendingWithoutReply: true}})
 	return true, err
 }
+
+// recorded reports whether notice is act's for a write the yard took.
+func (s *Service) recorded(notice string) bool {
+	return notice == s.cat.T("decide.notice.recorded", nil) || notice == s.cat.T("decide.notice.already_handled", nil)
+}
+
+// notice is a plain bridge notice as the chat shows it, led by the
+// configured prefix.
+func (s *Service) notice(text string) string { return config.Notice(s.opts.SystemPrefix, text) }
 
 func (s *Service) reply(ctx context.Context, row store.Card, m *tg.Message) string {
 	t := s.cat.T

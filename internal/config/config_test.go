@@ -195,6 +195,19 @@ func TestParseDefaults(t *testing.T) {
 	}
 }
 
+func TestSystemPrefix(t *testing.T) {
+	for _, tc := range []struct{ tbl, want, notice string }{
+		{"", "⚙️ Yard:", "⚙️ Yard: hi"},
+		{"[telegram]\nsystem_prefix = \"🤖 Bridge\"", "🤖 Bridge", "🤖 Bridge hi"},
+		{"[telegram]\nsystem_prefix = \"\"", "", "hi"},
+	} {
+		c := mustParse(t, set(tc.tbl))
+		if got := c.Telegram.SystemPrefix; got != tc.want || Notice(got, "hi") != tc.notice {
+			t.Fatalf("%q: prefix %q notice %q", tc.tbl, got, Notice(got, "hi"))
+		}
+	}
+}
+
 func TestUnknownKeysAreListedNotFatal(t *testing.T) {
 	c := mustParse(t, set("future_key = 1")+`
 [bot2]
@@ -253,6 +266,9 @@ func TestRefusals(t *testing.T) {
 		{strings.Replace(base, "port = 8941", "port = 80", 1), "port must be"},
 		{set(`language = "de"`), "language must be"},
 		{set(`pairing_update_id = -2`), "pairing_update_id"},
+		{set("[telegram]\nsystem_prefix = \"a\\nb\""), "telegram.system_prefix"},
+		{set("[telegram]\nsystem_prefix = \" pad\""), "telegram.system_prefix"},
+		{set("[telegram]\nsystem_prefix = \"" + strings.Repeat("x", 33) + "\""), "telegram.system_prefix"},
 		{set(`[http]
 listen = "0.0.0.0:8941"`), "http.listen must be <loopback"},
 		{set(`[http]

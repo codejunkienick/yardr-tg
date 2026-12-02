@@ -107,6 +107,15 @@ func TestCommandHandler(t *testing.T) {
 	}
 	b.tg.Updates <- tap(31, 1, "deploy:again")
 	testutil.Wait(t, "callback run", func() bool { return len(b.called("sendMessage")) == 2 && len(b.called("answerCallbackQuery")) == 1 })
+	// A failed handler gets the bridge's own notice, prefixed.
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 3\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b.tg.Updates <- []map[string]any{message(32, 10, "/deploy", nil)}
+	testutil.Wait(t, "failure notice", func() bool { return len(b.called("sendMessage")) == 3 })
+	if text := lastText(b, "sendMessage"); text != "⚙️ Yard: command deploy failed" {
+		t.Fatalf("failure notice %q", text)
+	}
 }
 
 // [yardr.mail] sends the operator's unread mail whole, once, before a tell.

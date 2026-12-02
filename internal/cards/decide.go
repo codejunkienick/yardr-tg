@@ -29,7 +29,7 @@ func (s *Service) HandleDecide(ctx context.Context, m *tg.Message) error {
 	text, rows, err := s.decideList(ctx, 0)
 	if err != nil {
 		s.opts.Log.Warn("cards: /decide list", "err", err)
-		text, rows = tg.EscapeHTML(s.cat.T("cards.notice.unavailable", nil)), nil
+		text, rows = tg.EscapeHTML(s.notice(s.cat.T("cards.notice.unavailable", nil))), nil
 	}
 	kb, bs := markup(rows, m.Chat.ID, 0, "", "", nil)
 	sent, err := s.bot.SendMessage(ctx, tg.SendMessageParams{ChatID: m.Chat.ID, MessageThreadID: m.MessageThreadID,

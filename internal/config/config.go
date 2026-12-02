@@ -76,6 +76,7 @@ type Config struct {
 	HandlerWritePaths  []string `toml:"handler_write_paths"`
 
 	Bot        Bot         `toml:"bot"`
+	Telegram   Telegram    `toml:"telegram"`
 	Yardr      Yardr       `toml:"yardr"`
 	HTTP       HTTP        `toml:"http"`
 	Topics     Topics      `toml:"topics"`
@@ -102,6 +103,24 @@ type Bot struct {
 	UserID    int64  `toml:"user_id"`
 	ChatID    int64  `toml:"chat_id"`
 	AccountID string `toml:"account_id"`
+}
+
+// Telegram is [telegram]: how the bridge speaks in the chat itself.
+type Telegram struct {
+	// SystemPrefix leads the bridge's own plain notices, setting them apart
+	// from agents' messages; "" sends them bare.
+	SystemPrefix string `toml:"system_prefix"`
+}
+
+// DefaultSystemPrefix is [telegram] system_prefix when the file gives none.
+const DefaultSystemPrefix = "\u2699\ufe0f Yard:"
+
+// Notice is a bridge notice in plain text, led by prefix where one is set.
+func Notice(prefix, text string) string {
+	if prefix == "" {
+		return text
+	}
+	return prefix + " " + text
 }
 
 // Yardr is the yard this bridge relays to.
@@ -328,6 +347,7 @@ func defaults(path string) *Config {
 		Crew:            "yardmaster",
 		PairingUpdateID: -1,
 		Yardr:           Yardr{Source: "tgbridge"},
+		Telegram:        Telegram{SystemPrefix: DefaultSystemPrefix},
 		Transcribe: Transcribe{
 			WhisperCLI: "~/work/whisper.cpp/build/bin/whisper-cli", ModelsDir: "~/work/whisper.cpp/models",
 			Model: "large-v3-turbo-q5_0", VADModel: "silero-v6.2.0", Threads: 4, Timeout: 120,
@@ -415,6 +435,9 @@ func (c *Config) validate(home string) error {
 	}
 	if !nameRE.MatchString(c.Crew) {
 		return fail("crew is missing or malformed")
+	}
+	if p := c.Telegram.SystemPrefix; p != "" && (!textOK(p, 32) || p != strings.TrimSpace(p)) {
+		return fail("telegram.system_prefix must be at most 32 characters on one line, without control characters or surrounding space")
 	}
 	if c.PairingUpdateID < -1 {
 		return fail("pairing_update_id must be an integer from -1 to %d", int64(math.MaxInt64))

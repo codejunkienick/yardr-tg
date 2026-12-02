@@ -46,7 +46,12 @@ type Bot interface {
 	EditMessageText(ctx context.Context, p tg.EditMessageTextParams) (*tg.Edited, error)
 	AnswerCallbackQuery(ctx context.Context, p tg.AnswerCallbackQueryParams) error
 	SendDocument(ctx context.Context, p tg.SendMediaParams) (*tg.Message, error)
+	SetMessageReaction(ctx context.Context, chatID, messageID int64, reactions ...tg.ReactionType) error
 }
+
+// DefaultDoneReaction marks an operator's reply a card took: a Telegram
+// emoji reaction (✅ is not one).
+const DefaultDoneReaction = "\U0001F44C"
 
 // DefaultConfirmFor is how long a weighty action's second step stays open.
 const DefaultConfirmFor = 60 * time.Second
@@ -68,8 +73,13 @@ type Options struct {
 	PushThread int64
 	PushKinds  []string
 	ConfirmFor time.Duration
-	Now        func() time.Time
-	Log        *slog.Logger
+	// SystemPrefix leads the bridge's plain notices ([telegram]
+	// system_prefix); DoneReaction marks a reply the card took
+	// ([reactions] done, DefaultDoneReaction without one).
+	SystemPrefix string
+	DoneReaction string
+	Now          func() time.Time
+	Log          *slog.Logger
 }
 
 // Service draws cards and takes taps and replies on them. Its methods are
@@ -114,6 +124,9 @@ func New(y Yard, b Bot, st *store.Store, opts Options) (*Service, error) {
 	}
 	if opts.ConfirmFor <= 0 {
 		opts.ConfirmFor = DefaultConfirmFor
+	}
+	if opts.DoneReaction == "" {
+		opts.DoneReaction = DefaultDoneReaction
 	}
 	if opts.Now == nil {
 		opts.Now = time.Now

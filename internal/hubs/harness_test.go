@@ -38,7 +38,7 @@ func newHarness(t *testing.T, edit func(*config.Config)) *harness {
 	}
 	t.Cleanup(func() { st.Close() })
 	cfg := &config.Config{Yard: "home", Language: "en", Timezone: time.FixedZone("+05", 5*3600),
-		Bot: config.Bot{ChatID: chatID, UserID: userID},
+		Bot: config.Bot{ChatID: chatID, UserID: userID}, Telegram: config.Telegram{SystemPrefix: config.DefaultSystemPrefix},
 		Yardr: config.Yardr{Home: dir, Operator: "nick", SwitchModel: &config.SwitchModel{Crew: "yardmaster", Timeout: 10,
 			Picks: []config.SwitchPick{{ID: "opus", Label: "Opus", Kind: "claude", Model: "opus", Args: []string{}},
 				{ID: "sonnet", Label: "Sonnet", Kind: "claude", Model: "sonnet", Args: []string{"--x"}}}}}}

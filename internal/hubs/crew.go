@@ -81,7 +81,7 @@ func (s *Service) crewOpen(ctx context.Context, name string) view {
 		for _, c := range s.crews() {
 			names = append(names, c.crew)
 		}
-		return view{lines: []string{esc(s.t("crew.notice.unknown_crew", map[string]any{"crew": name, "names": strings.Join(names, ", ")}))}}
+		return view{lines: []string{esc(s.notice(s.t("crew.notice.unknown_crew", map[string]any{"crew": name, "names": strings.Join(names, ", ")})))}}
 	}
 	return s.selector(ctx, c, "")
 }
