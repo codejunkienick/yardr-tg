@@ -1,0 +1,28 @@
+# The paths a bead's diff may not touch if its reviewer is to report done-safe
+# and the bead is to skip review-security. The store refuses done-safe for a
+# diff that touches one, naming the files, and the reviewer reports done
+# instead. One git pathspec a line, read as a glob from the repository's root:
+# ** crosses directories, * stays in one, # starts a comment. It is read at the
+# tip of main, never from a bead's branch, so a bead cannot loosen the list
+# that holds it; the file is on its own list, so a change to it is reviewed
+# twice.
+
+# What judges a bead and what lands it.
+.yardr/**
+# What starts the bridge: the entrypoint, flags, and wiring.
+cmd/**
+# Secrets and settings: tokens, store paths, and how they compare.
+internal/config/**
+# What nick sees and taps: native cards and their callbacks.
+internal/cards/**
+# What listens on loopback: the /v1/* API the yard source packs and CLI call.
+internal/httpapi/**
+# What persists: the store and its migrations.
+internal/store/**
+# What talks to Telegram: the long poll, the send path, and updates.
+internal/tg/**
+# What talks to the yard: the socket client and the event stream.
+internal/yard/**
+# New dependencies.
+go.mod
+go.sum
