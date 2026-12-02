@@ -22,6 +22,8 @@ import (
 	"yardr-tg/internal/cards"
 	"yardr-tg/internal/config"
 	"yardr-tg/internal/httpapi"
+	"yardr-tg/internal/hubs"
+	"yardr-tg/internal/i18n"
 	"yardr-tg/internal/media"
 	"yardr-tg/internal/relay"
 	"yardr-tg/internal/store"
@@ -122,6 +124,7 @@ type daemon struct {
 	yard   *yard.Client
 	stream *yard.Stream
 	cards  *cards.Service
+	hubs   *hubs.Service
 	media  *media.Media
 	relay  *relay.Relay
 	api    *httpapi.Server
@@ -216,10 +219,13 @@ func build(ctx context.Context, cfg *config.Config, token, secret, hookSecret st
 			return fail(err)
 		}
 	}
+	if d.hubs, err = hubs.New(hubs.Options{Config: cfg, Yard: d.yard, Bot: d.bot, Store: st, Log: log}); err != nil {
+		return fail(err)
+	}
 	d.media = media.New(media.Options{StateDir: cfg.StateDir, Telegram: d.bot, Transcribe: cfg.Transcribe, Log: log,
 		Relay: func(ctx context.Context, t media.Transcript) error { return d.relay.RelayTranscript(ctx, t) }})
 	if d.relay, err = relay.New(relay.Options{Config: cfg, Bot: d.bot, Store: st, Hook: hook, Yard: d.yard,
-		Stream: d.stream, Cards: d.cards, Media: d.media, Log: log}); err != nil {
+		Stream: d.stream, Cards: d.cards, Hubs: d.hubs, Media: d.media, Log: log}); err != nil {
 		return fail(err)
 	}
 	if d.api, err = httpapi.New(httpapi.Options{Config: cfg, Secret: secret, Bot: d.bot, Store: st, Relay: d.relay,
@@ -252,6 +258,7 @@ func (d *daemon) run(ctx context.Context, ln net.Listener, log *slog.Logger) err
 	if d.cards != nil {
 		goRun("native cards", func() error { return d.cards.Run(ctx, d.stream, d.cfg.LockDir, d.cfg.Yardr.Home) })
 	}
+	d.setMenu(ctx, log)
 	goRun("transcription", func() error { d.media.Run(ctx); return nil })
 	if n := d.media.Reconcile(); n > 0 {
 		log.Info("yardr-tg: pending transcripts queued", "count", n)
@@ -261,4 +268,37 @@ func (d *daemon) run(ctx context.Context, ln net.Listener, log *slog.Logger) err
 	cancel()
 	wg.Wait()
 	return err
+}
+
+// maxMenu is how many commands Telegram's "/" menu takes.
+const maxMenu = 100
+
+// menu is the chat's "/" menu: /decide where this bridge owns the cards,
+// the hub commands, then [[menu]] and each [[command]] shown in it.
+func (d *daemon) menu() []tg.BotCommand {
+	var out []tg.BotCommand
+	if d.cards != nil {
+		out = append(out, tg.BotCommand{Command: "decide", Description: i18n.MustFor(d.cfg.Language).T("bridge.decide_menu", nil)})
+	}
+	out = append(out, d.hubs.MenuCommands()...)
+	for _, m := range d.cfg.Menu {
+		out = append(out, tg.BotCommand{Command: m.Command, Description: m.Description})
+	}
+	for _, c := range d.cfg.Commands {
+		if c.Menu != nil && *c.Menu {
+			out = append(out, tg.BotCommand{Command: c.Name, Description: c.Description})
+		}
+	}
+	return out[:min(len(out), maxMenu)]
+}
+
+// setMenu sets the "/" menu where the bridge acts for the operator; a
+// bridge without the hubs leaves the menu as it stands.
+func (d *daemon) setMenu(ctx context.Context, log *slog.Logger) {
+	if d.hubs == nil {
+		return
+	}
+	if err := d.bot.SetMyCommands(ctx, tg.SetMyCommandsParams{Commands: d.menu()}); err != nil {
+		log.Warn("yardr-tg: menu not set", "err", err)
+	}
 }

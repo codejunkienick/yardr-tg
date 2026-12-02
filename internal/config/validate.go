@@ -210,6 +210,7 @@ func (c *Config) validateCommands(home string) error {
 	}
 	if c.Yardr.OperatorActs() {
 		natives["yard"] = "yard:"
+		prefixes = append(prefixes, "hb1:") // the hub buttons' (internal/hubs)
 	}
 	for name, prefix := range natives {
 		if menu[name] {

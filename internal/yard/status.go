@@ -278,8 +278,12 @@ type CrewMember struct {
 	Cursor        uint64         `json:"cursor"`
 	Notified      uint64         `json:"notified"`
 
+	Launch      *CrewLaunch `json:"launch,omitempty"`
+	LoginScreen bool        `json:"login_screen,omitempty"`
+	LoginLed    bool        `json:"login_led,omitempty"`
+
 	Conversations json.RawMessage `json:"conversations,omitempty"`
-	Switch        json.RawMessage `json:"switch,omitempty"`
+	Switch        *CrewSwitch     `json:"switch,omitempty"`
 }
 
 // NudgeRequest is a nudge waiting on, or taken by, a session.
@@ -407,20 +411,92 @@ type RepliedMail struct {
 // Limits is the yard's quota windows (yardr limits --json).
 type Limits struct {
 	Limits   []ProviderLimits `json:"limits"`
-	Sources  json.RawMessage  `json:"sources"`
+	Sources  []ProviderLimits `json:"sources"`
 	Unmapped []string         `json:"unmapped"`
 	Head     uint64           `json:"head"`
 }
 
-// ProviderLimits is one provider's windows.
+// ProviderLimits is one provider's windows, or one source's that answers
+// for itself (Source set, Provider empty).
 type ProviderLimits struct {
-	Provider string          `json:"provider,omitempty"`
-	Kind     string          `json:"kind,omitempty"`
-	Group    string          `json:"group,omitempty"`
-	Kinds    []string        `json:"kinds,omitempty"`
-	BurnedBy []string        `json:"burned_by,omitempty"`
-	Limits   json.RawMessage `json:"limits,omitempty"`
-	Window   string          `json:"window,omitempty"`
-	ResetsAt *time.Time      `json:"resets_at,omitempty"`
-	Unknown  string          `json:"limits_unknown,omitempty"`
+	Provider string        `json:"provider,omitempty"`
+	Source   string        `json:"source,omitempty"`
+	Kinds    []string      `json:"kinds,omitempty"`
+	BurnedBy []string      `json:"burned_by,omitempty"`
+	Limits   *LimitsReport `json:"limits,omitempty"`
+	Window   string        `json:"window,omitempty"`
+	ResetsAt *time.Time    `json:"resets_at,omitempty"`
+	Unknown  string        `json:"limits_unknown,omitempty"`
+}
+
+// LimitsReport is what one source answered.
+type LimitsReport struct {
+	Source   string        `json:"source,omitempty"`
+	Provider string        `json:"provider,omitempty"`
+	AskedAt  *time.Time    `json:"asked_at,omitempty"`
+	Plan     string        `json:"plan,omitempty"`
+	Windows  []LimitWindow `json:"windows"`
+}
+
+// LimitWindow is one window of a provider's limits.
+type LimitWindow struct {
+	Label         string     `json:"label"`
+	Model         string     `json:"model,omitempty"`
+	UsedPercent   *float64   `json:"used_percent,omitempty"`
+	TargetPercent *float64   `json:"target_percent,omitempty"`
+	ResetsAt      *time.Time `json:"resets_at,omitempty"`
+}
+
+// Depot is a repository or directory the yard works in.
+type Depot struct {
+	Name string `json:"name"`
+	Kind string `json:"kind,omitempty"`
+	Base string `json:"base,omitempty"`
+}
+
+// CrewLaunch is what a crew member's running session was launched with.
+type CrewLaunch struct {
+	Kind  string `json:"kind,omitempty"`
+	Model string `json:"model,omitempty"`
+}
+
+// CrewSwitchTarget is the pick a crew switch saves: EnvFile nil keeps the
+// crew member's, "" removes it.
+type CrewSwitchTarget struct {
+	Kind    string   `json:"kind"`
+	Model   string   `json:"model"`
+	Args    []string `json:"args"`
+	EnvFile *string  `json:"env_file,omitempty"`
+}
+
+// CrewSwitchRequest is RequestCrewSwitch's req; WaitSeconds is 600.
+type CrewSwitchRequest struct {
+	RequestID         string           `json:"request_id"`
+	Crew              string           `json:"crew"`
+	Revision          string           `json:"revision"`
+	SessionGeneration string           `json:"session_generation"`
+	Target            CrewSwitchTarget `json:"target"`
+	WaitSeconds       int              `json:"wait_seconds"`
+}
+
+// CrewSwitchWait is the handoff wait the yard requires.
+const CrewSwitchWait = 600
+
+// CrewSwitchReceipt is a switch request's or force action's durable receipt.
+type CrewSwitchReceipt struct {
+	RequestID string     `json:"request_id"`
+	Existing  bool       `json:"existing"`
+	Operation CrewSwitch `json:"operation"`
+}
+
+// CrewSwitch is one switch operation.
+type CrewSwitch struct {
+	ID         string     `json:"id"`
+	Generation string     `json:"generation"`
+	Crew       string     `json:"crew"`
+	Target     CrewLaunch `json:"target"`
+	Mode       string     `json:"mode"`
+	State      string     `json:"state"`
+	Unresolved bool       `json:"unresolved"`
+	Deadline   *time.Time `json:"deadline,omitempty"`
 }

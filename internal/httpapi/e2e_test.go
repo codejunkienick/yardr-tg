@@ -58,6 +58,24 @@ func TestEndToEnd(t *testing.T) {
 	}
 }
 
+// The hub commands run over yard.sock and answer in the chat, their taps
+// redraw in place; a forwarded command reaches the yard as text.
+func TestOperatorHubsRelayed(t *testing.T) {
+	b := start(t)
+	b.updates <- []map[string]any{message(30, 40, "/quota@bot", nil), message(31, 41, "/yard", map[string]any{
+		"forward_origin": map[string]any{"type": "hidden_user", "sender_user_name": "Eve", "date": 1700000000}})}
+	wait(t, "forward relayed", func() bool { return len(b.called("hook")) == 1 })
+	sent := b.called("sendMessage")
+	if len(sent) != 1 || len(b.called("yard.Limits")) != 1 || !strings.Contains(sent[0].Body["text"].(string), "/quota") {
+		t.Fatalf("sent %v", sent)
+	}
+	data := sent[0].Body["reply_markup"].(map[string]any)["inline_keyboard"].([]any)[0].([]any)[0].(map[string]any)["callback_data"]
+	b.updates <- []map[string]any{{"update_id": 32, "callback_query": map[string]any{"id": "q1", "data": data,
+		"from":    map[string]any{"id": chatID, "is_bot": false, "first_name": "Nick"},
+		"message": map[string]any{"message_id": 1, "date": 1, "chat": map[string]any{"id": chatID, "type": "private"}}}}}
+	wait(t, "quota redrawn", func() bool { return len(b.called("editMessageText")) == 1 && len(b.called("yard.Limits")) == 2 })
+}
+
 // Updates from anyone but the paired user in the paired chat reach
 // nothing; forwarded text never runs a command and reaches the yard quoted.
 func TestInboundAllowlistAndForwards(t *testing.T) {

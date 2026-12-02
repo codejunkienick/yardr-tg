@@ -83,9 +83,10 @@ func TestTypedCalls(t *testing.T) {
 			}},
 		{"Limits", "Limits", func(c *Client) (any, error) { return c.Limits(ctx(t), "claude", "") },
 			`{"kind":"claude","group":""}`,
-			future(`{"limits":[{"provider":"anthropic","kind":"claude","limits":{"five_hour":{"used":3}},"window":"5h"}],"sources":[],"unmapped":[],"head":9}`),
+			future(`{"limits":[{"provider":"anthropic","kinds":["claude"],"limits":{"plan":"max","windows":[{"label":"5h","used_percent":24.5}]},"window":"5h"}],"sources":[{"source":"gauge","limits_unknown":"x"}],"unmapped":[],"head":9}`),
 			func(t *testing.T, got any) {
-				if l := got.(*Limits); l.Head != 9 || l.Limits[0].Window != "5h" || len(l.Limits[0].Limits) == 0 {
+				if l := got.(*Limits); l.Head != 9 || l.Limits[0].Window != "5h" || *l.Limits[0].Limits.Windows[0].UsedPercent != 24.5 ||
+					l.Sources[0].Unknown != "x" {
 					t.Fatalf("limits %+v", l)
 				}
 			}},

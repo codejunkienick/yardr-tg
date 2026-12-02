@@ -19,6 +19,7 @@ import (
 	"yardr-tg/internal/cards"
 	"yardr-tg/internal/config"
 	"yardr-tg/internal/httpapi"
+	"yardr-tg/internal/hubs"
 	"yardr-tg/internal/media"
 	"yardr-tg/internal/relay"
 	"yardr-tg/internal/store"
@@ -252,8 +253,12 @@ name = "Ops"
 	if err != nil {
 		t.Fatal(err)
 	}
+	hub, err := hubs.New(hubs.Options{Config: cfg, Yard: yc, Bot: bot, Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
 	zero := 0
-	rel, err := relay.New(relay.Options{Config: cfg, Bot: bot, Store: st, Hook: h, Yard: yc, Stream: stream, Cards: svc,
+	rel, err := relay.New(relay.Options{Config: cfg, Bot: bot, Store: st, Hook: h, Yard: yc, Stream: stream, Cards: svc, Hubs: hub,
 		Media: media.New(media.Options{StateDir: state, Telegram: bot}), PollTimeout: &zero, Backoff: time.Millisecond,
 		Tick: 50 * time.Millisecond})
 	if err != nil {

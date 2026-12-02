@@ -265,3 +265,58 @@ func (c *Client) ReplyMail(ctx context.Context, mail uint64, message string) (*R
 	}
 	return &out, nil
 }
+
+// Depots lists the depots.
+func (c *Client) Depots(ctx context.Context) ([]Depot, error) {
+	var out []Depot
+	return out, c.Call(ctx, "Depots", []any{}, &out)
+}
+
+// CrewSwitchCapabilities reads the yard's crew switch contract version, 0
+// on a yard that has none.
+func (c *Client) CrewSwitchCapabilities(ctx context.Context) (int, error) {
+	var caps struct {
+		Version int `json:"crew_handoff_switch"`
+	}
+	err := c.Call(ctx, "CrewSwitchCapabilities", args{}, &caps)
+	if errors.Is(err, ErrNoMethod) {
+		return 0, nil
+	}
+	return caps.Version, err
+}
+
+// RequestCrewSwitch admits a handoff switch of a crew member to a target,
+// bound to the revision and session generation read.
+func (c *Client) RequestCrewSwitch(ctx context.Context, req CrewSwitchRequest) (*CrewSwitchReceipt, error) {
+	var out CrewSwitchReceipt
+	if err := c.Call(ctx, "RequestCrewSwitch", args{"req": req, "actor": c.opts.Actor}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ForceCrewSwitch forces an unresolved switch's restart under action id.
+func (c *Client) ForceCrewSwitch(ctx context.Context, action, operation, generation string) (*CrewSwitchReceipt, error) {
+	var out CrewSwitchReceipt
+	if err := c.Call(ctx, "ForceCrewSwitch", args{"req": args{"action_id": action, "operation_id": operation,
+		"generation": generation}, "actor": c.opts.Actor}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetCrewSwitch reads a switch request's or force action's receipt.
+func (c *Client) GetCrewSwitch(ctx context.Context, id string) (*CrewSwitchReceipt, error) {
+	var out CrewSwitchReceipt
+	if err := c.Call(ctx, "GetCrewSwitch", args{"id": id}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// EventsOfKind lists the newest events of one kind, newest first, limit 0
+// for the yard's default.
+func (c *Client) EventsOfKind(ctx context.Context, kind string, limit int) ([]Event, error) {
+	var out []Event
+	return out, c.Call(ctx, "EventsOfKind", []any{kind, limit}, &out)
+}

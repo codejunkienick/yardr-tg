@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,7 +12,11 @@ import (
 	"strings"
 	"testing"
 
+	"yardr-tg/internal/config"
+	"yardr-tg/internal/hubs"
+	"yardr-tg/internal/store"
 	"yardr-tg/internal/tg"
+	"yardr-tg/internal/yard"
 )
 
 func TestExitCodes(t *testing.T) {
@@ -58,5 +63,32 @@ account_id = "b"
 	}
 	if code := run([]string{"send", "--settings", settings, "bye"}, &out, &errs); code != 1 {
 		t.Fatalf("undelivered send exited %d", code)
+	}
+}
+
+// The "/" menu is the hubs served, then [[menu]] and the [[command]]s
+// shown; /quota stays the [[command]]'s.
+func TestMenu(t *testing.T) {
+	shown := false
+	cfg := &config.Config{Language: "en", Bot: config.Bot{ChatID: 2, UserID: 2},
+		Yardr:    config.Yardr{Home: "/y", Operator: "nick"},
+		Menu:     []config.MenuEntry{{Command: "help", Description: "h"}},
+		Commands: []config.Command{{Name: "quota", Description: "q", Menu: &shown}, {Name: "go", Description: "g", Menu: new(true)}}}
+	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "s.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	yc, _ := yard.NewClient(yard.Options{Socket: "/y/yard.sock"})
+	h, err := hubs.New(hubs.Options{Config: cfg, Yard: yc, Bot: tg.New("t"), Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, c := range (&daemon{cfg: cfg, hubs: h}).menu() {
+		got = append(got, c.Command)
+	}
+	if strings.Join(got, " ") != "yard nudge help go" {
+		t.Fatalf("menu %v", got)
 	}
 }

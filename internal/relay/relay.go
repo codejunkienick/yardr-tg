@@ -19,6 +19,7 @@ import (
 
 	"yardr-tg/internal/cards"
 	"yardr-tg/internal/config"
+	"yardr-tg/internal/hubs"
 	"yardr-tg/internal/media"
 	"yardr-tg/internal/store"
 	"yardr-tg/internal/tg"
@@ -42,7 +43,7 @@ var forwardKeys = []string{"forward_origin", "forward_from", "forward_from_chat"
 
 var quoteDelimiters = strings.NewReplacer("[", "(", "]", ")", "|", "/")
 
-// Options configure a Relay. Yard, Stream and Cards are nil without
+// Options configure a Relay. Yard, Stream, Cards and Hubs are nil without
 // [yardr] home and operator; Media is required.
 type Options struct {
 	Config *config.Config
@@ -52,6 +53,7 @@ type Options struct {
 	Yard   *yard.Client
 	Stream *yard.Stream
 	Cards  *cards.Service
+	Hubs   *hubs.Service
 	Media  *media.Media
 	Log    *slog.Logger
 	Now    func() time.Time
@@ -71,6 +73,7 @@ type Relay struct {
 	st     *store.Store
 	hook   *yard.Hook
 	cards  *cards.Service
+	hubs   *hubs.Service
 	media  *media.Media
 	log    *slog.Logger
 	now    func() time.Time
@@ -93,7 +96,7 @@ func New(o Options) (*Relay, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	r := &Relay{cfg: o.Config, bot: o.Bot, st: o.Store, hook: o.Hook, cards: o.Cards, media: o.Media,
+	r := &Relay{cfg: o.Config, bot: o.Bot, st: o.Store, hook: o.Hook, cards: o.Cards, hubs: o.Hubs, media: o.Media,
 		log: o.Log, now: o.Now, poll: PollTimeout, wait: o.Backoff}
 	if o.PollTimeout != nil {
 		r.poll = *o.PollTimeout
@@ -262,6 +265,8 @@ func (r *Relay) callback(ctx context.Context, update int64, q *tg.CallbackQuery)
 		err = r.bot.AnswerCallbackQuery(ctx, tg.AnswerCallbackQueryParams{CallbackQueryID: q.ID})
 	case cards.IsCallback(q.Data) && r.cards != nil:
 		err = r.cards.HandleCallback(ctx, q)
+	case hubs.IsCallback(q.Data) && r.hubs != nil:
+		err = r.hubs.HandleCallback(ctx, q)
 	case isOffer(q.Data):
 		err = r.reads.tap(ctx, q)
 	default:
@@ -335,17 +340,31 @@ func (r *Relay) message(ctx context.Context, update int64, m *tg.Message) error 
 			return nil
 		}
 	}
+	if !forwarded && m.ReplyToMessage != nil {
+		if handled, err := r.hubs.HandleReply(ctx, m); handled {
+			if err != nil {
+				r.log.Warn("relay: nudge reply", "update", update, "err", err)
+			}
+			return nil
+		}
+	}
 	att, hasFile := media.ExtractAttachment(m)
 	if !forwarded && !hasFile {
-		switch Command(m.Text) {
-		case "decide":
+		switch cmd := Command(m.Text); {
+		case r.hubs.Serves(cmd):
+			_, args, _ := strings.Cut(m.Text, " ")
+			if err := r.hubs.HandleCommand(ctx, m, cmd, args); err != nil {
+				r.log.Warn("relay: /"+cmd, "update", update, "err", err)
+			}
+			return nil
+		case cmd == "decide":
 			if r.cards != nil {
 				if err := r.cards.HandleDecide(ctx, m); err != nil {
 					r.log.Warn("relay: /decide", "update", update, "err", err)
 				}
 				return nil
 			}
-		case "start":
+		case cmd == "start":
 			return nil
 		}
 	}
