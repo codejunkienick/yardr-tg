@@ -183,6 +183,7 @@
  "media.transcribe.error.decode_failed": "audio could not be decoded",
  "media.transcribe.error.exited": "transcriber exited with an error",
  "media.transcribe.error.fence_failed": "transcriber could not be confined to its configured CPUs",
+ "media.transcribe.error.ffmpeg_missing": "transcriber missing (ffmpeg not on PATH)",
  "media.transcribe.error.invalid_output": "invalid output",
  "media.transcribe.error.model_missing": "transcriber missing (model not found)",
  "media.transcribe.error.no_speech": "no speech detected",
