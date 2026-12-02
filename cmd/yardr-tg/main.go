@@ -1,0 +1,264 @@
+// Command yardr-tg is the yard's Telegram bridge: `serve` runs the daemon
+// (store, HTTP API, yard event stream, Telegram poll, native cards);
+// `check` and `topics` read without starting it; `send`, `pin`, `unpin`
+// and `react` call the running daemon's loopback API and write nothing
+// themselves.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"sync"
+	"syscall"
+
+	"yardr-tg/internal/cards"
+	"yardr-tg/internal/config"
+	"yardr-tg/internal/httpapi"
+	"yardr-tg/internal/media"
+	"yardr-tg/internal/relay"
+	"yardr-tg/internal/store"
+	"yardr-tg/internal/tg"
+	"yardr-tg/internal/yard"
+)
+
+// Exit codes: 2 is Telegram's 409 Conflict, which systemd's
+// RestartPreventExitStatus=2 does not restart into.
+const (
+	exitFail     = 1
+	exitConflict = 2
+	exitUsage    = 64
+)
+
+// DBName is the bridge database in the state directory.
+const DBName = "yardr-tg.sqlite3"
+
+const usage = `usage: yardr-tg <command> --settings <path> [flags]
+
+commands:
+  serve    run the bridge daemon
+  check    validate settings, store, yard.sock and Telegram without polling
+  topics   list configured and discovered topics
+  send     send a message through the running daemon (text, or - for stdin)
+  pin      keep a slot pinned with text through the running daemon
+  unpin    unpin a slot through the running daemon
+  react    react to a message through the running daemon
+`
+
+func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
+
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usage)
+		return exitUsage
+	}
+	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	cmd, rest := args[0], args[1:]
+	fs := flag.NewFlagSet("yardr-tg "+cmd, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	settings := fs.String("settings", "", "settings file (default $"+config.EnvSettings+")")
+	var call func(*config.Config) (int, error)
+	switch cmd {
+	case "serve":
+		call = func(c *config.Config) (int, error) { return serve(c, log) }
+	case "check":
+		call = func(c *config.Config) (int, error) { return check(c, stdout) }
+	case "topics":
+		call = func(c *config.Config) (int, error) { return topics(c, stdout) }
+	case "send", "pin", "unpin", "react":
+		call = clientCall(cmd, fs, stdin, stdout)
+	default:
+		fmt.Fprint(stderr, usage)
+		return exitUsage
+	}
+	if err := fs.Parse(rest); err != nil {
+		return exitUsage
+	}
+	cfg, err := load(*settings)
+	if err == nil {
+		var code int
+		if code, err = call(cfg); err == nil {
+			return code
+		}
+	}
+	fmt.Fprintln(stderr, "yardr-tg:", err)
+	return exitFor(err)
+}
+
+// exitFor is a failed command's exit code: 2 for Telegram's 409.
+func exitFor(err error) int {
+	if errors.Is(err, tg.ErrConflict409) {
+		return exitConflict
+	}
+	return exitFail
+}
+
+var stdin io.Reader = os.Stdin
+
+func load(explicit string) (*config.Config, error) {
+	path, err := config.SettingsPath(explicit)
+	if err != nil {
+		return nil, err
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, errors.New("no home directory")
+	}
+	return config.Load(path, home)
+}
+
+// daemon is everything serve runs.
+type daemon struct {
+	cfg    *config.Config
+	st     *store.Store
+	bot    *tg.Client
+	yard   *yard.Client
+	stream *yard.Stream
+	cards  *cards.Service
+	media  *media.Media
+	relay  *relay.Relay
+	api    *httpapi.Server
+}
+
+func serve(cfg *config.Config, log *slog.Logger) (int, error) {
+	for _, k := range cfg.Unknown {
+		log.Warn("settings: key not read by this binary", "key", k)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if cfg.Yardr.HookURL == "" {
+		return 0, errors.New("settings: [yardr] hook_url is required to serve")
+	}
+	token, err := config.ReadSecret(cfg.TokenFile)
+	if err != nil {
+		return 0, err
+	}
+	secret, err := config.EnsureSecret(cfg.CallbackSecretFile)
+	if err != nil {
+		return 0, err
+	}
+	hookSecret, err := config.ReadSecret(cfg.Yardr.HookSecretFile)
+	if err != nil {
+		return 0, err
+	}
+	lock, err := yard.LockBot(cfg.LockDir, cfg.Bot.BotID)
+	if err != nil {
+		return 0, err
+	}
+	defer lock.Close()
+	d, err := build(ctx, cfg, token, secret, hookSecret, log)
+	if err != nil {
+		return 0, err
+	}
+	defer d.st.Close()
+	ln, err := httpapi.Listen(cfg.HTTP.Listen, false)
+	if err != nil {
+		return 0, err
+	}
+	return 0, d.run(ctx, ln, log)
+}
+
+func build(ctx context.Context, cfg *config.Config, token, secret, hookSecret string, log *slog.Logger) (*daemon, error) {
+	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
+		return nil, errors.New("state_dir is not writable")
+	}
+	st, err := store.Open(ctx, filepath.Join(cfg.StateDir, DBName))
+	if err != nil {
+		return nil, err
+	}
+	d := &daemon{cfg: cfg, st: st, bot: tg.New(token)}
+	fail := func(err error) (*daemon, error) { st.Close(); return nil, err }
+	me, err := d.bot.GetMe(ctx)
+	if err != nil {
+		return fail(fmt.Errorf("telegram getMe: %w", err))
+	}
+	if me.ID != cfg.Bot.BotID {
+		return fail(errors.New("telegram getMe: the token is not bot.bot_id's"))
+	}
+	hook, err := yard.NewHook(cfg.Yardr.HookURL, hookSecret)
+	if err != nil {
+		return fail(err)
+	}
+	if cfg.Yardr.Socket != "" {
+		if d.yard, err = yard.NewClient(yard.Options{Socket: cfg.Yardr.Socket, Source: cfg.Yardr.Source,
+			Actor: cfg.Yardr.Operator}); err != nil {
+			return fail(err)
+		}
+		if d.stream, err = d.yard.NewStream(yard.StreamOptions{Cursor: st, Log: log}); err != nil {
+			return fail(err)
+		}
+	}
+	// Configured topics exist before anything names them.
+	if err := relay.NewTopics(cfg, d.bot, st, log).EnsureConfigured(ctx); err != nil {
+		return fail(fmt.Errorf("topics: %w", err))
+	}
+	if cfg.Yardr.OwnsCards() {
+		opts := cards.Options{ChatID: cfg.Bot.ChatID, UserID: cfg.Bot.UserID, Lang: cfg.Language,
+			TZ: cfg.TimezoneName, Push: cfg.Yardr.CardsPush, PushKinds: cfg.Yardr.CardsPushKinds, Log: log}
+		if name := cfg.Yardr.CardsPushTopic; name != "" {
+			t, ok, err := st.ConfiguredTopic(ctx, name)
+			if err != nil {
+				return fail(err)
+			}
+			if !ok {
+				return fail(errors.New("[yardr] cards_push_topic is not created yet"))
+			}
+			opts.PushThread = t.ThreadID
+		}
+		if d.cards, err = cards.New(d.yard, d.bot, st, opts); err != nil {
+			return fail(err)
+		}
+	}
+	d.media = media.New(media.Options{StateDir: cfg.StateDir, Telegram: d.bot, Transcribe: cfg.Transcribe, Log: log,
+		Relay: func(ctx context.Context, t media.Transcript) error { return d.relay.RelayTranscript(ctx, t) }})
+	if d.relay, err = relay.New(relay.Options{Config: cfg, Bot: d.bot, Store: st, Hook: hook, Yard: d.yard,
+		Stream: d.stream, Cards: d.cards, Media: d.media, Log: log}); err != nil {
+		return fail(err)
+	}
+	if d.api, err = httpapi.New(httpapi.Options{Config: cfg, Secret: secret, Bot: d.bot, Store: st, Relay: d.relay,
+		Cards: d.cards, Log: log}); err != nil {
+		return fail(err)
+	}
+	return d, nil
+}
+
+// run serves until ctx ends or the poll stops; the poll's error (a 409
+// Conflict included) is the daemon's.
+func (d *daemon) run(ctx context.Context, ln net.Listener, log *slog.Logger) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var wg sync.WaitGroup
+	goRun := func(name string, fn func() error) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := fn(); err != nil && ctx.Err() == nil {
+				log.Error("yardr-tg: "+name+" stopped", "err", err)
+				cancel()
+			}
+		}()
+	}
+	goRun("http api", func() error { return d.api.Serve(ctx, ln) })
+	if d.stream != nil {
+		goRun("yard event stream", func() error { return d.stream.Run(ctx) })
+	}
+	if d.cards != nil {
+		goRun("native cards", func() error { return d.cards.Run(ctx, d.stream, d.cfg.LockDir, d.cfg.Yardr.Home) })
+	}
+	goRun("transcription", func() error { d.media.Run(ctx); return nil })
+	if n := d.media.Reconcile(); n > 0 {
+		log.Info("yardr-tg: pending transcripts queued", "count", n)
+	}
+	log.Info("yardr-tg: ready; private allowlist enforced", "listen", d.cfg.HTTP.Listen)
+	err := d.relay.Run(ctx)
+	cancel()
+	wg.Wait()
+	return err
+}

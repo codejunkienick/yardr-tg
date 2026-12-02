@@ -550,3 +550,26 @@ func TestConfigIsProtectedPathCoversConfiguredFiles(t *testing.T) {
 		t.Fatal("unrelated file protected")
 	}
 }
+
+func TestSecrets(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "sub", "callback")
+	first, err := EnsureSecret(p)
+	if err != nil || len(first) < 40 {
+		t.Fatalf("ensure: %d %v", len(first), err)
+	}
+	if again, _ := EnsureSecret(p); again != first {
+		t.Fatal("an existing secret was replaced")
+	}
+	if st, _ := os.Stat(p); st.Mode().Perm() != 0o600 {
+		t.Fatalf("secret mode %v", st.Mode())
+	}
+	os.Chmod(p, 0o644)
+	if _, err := ReadSecret(p); err == nil || strings.Contains(err.Error(), first) {
+		t.Fatalf("a group-readable secret was read: %v", err)
+	}
+	os.WriteFile(p, []byte("two words"), 0o600)
+	if _, err := ReadSecret(p); err == nil || strings.Contains(err.Error(), "words") {
+		t.Fatalf("a malformed secret: %v", err)
+	}
+}

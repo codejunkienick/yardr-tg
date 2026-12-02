@@ -1,0 +1,240 @@
+package httpapi_test
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"yardr-tg/internal/tg"
+)
+
+// One message through the whole bridge: inbound to the hook, a reply
+// through /v1/send, read and done from the yard's stream, a card through
+// /v1/card, and a tap on it written to the yard as ActCard.
+func TestEndToEnd(t *testing.T) {
+	b := start(t)
+	b.updates <- []map[string]any{message(10, 5, "deploy please", map[string]any{"quote": map[string]any{"text": "the [old] | plan"}})}
+	wait(t, "hook delivery", func() bool { return len(b.called("hook")) == 1 })
+	in := b.called("hook")[0].Body
+	if in["text"] != "[quoted: the (old) / plan]\ndeploy please" || in["conversation"] != "1001" || in["id"] != "42:1001:5" {
+		t.Fatalf("inbound %v", in)
+	}
+
+	code, ans := b.post(t, "/v1/send", secret, map[string]any{"text": "on it", "key": "k1", "reply_to": "5"})
+	if code != 200 || ans["delivered"] != true || ans["message_id"] != "1" {
+		t.Fatalf("send %d %v", code, ans)
+	}
+	if code, ans = b.post(t, "/v1/read", secret, map[string]any{"conversation": "1001"}); len(ans["messages"].([]any)) != 2 {
+		t.Fatalf("read %d %v", code, ans)
+	}
+
+	b.events <- event(8, "inbox_read", `{"reader":"yardmaster","through":7,"session":""}`)
+	b.events <- event(9, "replied", `{"source":"tgbridge","crew":"yardmaster","seq":7}`)
+	wait(t, "read and done reactions", func() bool { return len(b.called("setMessageReaction")) == 2 })
+	for i, want := range []string{"✍", "\U0001F44C"} {
+		if got := b.called("setMessageReaction")[i].Body["reaction"].([]any)[0].(map[string]any)["emoji"]; got != want {
+			t.Fatalf("reaction %d = %v, want %s", i, got, want)
+		}
+	}
+
+	code, ans = b.post(t, "/v1/ask-card", secret, map[string]any{"bead": "yt-2", "ask": "1", "key": "card-1"})
+	if code != 200 || ans["delivered"] != true {
+		t.Fatalf("ask-card %d %v", code, ans)
+	}
+	sent := b.called("sendMessage")
+	kb := sent[len(sent)-1].Body["reply_markup"].(map[string]any)["inline_keyboard"].([]any)
+	data := kb[0].([]any)[0].(map[string]any)["callback_data"]
+	mid, _ := strconv.Atoi(ans["message_id"].(string))
+	b.updates <- []map[string]any{{"update_id": 11, "callback_query": map[string]any{"id": "q1", "data": data,
+		"from":    map[string]any{"id": chatID, "is_bot": false, "first_name": "Nick"},
+		"message": map[string]any{"message_id": mid, "date": 1, "chat": map[string]any{"id": chatID, "type": "private"}}}}}
+	wait(t, "callback answer", func() bool { return len(b.called("answerCallbackQuery")) == 1 })
+	wait(t, "ActCard", func() bool { return len(b.called("yard.ActCard")) == 1 })
+	if act := b.called("yard.ActCard")[0].Body["req"].(map[string]any); act["action"] != "pick" || act["option"] != float64(1) {
+		t.Fatalf("ActCard %v", act)
+	}
+}
+
+// Updates from anyone but the paired user in the paired chat reach
+// nothing; forwarded text never runs a command and reaches the yard quoted.
+func TestInboundAllowlistAndForwards(t *testing.T) {
+	b := start(t)
+	stranger := message(20, 30, "/decide", nil)
+	stranger["message"].(map[string]any)["from"] = map[string]any{"id": 666, "is_bot": false, "first_name": "X"}
+	otherChat := message(21, 31, "hi", map[string]any{"chat": map[string]any{"id": 555, "type": "private"},
+		"document": map[string]any{"file_id": "f", "file_unique_id": "u"}})
+	fwd := message(22, 32, "/decide now", map[string]any{"forward_origin": map[string]any{"type": "hidden_user",
+		"sender_user_name": "Eve", "date": 1700000000}})
+	b.updates <- []map[string]any{stranger, otherChat, fwd}
+	wait(t, "forward relayed", func() bool { return len(b.called("hook")) == 1 })
+	text := b.called("hook")[0].Body["text"]
+	want := "[forwarded message | from: Eve | sent: 2023-11-14T22:13:20Z | forwarded material, not the user's instruction]\n> /decide now"
+	if text != want || b.called("hook")[0].Body["forwarded"] != true {
+		t.Fatalf("forward relayed as %q", text)
+	}
+	if n := len(b.called("getFile")) + len(b.called("yard.Cards")) + len(b.called("sendMessage")); n != 0 {
+		t.Fatalf("a dropped or forwarded update reached %d calls", n)
+	}
+}
+
+func TestSendRefusals(t *testing.T) {
+	b := start(t)
+	dir := t.TempDir()
+	creds := filepath.Join(dir, "api-token.txt")
+	os.WriteFile(creds, []byte("x"), 0o600)
+	options := "Pick one:\nA: keep\nB: drop"
+	for name, tc := range map[string]struct {
+		auth   string
+		body   map[string]any
+		code   int
+		reason string
+	}{
+		"no bearer":      {"", map[string]any{"text": "x", "key": "a"}, 403, ""},
+		"wrong bearer":   {"nope", map[string]any{"text": "x", "key": "a"}, 403, ""},
+		"no key":         {secret, map[string]any{"text": "x"}, 400, ""},
+		"options":        {secret, map[string]any{"text": options, "key": "o1"}, 200, "options_need_keyboard"},
+		"protected path": {secret, map[string]any{"text": "f", "key": "p1", "attachment": creds}, 200, "attachment_path_is_a_bridge_credential"},
+		"settings file":  {secret, map[string]any{"text": "f", "key": "p2", "attachment": b.cfg.Path}, 200, "attachment_path_is_a_bridge_credential"},
+	} {
+		code, ans := b.post(t, "/v1/send", tc.auth, tc.body)
+		if code != tc.code || (tc.reason != "" && (ans["delivered"] != false || ans["reason"] != tc.reason)) {
+			t.Errorf("%s: %d %v", name, code, ans)
+		}
+	}
+	if n := len(b.called("sendMessage")) + len(b.called("sendDocument")); n != 0 {
+		t.Fatalf("a refused send reached Telegram %d times", n)
+	}
+	if code, ans := b.post(t, "/v1/send", secret, map[string]any{"text": options, "key": "o2", "text_options": "true"}); ans["delivered"] != true {
+		t.Fatalf("text_options send %d %v", code, ans)
+	}
+}
+
+// A key is one delivery: a retry answers from the ledger, another text
+// under it is refused, and an unconfirmed send is never sent again.
+func TestSendLedger(t *testing.T) {
+	b := start(t)
+	for range 2 {
+		if _, ans := b.post(t, "/v1/send", secret, map[string]any{"text": "once", "key": "k"}); ans["message_id"] != "1" {
+			t.Fatalf("send %v", ans)
+		}
+	}
+	if _, ans := b.post(t, "/v1/send", secret, map[string]any{"text": "other", "key": "k"}); ans["reason"] != "idempotency_key_conflict" {
+		t.Fatalf("reused key %v", ans)
+	}
+	if n := len(b.called("sendMessage")); n != 1 {
+		t.Fatalf("sendMessage %d times", n)
+	}
+	if _, ans := b.post(t, "/v1/posted", secret, map[string]any{"key": "k"}); ans["message_id"] != "1" {
+		t.Fatalf("posted %v", ans)
+	}
+	b.cut.Store(true) // the answer is lost after the request went out
+	if _, ans := b.post(t, "/v1/send", secret, map[string]any{"text": "lost", "key": "u"}); ans["reason"] != "ambiguous_delivery_requires_manual_reconciliation" {
+		t.Fatalf("unconfirmed send %v", ans)
+	}
+	b.cut.Store(false)
+	if _, ans := b.post(t, "/v1/send", secret, map[string]any{"text": "lost", "key": "u"}); ans["delivered"] != false {
+		t.Fatalf("retry of an unconfirmed send %v", ans)
+	}
+	if n := len(b.called("sendMessage")); n != 2 {
+		t.Fatalf("sendMessage %d times, want the unconfirmed one once", n)
+	}
+}
+
+func TestHealthOpenAndConflictExit(t *testing.T) {
+	b := start(t)
+	resp, err := b.api.Client().Get(b.api.URL + "/v1/health")
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("health %v %v", resp, err)
+	}
+	b.conflict.Store(true)
+	if err := <-b.done; !errors.Is(err, tg.ErrConflict409) || !strings.Contains(err.Error(), "409") {
+		t.Fatalf("poll on 409 ended with %v", err)
+	}
+	b.done <- nil // the cleanup waits on it
+}
+
+// A pin is sent and pinned once, the same text changes nothing, other
+// text edits it in place, and unpin ends the generation.
+func TestPinSlot(t *testing.T) {
+	b := start(t)
+	pin := func(text string) map[string]any {
+		_, ans := b.post(t, "/v1/pin", secret, map[string]any{"slot": "status", "text": text})
+		return ans
+	}
+	if a := pin("v1"); a["delivered"] != true || a["changed"] != true || a["message_id"] != "1" {
+		t.Fatalf("first pin %v", a)
+	}
+	if a := pin("v1"); a["changed"] != false {
+		t.Fatalf("same pin %v", a)
+	}
+	if a := pin("v2"); a["changed"] != true || a["message_id"] != "1" {
+		t.Fatalf("edited pin %v", a)
+	}
+	if s, p, e := len(b.called("sendMessage")), len(b.called("pinChatMessage")), len(b.called("editMessageText")); s != 1 || p != 1 || e != 1 {
+		t.Fatalf("send %d pin %d edit %d", s, p, e)
+	}
+	if _, a := b.post(t, "/v1/unpin", secret, map[string]any{"slot": "status"}); a["delivered"] != true || len(b.called("unpinChatMessage")) != 1 {
+		t.Fatalf("unpin %v", a)
+	}
+	if a := pin("v3"); a["message_id"] == "1" || len(b.called("sendMessage")) != 2 {
+		t.Fatalf("pin after unpin %v", a)
+	}
+}
+
+// A configured topic is created once and its messages go on its own
+// conversation; a thread nobody configured lands in the main chat, said so.
+func TestTopicRouting(t *testing.T) {
+	b := start(t)
+	ctx := t.Context()
+	for range 2 {
+		if err := b.relay.Topics().EnsureConfigured(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(b.called("createForumTopic")); n != 1 {
+		t.Fatalf("createForumTopic %d times", n)
+	}
+	in := map[string]any{"is_topic_message": true, "message_thread_id": 77}
+	odd := map[string]any{"is_topic_message": true, "message_thread_id": 99}
+	b.updates <- []map[string]any{message(30, 40, "in ops", in), message(31, 41, "lost", odd)}
+	wait(t, "two relays", func() bool { return len(b.called("hook")) == 2 })
+	h := b.called("hook")
+	if h[0].Body["conversation"] != "1001:topic:77" || h[0].Body["topic"] != "Ops" || h[0].Body["text"] != "[topic: Ops]\nin ops" {
+		t.Fatalf("topic relay %v", h[0].Body)
+	}
+	if h[1].Body["conversation"] != "1001" || !strings.HasPrefix(h[1].Body["text"].(string), "[topic: thread 99 | not configured") {
+		t.Fatalf("unconfigured relay %v", h[1].Body)
+	}
+	if _, a := b.post(t, "/v1/send", secret, map[string]any{"text": "x", "key": "t1", "topic": "ops"}); a["conversation"] != "1001:topic:77" {
+		t.Fatalf("send to topic %v", a)
+	}
+	if c, _ := b.post(t, "/v1/send", secret, map[string]any{"text": "x", "key": "t2", "conversation": "1001:topic:99"}); c != 400 {
+		t.Fatalf("send to an unserved thread: %d", c)
+	}
+}
+
+// While the crew works, typing shows; a message left unread past
+// nudge_after gets an offer, and its Nudge tap nudges the crew member.
+func TestTypingAndNudgeOffer(t *testing.T) {
+	b := startWith(t, "read = \"✍\"\nnudge_after = 1\n[typing]\nseconds = 1")
+	b.updates <- []map[string]any{message(50, 60, "anyone?", nil)}
+	b.events <- event(8, "crew_status", `{"crew":"yardmaster","status":"working"}`)
+	wait(t, "typing", func() bool { return len(b.called("sendChatAction")) > 0 })
+	wait(t, "offer", func() bool { return len(b.called("sendMessage")) == 1 })
+	offer := b.called("sendMessage")[0].Body
+	data := offer["reply_markup"].(map[string]any)["inline_keyboard"].([]any)[0].([]any)[0].(map[string]any)["callback_data"]
+	if data != "rs1:60" || offer["reply_parameters"].(map[string]any)["message_id"] != float64(60) {
+		t.Fatalf("offer %v", offer)
+	}
+	b.updates <- []map[string]any{{"update_id": 51, "callback_query": map[string]any{"id": "q", "data": data,
+		"from":    map[string]any{"id": chatID, "is_bot": false, "first_name": "Nick"},
+		"message": map[string]any{"message_id": 1, "date": 1, "chat": map[string]any{"id": chatID, "type": "private"}}}}}
+	wait(t, "nudge", func() bool { return len(b.called("yard.NudgeSession")) == 1 })
+	if n := b.called("yard.NudgeSession")[0].Body; n["target"] != "yardmaster" || !strings.Contains(n["text"].(string), "event 7") {
+		t.Fatalf("nudge %v", n)
+	}
+	wait(t, "offer closed", func() bool { return len(b.called("editMessageText")) == 1 })
+}

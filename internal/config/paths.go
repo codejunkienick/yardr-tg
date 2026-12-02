@@ -1,14 +1,18 @@
 package config
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"unicode"
 )
 
 // ExpandHome replaces a leading ~ or ~/ with home; other paths are unchanged.
@@ -234,4 +238,62 @@ func resolve(p string) (string, error) {
 		rest = filepath.Join(filepath.Base(cur), rest)
 		cur = parent
 	}
+}
+
+// MaxSecretBytes caps a token or secret file.
+const MaxSecretBytes = 4096
+
+// ReadSecret reads a token or secret from an owner-only regular file: one
+// word, its surrounding whitespace trimmed. Errors name the file, never
+// what it holds.
+func ReadSecret(path string) (string, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return "", fail("secret file is unreadable: %s", path)
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return "", fail("secret file is unreadable: %s", path)
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	if !ok || !st.Mode().IsRegular() || st.Mode().Perm()&0o077 != 0 || int(sys.Uid) != os.Getuid() {
+		return "", fail("secret file must be an owner-only regular file (mode 0600): %s", path)
+	}
+	raw := make([]byte, MaxSecretBytes+1)
+	n, _ := io.ReadFull(f, raw)
+	v := strings.TrimSpace(string(raw[:n]))
+	if n > MaxSecretBytes || v == "" || strings.ContainsFunc(v, unicode.IsSpace) {
+		return "", fail("secret file is empty or malformed: %s", path)
+	}
+	return v, nil
+}
+
+// EnsureSecret reads the secret at path, first writing a fresh random one
+// owner-only when there is none, as the Python bridge's callback secret.
+func EnsureSecret(path string) (string, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", fail("secret file directory is not writable: %s", path)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err == nil {
+		var b [32]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			f.Close()
+			return "", fail("no randomness for %s", path)
+		}
+		_, werr := f.WriteString(base64.RawURLEncoding.EncodeToString(b[:]) + "\n")
+		if serr := f.Sync(); werr == nil {
+			werr = serr
+		}
+		if cerr := f.Close(); werr == nil {
+			werr = cerr
+		}
+		if werr != nil {
+			return "", fail("secret file not written: %s", path)
+		}
+	} else if !errors.Is(err, fs.ErrExist) {
+		return "", fail("secret file not written: %s", path)
+	}
+	return ReadSecret(path)
 }

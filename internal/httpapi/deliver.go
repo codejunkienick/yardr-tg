@@ -1,0 +1,510 @@
+package httpapi
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"yardr-tg/internal/media"
+	"yardr-tg/internal/relay"
+	"yardr-tg/internal/store"
+	"yardr-tg/internal/tg"
+	"yardr-tg/internal/yard"
+)
+
+// Answer reasons and failure kinds, as the Python bridge's receipts.
+const (
+	permanent       = "permanent"
+	transient       = "transient"
+	reasonNotSent   = "transport_unavailable_not_sent"
+	reasonAmbiguous = "ambiguous_delivery_requires_manual_reconciliation"
+	reasonTooLong   = "text_required_maximum_4096_utf16_units"
+)
+
+// receipt is a delivery's answer.
+type receipt struct {
+	Delivered            bool   `json:"delivered"`
+	MessageID            string `json:"message_id,omitempty"`
+	Conversation         string `json:"conversation,omitempty"`
+	DeliveredFormat      string `json:"delivered_format,omitempty"`
+	FormatFallbackReason string `json:"format_fallback_reason,omitempty"`
+	Reason               string `json:"reason,omitempty"`
+	FailureKind          string `json:"failure_kind,omitempty"`
+	Changed              *bool  `json:"changed,omitempty"`
+	Already              bool   `json:"already,omitempty"`
+
+	retryAfter time.Duration
+}
+
+// file is one outbound attachment as the request names it.
+type file struct {
+	Path string `json:"path"`
+	Kind string `json:"kind"`
+}
+
+// outbound is one checked /v1/send or /v1/tell request.
+type outbound struct {
+	route       relay.Route
+	key         string
+	text        string
+	format      string // plain, html or markdown
+	fallback    string // auto format's reason the text went plain
+	silent      bool
+	textOptions bool
+	replyTo     int64
+	files       []file
+}
+
+// optionLineRE is one lettered option line of the visible text: a bullet,
+// one capital A-D, then ':', ')' or a spaced dash.
+var optionLineRE = regexp.MustCompile(`^\s*(?:[•\-*]\s*)?([A-D])(?::|\)|\s+[-—])`)
+
+// offersOptions reports whether visible text offers a choice as lettered
+// lines: A and B at least. Such a choice needs buttons (a native card),
+// unless the sender says text_options.
+func offersOptions(visible string) bool {
+	seen := map[string]bool{}
+	for _, l := range strings.Split(strings.ReplaceAll(visible, "\r\n", "\n"), "\n") {
+		if m := optionLineRE.FindStringSubmatch(l); m != nil {
+			seen[m[1]] = true
+		}
+	}
+	return seen["A"] && seen["B"]
+}
+
+// render is the text Telegram gets (HTML for html and markdown) and the
+// visible text it counts; a refusal reason for text it would not take.
+func render(text, format string) (body, visible, reason string) {
+	switch format {
+	case "markdown":
+		html, err := tg.Markdown(text)
+		if err != nil {
+			var me *tg.MarkdownError
+			if errors.As(err, &me) {
+				return "", "", me.Reason
+			}
+			return "", "", "markdown_invalid"
+		}
+		text = html
+		fallthrough
+	case "html":
+		v, err := tg.VisibleText(text)
+		if err != nil {
+			var he *tg.HTMLError
+			if errors.As(err, &he) {
+				return "", "", he.Rule
+			}
+			return "", "", "invalid_html"
+		}
+		return text, v, ""
+	}
+	return text, text, ""
+}
+
+func fingerprint(v any) string {
+	b, _ := json.Marshal(v)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// send delivers o once under its key: refusals first, then the ledger,
+// then Telegram. A request whose earlier send may have landed is never
+// sent again.
+func (s *Server) send(ctx context.Context, o outbound) receipt {
+	conv := o.route.Conversation
+	fail := func(reason string) receipt {
+		return receipt{Conversation: conv, Reason: reason, FailureKind: permanent}
+	}
+	body, visible, reason := render(o.text, o.format)
+	if reason != "" {
+		return fail(reason)
+	}
+	caption := len(o.files) > 0
+	switch {
+	case strings.TrimSpace(visible) == "" && !caption, tg.UTF16Len(visible) > tg.MaxTextUnits:
+		return fail(reasonTooLong)
+	case len(o.files) == 1 && o.files[0].Kind == tg.KindVideoNote && visible != "":
+		return fail("video_note_takes_no_caption")
+	case caption && tg.UTF16Len(visible) > tg.MaxCaptionUnits:
+		return fail("caption_exceeds_1024_utf16_units")
+	}
+	if r := albumRefusal(o.files); r != "" {
+		return fail(r)
+	}
+	fp := fingerprint(map[string]any{"conversation": conv, "text": o.text, "format": o.format, "silent": o.silent,
+		"text_options": o.textOptions, "reply_to": o.replyTo, "files": o.files})
+	if !o.textOptions && offersOptions(visible) {
+		saved, ok, err := s.st.Delivery(ctx, o.key)
+		if err != nil || !ok || saved.Fingerprint != fp || saved.Status == store.DeliveryFailed {
+			return fail("options_need_keyboard")
+		}
+	}
+	// Every path is checked against the protected-path policy before the
+	// ledger is touched; each Open checks it again on the file it opens.
+	var files []media.Outbound
+	for _, f := range o.files {
+		ob, err := media.PrepareOutbound(s.cfg, f.Kind, f.Path)
+		var oe *media.OutboundError
+		if errors.As(err, &oe) {
+			return fail(oe.Reason)
+		} else if err != nil {
+			return fail("attachment_file_unreadable")
+		}
+		files = append(files, ob)
+	}
+	d, reserved, err := s.st.ReserveDelivery(ctx, o.key, fp, s.now())
+	if errors.Is(err, store.ErrFingerprintMismatch) {
+		return fail("idempotency_key_conflict")
+	}
+	if err != nil || !reserved {
+		r := ledgerReceipt(d, err)
+		r.Conversation = conv
+		return r
+	}
+	ids, fallback, err := s.telegram(ctx, o, body, files)
+	r := telegramReceipt(err)
+	r.Conversation = conv
+	if ferr := s.st.FinishDelivery(ctx, o.key, statusOf(err), strings.Join(ids, ","), s.now()); ferr != nil {
+		s.log.Error("httpapi: delivery outcome not recorded", "err", ferr)
+	}
+	if err != nil {
+		return r
+	}
+	r.MessageID = ids[0]
+	switch {
+	case fallback == tg.FallbackParseEntities:
+		r.FormatFallbackReason = "telegram_html_parse_rejected_400"
+	case fallback == "":
+		r.FormatFallbackReason = o.fallback
+	default:
+		r.FormatFallbackReason = fallback
+	}
+	if r.FormatFallbackReason != "" {
+		r.DeliveredFormat = "plain"
+	}
+	s.relay.Reads().Sent(conv)
+	s.logSent(ctx, conv, ids[0], visible, o.files)
+	return r
+}
+
+func albumRefusal(fs []file) string {
+	if len(fs) < 2 {
+		return ""
+	}
+	if len(fs) > 10 {
+		return "album_needs_2_to_10_files"
+	}
+	docs, visual := false, false
+	for _, f := range fs {
+		switch f.Kind {
+		case tg.KindDocument:
+			docs = true
+		case tg.KindPhoto, tg.KindVideo:
+			visual = true
+		default:
+			return "album_kind_not_groupable"
+		}
+	}
+	if docs && visual {
+		return "album_mixes_documents"
+	}
+	return ""
+}
+
+// telegram makes the one call o needs and returns the message ids sent
+// and the plain-text fallback's reason, if it was taken.
+func (s *Server) telegram(ctx context.Context, o outbound, body string, files []media.Outbound) ([]string, string, error) {
+	chat, thread := s.cfg.Bot.ChatID, o.route.Thread
+	parse := tg.ParseModeNone
+	if o.format != "plain" {
+		parse = tg.ParseModeHTML
+	}
+	var reply *tg.ReplyParameters
+	if o.replyTo > 0 {
+		reply = &tg.ReplyParameters{MessageID: o.replyTo, AllowSendingWithoutReply: true}
+	}
+	var sent []tg.Message
+	switch len(files) {
+	case 0:
+		m, err := s.bot.SendMessage(ctx, tg.SendMessageParams{ChatID: chat, MessageThreadID: thread, Text: body,
+			ParseMode: parse, LinkPreviewOptions: &tg.LinkPreviewOptions{IsDisabled: true},
+			DisableNotification: o.silent, ReplyParameters: reply, PlainFallback: true})
+		if err != nil {
+			return nil, "", err
+		}
+		sent = []tg.Message{*m}
+	case 1:
+		p := tg.SendMediaParams{ChatID: chat, MessageThreadID: thread, File: files[0].File,
+			DisableNotification: o.silent, ReplyParameters: reply, PlainFallback: true}
+		if strings.TrimSpace(body) != "" {
+			p.Caption, p.ParseMode = body, parse
+		}
+		send := map[string]func(context.Context, tg.SendMediaParams) (*tg.Message, error){
+			tg.KindPhoto: s.bot.SendPhoto, tg.KindVideo: s.bot.SendVideo, tg.KindDocument: s.bot.SendDocument,
+			tg.KindVoice: s.bot.SendVoice, tg.KindVideoNote: s.bot.SendVideoNote,
+		}[files[0].Kind]
+		m, err := send(ctx, p)
+		if err != nil {
+			return nil, "", err
+		}
+		sent = []tg.Message{*m}
+	default:
+		group := make([]tg.InputMedia, len(files))
+		for i, f := range files {
+			group[i] = tg.InputMedia{Type: f.Kind, File: f.File}
+		}
+		if strings.TrimSpace(body) != "" {
+			group[0].Caption, group[0].ParseMode = body, parse
+		}
+		ms, err := s.bot.SendMediaGroup(ctx, tg.SendMediaGroupParams{ChatID: chat, MessageThreadID: thread,
+			Media: group, DisableNotification: o.silent, ReplyParameters: reply})
+		if err != nil {
+			return nil, "", err
+		}
+		sent = ms
+	}
+	if len(sent) == 0 {
+		return nil, "", &tg.DeliveryError{Kind: tg.ErrUnconfirmed, Method: "send", Err: errors.New("no message in the answer")}
+	}
+	ids := make([]string, len(sent))
+	for i, m := range sent {
+		ids[i] = strconv.FormatInt(m.MessageID, 10)
+	}
+	return ids, sent[0].FormatFallback, nil
+}
+
+func statusOf(err error) store.DeliveryStatus { return relay.Outcome(err) }
+
+// telegramReceipt is the answer for a Telegram call's error (nil: sent).
+func telegramReceipt(err error) receipt {
+	var api *tg.APIError
+	var rl *tg.RateLimitError
+	var ve *tg.ValidationError
+	var oe *media.OutboundError
+	switch {
+	case err == nil:
+		return receipt{Delivered: true}
+	case errors.As(err, &oe):
+		return receipt{Reason: oe.Reason, FailureKind: permanent}
+	case errors.As(err, &rl):
+		return receipt{Reason: "telegram_rejected_not_sent_429", FailureKind: transient, retryAfter: rl.RetryAfter}
+	case errors.As(err, &api):
+		return receipt{Reason: "telegram_rejected_not_sent_" + strconv.Itoa(api.Code), FailureKind: permanent}
+	case errors.As(err, &ve):
+		return receipt{Reason: "telegram_request_refused", FailureKind: permanent}
+	case tg.IsNotSent(err), errors.Is(err, yard.ErrUnavailable):
+		return receipt{Reason: reasonNotSent, FailureKind: transient}
+	}
+	return receipt{Reason: reasonAmbiguous, FailureKind: permanent}
+}
+
+// ledgerReceipt is the answer for a key already in the ledger.
+func ledgerReceipt(d store.Delivery, err error) receipt {
+	switch {
+	case err != nil:
+		return telegramReceipt(err)
+	case d.Status == store.DeliverySent:
+		id, _, _ := strings.Cut(d.Receipt, ",")
+		return receipt{Delivered: true, MessageID: id}
+	case d.Status == store.DeliveryFailed:
+		return receipt{Reason: reasonNotSent, FailureKind: transient}
+	}
+	return receipt{Reason: reasonAmbiguous, FailureKind: permanent}
+}
+
+// logSent adds a confirmed send to the message log /v1/read serves: its
+// visible text, after its files' names.
+func (s *Server) logSent(ctx context.Context, conv, id, visible string, fs []file) {
+	if len(fs) > 0 {
+		names := make([]string, len(fs))
+		for i, f := range fs {
+			names[i] = filepath.Base(f.Path)
+		}
+		visible = strings.TrimRight("["+strings.Join(names, ", ")+"]\n"+visible, "\n")
+	}
+	if _, err := s.st.LogMessage(ctx, store.Message{ConversationID: conv, Direction: store.DirectionOut, MessageID: id,
+		Sender: s.cfg.Bot.AccountID, Text: visible, At: s.now()}); err != nil {
+		s.log.Warn("httpapi: sent message not logged", "msg", id, "err", err)
+	}
+}
+
+// ---- pins -----------------------------------------------------------------
+
+func (s *Server) slotLock(slot string) *sync.Mutex {
+	s.pinMu.Lock()
+	defer s.pinMu.Unlock()
+	m := s.pins[slot]
+	if m == nil {
+		m = &sync.Mutex{}
+		s.pins[slot] = m
+	}
+	return m
+}
+
+func isNotFound(err error, what string) bool {
+	var api *tg.APIError
+	return errors.As(err, &api) && api.Code == 400 && strings.Contains(strings.ToLower(api.Description), what)
+}
+
+// pin shows text in the slot's one pinned message: with none live, a new
+// generation sends it silently once (ledger pin:<slot>:g<n>:message) and
+// pins it (pin:<slot>:g<n>:pin, retried until it lands); the same text
+// changes nothing; other text edits it in place. A message the user
+// deleted ends its generation and the next one starts in the same call.
+func (s *Server) pin(ctx context.Context, slot, text, format string) receipt {
+	body, visible, reason := render(text, format)
+	if reason != "" {
+		return receipt{Reason: reason, FailureKind: permanent}
+	}
+	if strings.TrimSpace(visible) == "" || tg.UTF16Len(visible) > tg.MaxTextUnits {
+		return receipt{Reason: reasonTooLong, FailureKind: permanent}
+	}
+	parse := tg.ParseModeNone
+	if format != "plain" {
+		parse = tg.ParseModeHTML
+	}
+	hash := fingerprint([]string{text, format})
+	l := s.slotLock(slot)
+	l.Lock()
+	defer l.Unlock()
+	changed := false
+	chat := s.cfg.Bot.ChatID
+	for range 2 {
+		p, _, err := s.st.Pin(ctx, slot)
+		if err != nil {
+			return telegramReceipt(err)
+		}
+		p.Generation = max(p.Generation, 1)
+		prefix := "pin:" + slot + ":g" + strconv.FormatInt(p.Generation, 10)
+		if p.MessageID == 0 {
+			key := prefix + ":message"
+			d, reserved, err := s.st.ReserveDelivery(ctx, key, "pin-message", s.now())
+			if err != nil {
+				return telegramReceipt(err)
+			}
+			if reserved {
+				m, err := s.bot.SendMessage(ctx, tg.SendMessageParams{ChatID: chat, Text: body, ParseMode: parse,
+					DisableNotification: true, LinkPreviewOptions: &tg.LinkPreviewOptions{IsDisabled: true}, PlainFallback: true})
+				id := ""
+				if err == nil {
+					id = strconv.FormatInt(m.MessageID, 10)
+				}
+				_ = s.st.FinishDelivery(ctx, key, statusOf(err), id, s.now())
+				if err != nil {
+					if statusOf(err) == store.DeliveryFailed {
+						p.Generation++ // definitely not sent: the next call starts afresh
+						_ = s.st.PutPin(ctx, p, s.now())
+					}
+					return telegramReceipt(err)
+				}
+				d = store.Delivery{Status: store.DeliverySent, Receipt: id}
+				changed = true
+			}
+			id, perr := strconv.ParseInt(d.Receipt, 10, 64)
+			if d.Status != store.DeliverySent || perr != nil {
+				return ledgerReceipt(d, nil)
+			}
+			p.MessageID, p.Revision, p.ContentHash = id, 0, ""
+			if reserved {
+				p.ContentHash = hash
+			}
+			if err := s.st.PutPin(ctx, p, s.now()); err != nil {
+				return telegramReceipt(err)
+			}
+		}
+		mid := strconv.FormatInt(p.MessageID, 10)
+		pinned, err := s.pinOnce(ctx, prefix+":pin", p.MessageID)
+		changed = changed || pinned
+		if isNotFound(err, "not found") {
+			p = store.Pin{Slot: slot, Generation: p.Generation + 1}
+			_ = s.st.PutPin(ctx, p, s.now())
+			changed = true
+			continue
+		}
+		if err != nil {
+			r := telegramReceipt(err)
+			r.MessageID = mid
+			return r
+		}
+		if p.ContentHash == hash {
+			return receipt{Delivered: true, MessageID: mid, Changed: &changed}
+		}
+		p.Revision++
+		p.ContentHash = "" // unknown until the edit lands
+		if err := s.st.PutPin(ctx, p, s.now()); err != nil {
+			return telegramReceipt(err)
+		}
+		_, err = s.bot.EditMessageText(ctx, tg.EditMessageTextParams{ChatID: chat, MessageID: p.MessageID, Text: body,
+			ParseMode: parse, LinkPreviewOptions: &tg.LinkPreviewOptions{IsDisabled: true}, PlainFallback: true})
+		if isNotFound(err, "not found") {
+			_ = s.st.PutPin(ctx, store.Pin{Slot: slot, Generation: p.Generation + 1}, s.now())
+			changed = true
+			continue
+		}
+		if err != nil {
+			r := telegramReceipt(err)
+			r.MessageID = mid
+			return r
+		}
+		p.ContentHash = hash
+		if err := s.st.PutPin(ctx, p, s.now()); err != nil {
+			return telegramReceipt(err)
+		}
+		changed = true
+		return receipt{Delivered: true, MessageID: mid, Changed: &changed}
+	}
+	return receipt{Reason: "telegram_message_to_pin_not_found", FailureKind: permanent}
+}
+
+// pinOnce pins a generation's message unless its ledger row says it is
+// pinned; true when Telegram was called.
+func (s *Server) pinOnce(ctx context.Context, key string, mid int64) (bool, error) {
+	d, ok, err := s.st.Delivery(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	if ok && d.Status == store.DeliverySent {
+		return false, nil
+	}
+	if !ok {
+		if _, _, err := s.st.ReserveDelivery(ctx, key, "pin", s.now()); err != nil {
+			return false, err
+		}
+	}
+	err = s.bot.PinChatMessage(ctx, s.cfg.Bot.ChatID, mid, true)
+	_ = s.st.FinishDelivery(ctx, key, statusOf(err), "", s.now())
+	return true, err
+}
+
+// unpin unpins the slot's live message; the next pin is a new generation.
+func (s *Server) unpin(ctx context.Context, slot string) receipt {
+	l := s.slotLock(slot)
+	l.Lock()
+	defer l.Unlock()
+	p, ok, err := s.st.Pin(ctx, slot)
+	if err != nil {
+		return telegramReceipt(err)
+	}
+	if !ok || p.MessageID == 0 {
+		return receipt{Delivered: true}
+	}
+	err = s.bot.UnpinChatMessage(ctx, s.cfg.Bot.ChatID, p.MessageID)
+	mid := strconv.FormatInt(p.MessageID, 10)
+	if err != nil && !isNotFound(err, "not found") {
+		r := telegramReceipt(err)
+		r.MessageID = mid
+		return r
+	}
+	if err := s.st.PutPin(ctx, store.Pin{Slot: slot, Generation: max(p.Generation, 1) + 1}, s.now()); err != nil {
+		return telegramReceipt(err)
+	}
+	return receipt{Delivered: true, MessageID: mid}
+}

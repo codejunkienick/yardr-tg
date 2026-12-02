@@ -53,6 +53,29 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	return s, nil
 }
 
+// OpenReadOnly opens an existing database for reading only, as a CLI
+// invocation beside the running daemon does: nothing is created or
+// migrated, and a schema newer than this binary is refused.
+func OpenReadOnly(ctx context.Context, path string) (*Store, error) {
+	if path == "" || strings.ContainsAny(path, "?#") {
+		return nil, errors.New("store: database path must be non-empty without ? or #")
+	}
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return nil, fmt.Errorf("store: open: %w", err)
+	}
+	var v int
+	if err := db.QueryRowContext(ctx, `SELECT coalesce(max(version), 0) FROM schema_migrations`).Scan(&v); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: read schema version: %w", err)
+	}
+	if v > SchemaVersion() {
+		db.Close()
+		return nil, fmt.Errorf("store: database schema v%d is newer than this binary's v%d", v, SchemaVersion())
+	}
+	return &Store{db: db}, nil
+}
+
 func (s *Store) check(ctx context.Context) error {
 	var mode string
 	if err := s.db.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode); err != nil {

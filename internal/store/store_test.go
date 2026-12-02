@@ -70,7 +70,7 @@ func TestOpenWALPragmasAndSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	s2.db.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&versions)
-	if versions != SchemaVersion() || SchemaVersion() != 2 {
+	if versions != SchemaVersion() || SchemaVersion() != 3 {
 		t.Fatalf("schema_migrations rows after reopen %d", versions)
 	}
 	// A newer schema than this binary knows is refused.
@@ -421,6 +421,36 @@ func TestReadStates(t *testing.T) {
 	unread, _ := s.Unread(ctx, "d")
 	if len(unread) != 2 || unread[0].MessageID != 7 || unread[0].Offer != OfferOffered || unread[0].OfferMessageID != 700 {
 		t.Fatalf("unread: %+v", unread)
+	}
+	s.Land(ctx, ReadState{MessageID: 9, ConversationID: "d:topic:3", ThreadID: 3, Seq: 41, Crew: "ops"}, t0)
+	open, _ := s.OpenReadStates(ctx)
+	if len(open) != 3 || open[2].Seq != 41 || open[2].Crew != "ops" || open[2].ThreadID != 3 {
+		t.Fatalf("open read states: %+v", open)
+	}
+}
+
+// LastInbound is the newest Telegram message accepted, by conversation or
+// at all; a transcript's relay id is no message.
+func TestLastInbound(t *testing.T) {
+	s, _ := open(t)
+	ctx := context.Background()
+	if _, ok, _ := s.LastInbound(ctx, ""); ok {
+		t.Fatal("last inbound of an empty log")
+	}
+	for _, m := range []Message{{ConversationID: "c", Direction: DirectionIn, MessageID: "5"},
+		{ConversationID: "d", Direction: DirectionIn, MessageID: "9"},
+		{ConversationID: "c", Direction: DirectionOut, MessageID: "11"},
+		{ConversationID: "c", Direction: DirectionIn, MessageID: "6-transcript"}} {
+		m.At = t0
+		if _, err := s.LogMessage(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if id, _, _ := s.LastInbound(ctx, "c"); id != 5 {
+		t.Fatalf("last inbound of c: %d", id)
+	}
+	if id, _, _ := s.LastInbound(ctx, ""); id != 9 {
+		t.Fatalf("last inbound: %d", id)
 	}
 }
 

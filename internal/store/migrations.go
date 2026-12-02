@@ -141,6 +141,18 @@ var migrations = []migration{{
 		) STRICT`,
 		`CREATE INDEX card_buttons_message ON card_buttons (message_id)`,
 	},
+}, {
+	version: 3,
+	name:    "read state seq",
+	stmts: []string{
+		// The yard event seq a message was accepted as, the crew it went to
+		// and its Telegram thread: what the event stream's inbox_read,
+		// replied and crew_status name, and where typing shows.
+		`ALTER TABLE read_states ADD COLUMN seq INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE read_states ADD COLUMN crew TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE read_states ADD COLUMN thread_id INTEGER NOT NULL DEFAULT 0`,
+		`CREATE INDEX read_states_open ON read_states (state) WHERE state != 'done'`,
+	},
 }}
 
 // SchemaVersion is the newest schema this binary knows.

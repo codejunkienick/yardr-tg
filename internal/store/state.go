@@ -136,9 +136,9 @@ var readRank = map[string]int{ReadLanded: 0, ReadRead: 1, ReadDone: 2}
 type ReadState struct {
 	MessageID      int64
 	ConversationID string
-	// Guard is the card's turn, held count or revision as the message
-	// shows it, in the caller's own spelling.
-	Guard          string
+	ThreadID       int64
+	Seq            int64 // the yard event the message was accepted as; 0 unknown
+	Crew           string
 	State          string
 	Offer          string
 	OfferMessageID int64
@@ -148,13 +148,15 @@ type ReadState struct {
 	UpdatedAt      time.Time
 }
 
-const readCols = `message_id, conversation_id, state, offer, offer_message_id, landed_at, read_at, done_at, updated_at`
+const readCols = `message_id, conversation_id, state, offer, offer_message_id, landed_at, read_at, done_at, updated_at,
+	seq, crew, thread_id`
 
 func scanReadState(row interface{ Scan(...any) error }) (ReadState, error) {
 	var r ReadState
 	var offerMID, readAt, doneAt sql.NullInt64
 	var landed, updated int64
-	err := row.Scan(&r.MessageID, &r.ConversationID, &r.State, &r.Offer, &offerMID, &landed, &readAt, &doneAt, &updated)
+	err := row.Scan(&r.MessageID, &r.ConversationID, &r.State, &r.Offer, &offerMID, &landed, &readAt, &doneAt, &updated,
+		&r.Seq, &r.Crew, &r.ThreadID)
 	r.OfferMessageID, r.LandedAt, r.ReadAt, r.DoneAt, r.UpdatedAt =
 		offerMID.Int64, fromMS(landed), fromNullMS(readAt), fromNullMS(doneAt), fromMS(updated)
 	return r, err
@@ -162,16 +164,56 @@ func scanReadState(row interface{ Scan(...any) error }) (ReadState, error) {
 
 // MarkLanded starts tracking a message the yard accepted; true when new.
 func (s *Store) MarkLanded(ctx context.Context, messageID int64, conversationID string, now time.Time) (bool, error) {
-	if messageID <= 0 || conversationID == "" {
+	return s.Land(ctx, ReadState{MessageID: messageID, ConversationID: conversationID}, now)
+}
+
+// Land starts tracking a message the yard accepted as event r.Seq for
+// r.Crew, written in thread r.ThreadID; true when new.
+func (s *Store) Land(ctx context.Context, r ReadState, now time.Time) (bool, error) {
+	if r.MessageID <= 0 || r.ConversationID == "" {
 		return false, errors.New("store: read state needs a positive message id and a conversation")
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO read_states (message_id, conversation_id, state, landed_at, updated_at)
-		VALUES (?, ?, 'landed', ?, ?)`, messageID, conversationID, ms(now), ms(now))
+	res, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO read_states
+		(message_id, conversation_id, state, landed_at, updated_at, seq, crew, thread_id)
+		VALUES (?, ?, 'landed', ?, ?, ?, ?, ?)`, r.MessageID, r.ConversationID, ms(now), ms(now), r.Seq, r.Crew, r.ThreadID)
 	if err != nil {
 		return false, err
 	}
 	n, _ := res.RowsAffected()
 	return n == 1, nil
+}
+
+// OpenReadStates lists every message not yet done, oldest first.
+func (s *Store) OpenReadStates(ctx context.Context) ([]ReadState, error) {
+	return s.readStates(ctx, `WHERE state != 'done' ORDER BY message_id`)
+}
+
+func (s *Store) readStates(ctx context.Context, where string, args ...any) ([]ReadState, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+readCols+` FROM read_states `+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ReadState
+	for rows.Next() {
+		r, err := scanReadState(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// LastInbound is the newest message the yard accepted from the paired
+// user on a conversation ("" for any), by the message log: a transcript's
+// second relay is not a Telegram message and is passed over.
+func (s *Store) LastInbound(ctx context.Context, conversationID string) (int64, bool, error) {
+	var id int64
+	ok, err := found(s.db.QueryRowContext(ctx, `SELECT CAST(message_id AS INTEGER) FROM messages
+		WHERE direction = 'in' AND (? = '' OR conversation_id = ?) AND message_id NOT GLOB '*[^0-9]*'
+		ORDER BY seq DESC LIMIT 1`, conversationID, conversationID).Scan(&id))
+	return id, ok, err
 }
 
 // AdvanceReadState moves a message forward to state (read or done), never
@@ -230,21 +272,7 @@ func (s *Store) ReadStateOf(ctx context.Context, messageID int64) (ReadState, bo
 
 // Unread lists a conversation's landed (unread) messages, oldest first.
 func (s *Store) Unread(ctx context.Context, conversationID string) ([]ReadState, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+readCols+` FROM read_states
-		WHERE conversation_id = ? AND state = 'landed' ORDER BY message_id`, conversationID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []ReadState
-	for rows.Next() {
-		r, err := scanReadState(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return s.readStates(ctx, `WHERE conversation_id = ? AND state = 'landed' ORDER BY message_id`, conversationID)
 }
 
 // ---- peer mail ---------------------------------------------------------
