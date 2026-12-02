@@ -25,7 +25,7 @@ var (
 
 func askCard() yard.Card {
 	c := yard.Card{ID: "ask:yt-1:3", Kind: "ask", State: "open", Turn: 2, Bead: "yt-1", BeadTitle: "Pick a db",
-		Ask: 3, To: "nick", Asker: "yardmaster", Since: t0.Add(time.Minute), Title: "Which database?",
+		Ask: 3, To: "operator", Asker: "yardmaster", Since: t0.Add(time.Minute), Title: "Which database?",
 		Summary: "We need one store.", Context: []string{"We need one store.", "SQLite is <simple> & local."},
 		Options:   []yard.AskOption{{Label: "SQLite", Consequence: "one file"}, {Label: "Postgres", Consequence: "a server"}},
 		Recommend: 1, Why: "fewer moving parts"}
@@ -58,7 +58,7 @@ func setupCard() yard.Card {
 	fields := []yard.CardField{{Name: "host"}, {Name: "API_KEY", Concealed: true}}
 	return yard.Card{ID: "ask:yt-4:2", Kind: "setup", State: "open", Turn: 1, Bead: "yt-4", Ask: 2,
 		Since: t0.Add(time.Minute), Title: "Set up the pack mail", Summary: "set up the pack mail", Fields: fields,
-		Setup:   &yard.SetupAsked{Pack: "mail", AccountFile: "/home/nick/.secrets/mail.env"},
+		Setup:   &yard.SetupAsked{Pack: "mail", AccountFile: "/home/operator/.secrets/mail.env"},
 		Actions: []yard.CardActionSpec{{Action: "approve_setup", Label: "Approve setup", Fields: fields, OperatorOnly: true}, deferSpec, declineSpec}}
 }
 
@@ -81,7 +81,7 @@ func identityCard() yard.Card {
 	held := 2
 	c := yard.Card{ID: "ask:yard:9", Kind: "identity", State: "open", Turn: 1, Held: &held, Bead: "yard", Ask: 9,
 		Since: t0.Add(time.Minute), Title: "Who is @kim?", Summary: "who is @kim in telegram",
-		Options: []yard.AskOption{{Label: "nick"}, {Label: "nobody"}}}
+		Options: []yard.AskOption{{Label: "operator"}, {Label: "nobody"}}}
 	c.Actions = []yard.CardActionSpec{{Action: "pick", Label: "Pick", Options: numbered(c), OperatorOnly: true},
 		{Action: "defer", Label: "Put aside", OperatorOnly: true}, {Action: "decline", Label: "Decline", RequiresWords: true, OperatorOnly: true}}
 	return c

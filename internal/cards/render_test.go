@@ -62,7 +62,7 @@ func TestRendersEveryKindFromItsJSON(t *testing.T) {
 			buttons: []string{"⏳ Later", "✕ Decline", "↻ Refresh"},
 		},
 		"depot_push": {text: []string{"Depot push · yt-6", "⚠ outside: pushes to origin"}, buttons: []string{"✓ Approve", "⏳ Later", "↻ Refresh"}},
-		"identity":   {text: []string{"Identity · yard · ask #9", "who is @kim in telegram"}, buttons: []string{"1. nick", "2. nobody", "⏳ Later", "↻ Refresh"}},
+		"identity":   {text: []string{"Identity · yard · ask #9", "who is @kim in telegram"}, buttons: []string{"1. operator", "2. nobody", "⏳ Later", "↻ Refresh"}},
 		"pairing": {
 			text:    []string{"Pairing · yt-7", "⚠ trust:", "Reply to this card with your answer · decline <reason>."},
 			buttons: []string{"⏳ Later", "↻ Refresh"},

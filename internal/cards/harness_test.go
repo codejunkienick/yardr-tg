@@ -221,7 +221,7 @@ func (f *fakeYard) act(a yard.CardAction) (int, any) {
 	if spec.RequiresWords && a.Words == "" {
 		return 200, refusal("error", "words")
 	}
-	d := &yard.CardDecision{By: "nick", Option: a.Option}
+	d := &yard.CardDecision{By: "operator", Option: a.Option}
 	switch a.Action {
 	case "defer":
 		c.State = "put aside"
@@ -265,7 +265,7 @@ func (f *fakeYard) serveEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fakeYard) client(t *testing.T) *yard.Client {
-	c, err := yard.NewClient(yard.Options{Socket: f.socket, Source: "tgbridge", Actor: "nick",
+	c, err := yard.NewClient(yard.Options{Socket: f.socket, Source: "tgbridge", Actor: "operator",
 		Timeout: 2 * time.Second, RetryFor: 200 * time.Millisecond, RetryEvery: 10 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)

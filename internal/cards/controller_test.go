@@ -50,7 +50,7 @@ func TestTapSendsEachActionsGuard(t *testing.T) {
 		label string
 		check func(a yard.CardAction) bool
 	}{
-		{identityCard, "1. nick", func(a yard.CardAction) bool {
+		{identityCard, "1. operator", func(a yard.CardAction) bool {
 			return a.Action == "pick" && a.Option == 1 && a.Held != nil && *a.Held == 2 && *a.Turn == 1
 		}},
 		{moveCard, "1. Done", func(a yard.CardAction) bool {
@@ -411,7 +411,7 @@ func TestRepliesAnswerTheCard(t *testing.T) {
 		t.Fatalf("defer %+v", a[2])
 	}
 	// Put aside, the card stays live, with no Later.
-	if got := labels(h.tgf.message(msg).Keyboard); strings.Join(got, "|") != "1. nick|2. nobody|↻ Refresh" {
+	if got := labels(h.tgf.message(msg).Keyboard); strings.Join(got, "|") != "1. operator|2. nobody|↻ Refresh" {
 		t.Fatalf("aside keyboard %q", got)
 	}
 }

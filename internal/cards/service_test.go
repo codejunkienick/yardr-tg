@@ -30,11 +30,11 @@ func TestReconcileDrawsWhatWasDecidedElsewhere(t *testing.T) {
 	// card's bead moved on.
 	h.y.edit("ask:yt-1:3", func(c *yard.Card) {
 		c.State, c.Turn, c.Actions = "answered", 3, nil
-		c.Decision = &yard.CardDecision{Option: 1, OptionLabel: "SQLite", By: "nick"}
+		c.Decision = &yard.CardDecision{Option: 1, OptionLabel: "SQLite", By: "operator"}
 	})
 	h.y.edit("ask:yt-9:2", func(c *yard.Card) {
 		c.State, c.Turn, c.Actions = "declined", 2, nil
-		c.Decision = &yard.CardDecision{Words: "not today", By: "nick"}
+		c.Decision = &yard.CardDecision{Words: "not today", By: "operator"}
 	})
 	h.y.remove("move:yt-8")
 	h.tgf.mu.Lock()
@@ -51,7 +51,7 @@ func TestReconcileDrawsWhatWasDecidedElsewhere(t *testing.T) {
 		t.Fatal(err)
 	}
 	for msg, want := range map[int64][]string{
-		ask:  {"✓ Answered", "Chosen: 1. SQLite", "By nick"},
+		ask:  {"✓ Answered", "Chosen: 1. SQLite", "By operator"},
 		run:  {"✕ Declined", "Reason: not today"},
 		move: {"no longer in the yard"},
 	} {
