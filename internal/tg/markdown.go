@@ -293,6 +293,9 @@ var (
 
 func escapeText(s string) string { return textEscaper.Replace(s) }
 
+// EscapeHTML escapes plain text for Telegram's HTML parse mode.
+func EscapeHTML(s string) string { return escapeText(s) }
+
 func isPunct(b byte) bool {
 	return b < 0x80 && unicode.IsPunct(rune(b)) || b < 0x80 && unicode.IsSymbol(rune(b))
 }

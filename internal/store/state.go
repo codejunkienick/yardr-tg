@@ -25,20 +25,23 @@ type Card struct {
 	LegacyID       string
 	Kind           string
 	ConversationID string
-	State          string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	ClosedAt       time.Time // zero while open
+	// Guard is the card's turn, held count or revision as the message
+	// shows it, in the caller's own spelling.
+	Guard     string
+	State     string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+	ClosedAt  time.Time // zero while open
 }
 
-const cardCols = `message_id, card_id, legacy_id, kind, conversation_id, state, created_at, updated_at, closed_at`
+const cardCols = `message_id, card_id, legacy_id, kind, conversation_id, guard, state, created_at, updated_at, closed_at`
 
 func scanCard(row interface{ Scan(...any) error }) (Card, error) {
 	var c Card
 	var legacy sql.NullString
 	var created, updated int64
 	var closed sql.NullInt64
-	err := row.Scan(&c.MessageID, &c.CardID, &legacy, &c.Kind, &c.ConversationID, &c.State, &created, &updated, &closed)
+	err := row.Scan(&c.MessageID, &c.CardID, &legacy, &c.Kind, &c.ConversationID, &c.Guard, &c.State, &created, &updated, &closed)
 	c.LegacyID, c.CreatedAt, c.UpdatedAt, c.ClosedAt = legacy.String, fromMS(created), fromMS(updated), fromNullMS(closed)
 	return c, err
 }
@@ -46,17 +49,25 @@ func scanCard(row interface{ Scan(...any) error }) (Card, error) {
 // PutCard records the card a message shows, open; a message already
 // recorded is re-pointed (and reopened), keeping its created_at.
 func (s *Store) PutCard(ctx context.Context, c Card, now time.Time) error {
+	return putCard(ctx, s.db, c, now)
+}
+
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func putCard(ctx context.Context, db execer, c Card, now time.Time) error {
 	if c.MessageID <= 0 || c.CardID == "" || c.Kind == "" || c.ConversationID == "" {
 		return errors.New("store: card needs a message id, card id, kind and conversation")
 	}
 	if c.LegacyID != "" && !(strings.HasPrefix(c.LegacyID, "ask:") || strings.HasPrefix(c.LegacyID, "act:")) {
 		return errors.New("store: card legacy id must start with ask: or act:")
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO cards (`+cardCols+`) VALUES (?, ?, ?, ?, ?, 'open', ?, ?, NULL)
+	_, err := db.ExecContext(ctx, `INSERT INTO cards (`+cardCols+`) VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, NULL)
 		ON CONFLICT (message_id) DO UPDATE SET card_id = excluded.card_id, legacy_id = excluded.legacy_id,
-			kind = excluded.kind, conversation_id = excluded.conversation_id, state = 'open',
+			kind = excluded.kind, conversation_id = excluded.conversation_id, guard = excluded.guard, state = 'open',
 			updated_at = excluded.updated_at, closed_at = NULL`,
-		c.MessageID, c.CardID, nullString(c.LegacyID), c.Kind, c.ConversationID, ms(now), ms(now))
+		c.MessageID, c.CardID, nullString(c.LegacyID), c.Kind, c.ConversationID, c.Guard, ms(now), ms(now))
 	return err
 }
 
@@ -125,6 +136,9 @@ var readRank = map[string]int{ReadLanded: 0, ReadRead: 1, ReadDone: 2}
 type ReadState struct {
 	MessageID      int64
 	ConversationID string
+	// Guard is the card's turn, held count or revision as the message
+	// shows it, in the caller's own spelling.
+	Guard          string
 	State          string
 	Offer          string
 	OfferMessageID int64

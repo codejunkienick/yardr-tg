@@ -17,12 +17,14 @@ const (
 type GCResult struct {
 	Deliveries int64
 	Cards      int64
+	Buttons    int64
 	ReadStates int64
 }
 
 // RunGC prunes, in one transaction, deliveries untouched for DeliveryTTL,
-// cards closed for ClosedCardTTL and read states untouched for ReadStateTTL,
-// all measured back from now. Open cards are never pruned.
+// cards closed for ClosedCardTTL (and buttons of no open card that old)
+// and read states untouched for ReadStateTTL, all measured back from now.
+// Open cards are never pruned.
 func (s *Store) RunGC(ctx context.Context, now time.Time) (GCResult, error) {
 	var r GCResult
 	err := s.tx(ctx, func(tx *sql.Tx) error {
@@ -33,6 +35,9 @@ func (s *Store) RunGC(ctx context.Context, now time.Time) (GCResult, error) {
 		}{
 			{`DELETE FROM deliveries WHERE updated_at < ?`, DeliveryTTL, &r.Deliveries},
 			{`DELETE FROM cards WHERE state = 'closed' AND closed_at < ?`, ClosedCardTTL, &r.Cards},
+			// A button outlives its card's row no longer than a closed card does.
+			{`DELETE FROM card_buttons WHERE created_at < ? AND message_id NOT IN (SELECT message_id FROM cards WHERE state = 'open')`,
+				ClosedCardTTL, &r.Buttons},
 			{`DELETE FROM read_states WHERE updated_at < ?`, ReadStateTTL, &r.ReadStates},
 		} {
 			res, err := tx.ExecContext(ctx, step.query, ms(now.Add(-step.ttl)))

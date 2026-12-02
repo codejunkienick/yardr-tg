@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -52,7 +53,7 @@ func TestOpenWALPragmasAndSchema(t *testing.T) {
 		tables = append(tables, n)
 	}
 	rows.Close()
-	want := "cards,cursor,deliveries,messages,peer_mail,pins,read_states,schema_migrations,topics"
+	want := "card_buttons,cards,cursor,deliveries,messages,peer_mail,pins,read_states,schema_migrations,topics"
 	if strings.Join(tables, ",") != want {
 		t.Fatalf("tables %v, want %s", tables, want)
 	}
@@ -69,7 +70,7 @@ func TestOpenWALPragmasAndSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	s2.db.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&versions)
-	if versions != 1 {
+	if versions != SchemaVersion() || SchemaVersion() != 2 {
 		t.Fatalf("schema_migrations rows after reopen %d", versions)
 	}
 	// A newer schema than this binary knows is refused.
@@ -508,5 +509,111 @@ func TestRunGC(t *testing.T) {
 	}
 	if r, _ := s.RunGC(ctx, now); r != (GCResult{}) {
 		t.Fatalf("second gc %+v", r)
+	}
+}
+
+func TestMigratesAV1DatabaseToCardButtons(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "v1.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL) STRICT`); err != nil {
+		t.Fatal(err)
+	}
+	if err := apply(ctx, db, migrations[0], t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO cards (message_id, card_id, kind, conversation_id, state, created_at, updated_at)
+		VALUES (7, 'ask:b:1', 'ask', '42', 'open', 0, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	c, ok, err := s.CardByMessage(ctx, 7)
+	if err != nil || !ok || c.Guard != "" || c.CardID != "ask:b:1" {
+		t.Fatalf("v1 card after v2: %+v %v %v", c, ok, err)
+	}
+	if err := s.PutCardButtons(ctx, 7, []CardButton{{Token: "tttttttttttttttttttttt", ChatID: 42, MessageID: 7, CardID: "ask:b:1", Verb: "pick"}}, t0); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCardButtons(t *testing.T) {
+	s, _ := open(t)
+	ctx := context.Background()
+	tok := func(c byte) string { return strings.Repeat(string(c), 22) }
+	card := Card{MessageID: 10, CardID: "ask:b:1", Kind: "ask", ConversationID: "42", Guard: "open/t1"}
+	bs := []CardButton{
+		{Token: tok('a'), ChatID: 42, MessageID: 10, CardID: "ask:b:1", Guard: "open/t1", Verb: "pick", Choice: 2},
+		{Token: tok('b'), ChatID: 42, MessageID: 10, CardID: "ask:b:1", Guard: "open/t1", Verb: "refresh"},
+	}
+	if err := s.BindCard(ctx, card, bs, t0); err != nil {
+		t.Fatal(err)
+	}
+	b, ok, err := s.CardButtonByToken(ctx, tok('a'))
+	if err != nil || !ok || b.MessageID != 10 || b.Verb != "pick" || b.Choice != 2 || b.Guard != "open/t1" || b.ChatID != 42 {
+		t.Fatalf("button %+v %v %v", b, ok, err)
+	}
+	if c, _, _ := s.CardByMessage(ctx, 10); c.Guard != "open/t1" {
+		t.Fatalf("guard %q", c.Guard)
+	}
+	// A redraw replaces every button of the message.
+	card.Guard = "open/t2"
+	if err := s.BindCard(ctx, card, []CardButton{{Token: tok('c'), ChatID: 42, MessageID: 10, CardID: "ask:b:1", Guard: "open/t2", Verb: "pick"}}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.CardButtonByToken(ctx, tok('a')); ok {
+		t.Fatal("old button kept")
+	}
+	if got, _ := s.CardButtons(ctx, 10); len(got) != 1 || got[0].Token != tok('c') {
+		t.Fatalf("buttons %+v", got)
+	}
+	// A button bound to another message, a short token, or no verb is refused.
+	for _, bad := range []CardButton{
+		{Token: tok('d'), MessageID: 11, Verb: "pick"},
+		{Token: "short", MessageID: 10, Verb: "pick"},
+		{Token: tok('e'), MessageID: 10},
+	} {
+		if err := s.PutCardButtons(ctx, 10, []CardButton{bad}, t0); err == nil {
+			t.Fatalf("accepted %+v", bad)
+		}
+	}
+	if got, _ := s.CardButtons(ctx, 10); len(got) != 1 {
+		t.Fatalf("a refused put changed the buttons: %+v", got)
+	}
+	open, _ := s.OpenCards(ctx)
+	if len(open) != 1 || open[0].MessageID != 10 {
+		t.Fatalf("open %+v", open)
+	}
+	// Closing keeps only the buttons named.
+	closed, err := s.CloseCardMessage(ctx, 10, []CardButton{{Token: tok('f'), ChatID: 42, MessageID: 10, Verb: "page"}}, t0)
+	if err != nil || !closed {
+		t.Fatalf("close %v %v", closed, err)
+	}
+	if again, _ := s.CloseCardMessage(ctx, 10, nil, t0); again {
+		t.Fatal("closed twice")
+	}
+	if got, _ := s.CardButtons(ctx, 10); len(got) != 0 {
+		t.Fatalf("buttons after second close %+v", got)
+	}
+	if open, _ := s.OpenCards(ctx); len(open) != 0 {
+		t.Fatalf("open after close %+v", open)
+	}
+	// GC drops a button of no open message once it is as old as a closed card.
+	s.PutCardButtons(ctx, 99, []CardButton{{Token: tok('g'), MessageID: 99, Verb: "page"}}, t0)
+	s.BindCard(ctx, Card{MessageID: 12, CardID: "x", Kind: "ask", ConversationID: "42"},
+		[]CardButton{{Token: tok('h'), MessageID: 12, Verb: "pick"}}, t0)
+	r, err := s.RunGC(ctx, t0.Add(ClosedCardTTL+time.Hour))
+	if err != nil || r.Buttons != 1 {
+		t.Fatalf("gc %+v %v", r, err)
+	}
+	if _, ok, _ := s.CardButtonByToken(ctx, tok('h')); !ok {
+		t.Fatal("gc dropped an open card's button")
 	}
 }

@@ -16,7 +16,7 @@ type migration struct {
 }
 
 // Timestamps are Unix milliseconds (UTC). Every table but schema_migrations
-// is created by v1; later versions only append.
+// is created by v1 or later; later versions only append.
 var migrations = []migration{{
 	version: 1,
 	name:    "initial",
@@ -118,6 +118,28 @@ var migrations = []migration{{
 			CHECK ((scope = 'thread') = (key != '')),
 			CHECK (scope = 'thread' OR cursor IS NOT NULL)
 		) STRICT`,
+	},
+}, {
+	version: 2,
+	name:    "card buttons",
+	stmts: []string{
+		// The guard (turn, held count, revision) a card message was drawn at,
+		// so a reconcile redraws it only once the card moved.
+		`ALTER TABLE cards ADD COLUMN guard TEXT NOT NULL DEFAULT ''`,
+		// One inline button of a card message: an opaque random token (the
+		// button's callback_data) bound to the chat, message, card and guard
+		// it was drawn for, and what a tap on it does.
+		`CREATE TABLE card_buttons (
+			token      TEXT PRIMARY KEY CHECK (length(token) BETWEEN 16 AND 48),
+			chat_id    INTEGER NOT NULL,
+			message_id INTEGER NOT NULL CHECK (message_id > 0),
+			card_id    TEXT NOT NULL,
+			guard      TEXT NOT NULL,
+			verb       TEXT NOT NULL CHECK (verb != ''),
+			choice     INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL
+		) STRICT`,
+		`CREATE INDEX card_buttons_message ON card_buttons (message_id)`,
 	},
 }}
 

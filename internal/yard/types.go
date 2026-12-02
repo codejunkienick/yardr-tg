@@ -73,7 +73,13 @@ type Card struct {
 
 	Actions []CardActionSpec `json:"actions"`
 	Preview *CardPreview     `json:"preview,omitempty"`
+	// Transport "local_only" says no chat client may act on the card: it is
+	// answered at the terminal or in Footplate. Not yet sent by the yard.
+	Transport string `json:"transport,omitempty"`
 }
+
+// TransportLocalOnly is a card answered at the terminal or in Footplate.
+const TransportLocalOnly = "local_only"
 
 // CardField is one input a card's approval takes.
 type CardField struct {

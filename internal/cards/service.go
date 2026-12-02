@@ -1,0 +1,334 @@
+package cards
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"time"
+
+	"yardr-tg/internal/store"
+	"yardr-tg/internal/tg"
+	"yardr-tg/internal/yard"
+)
+
+// Publishing errors.
+var (
+	// ErrNoCard is a card the yard does not have.
+	ErrNoCard = errors.New("cards: no such card")
+	// ErrNotOpen is a card that waits on nobody any more.
+	ErrNotOpen = errors.New("cards: card is not open")
+	// ErrStillOpen is a close of a card that still waits on a person.
+	ErrStillOpen = errors.New("cards: card is still open")
+	// ErrUnconfirmed is a card whose earlier send may have reached
+	// Telegram: it is never sent again on its own.
+	ErrUnconfirmed = errors.New("cards: an earlier send of this card is not confirmed")
+)
+
+// PublishRequest is one card to show in the paired chat, as /v1/card (and
+// /v1/run-ask, /v1/ask-card by AskCardID) asks for it.
+type PublishRequest struct {
+	CardID   string
+	ThreadID int64
+	Silent   bool
+	// Key is the caller's idempotency key; "" keys the send by the card's
+	// opening and conversation, so an opening is shown once in each.
+	Key string
+}
+
+// Published is where a card stands shown: Already says it was shown
+// before this call.
+type Published struct {
+	MessageID int64
+	Already   bool
+}
+
+// Publish shows a card in the paired chat (a topic of it with ThreadID),
+// once per key; a card already open there comes back Already.
+func (s *Service) Publish(ctx context.Context, r PublishRequest) (Published, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.publish(ctx, r)
+}
+
+func (s *Service) publish(ctx context.Context, r PublishRequest) (Published, error) {
+	if r.CardID == "" || r.ThreadID < 0 {
+		return Published{}, errors.New("cards: publish needs a card id and a thread of 0 or more")
+	}
+	conv := conversation(s.opts.ChatID, r.ThreadID)
+	rows, err := s.openRows(ctx, r.CardID)
+	if err != nil {
+		return Published{}, err
+	}
+	for _, row := range rows {
+		if row.ConversationID == conv {
+			return Published{MessageID: row.MessageID, Already: true}, nil
+		}
+	}
+	c, err := s.read(ctx, r.CardID)
+	switch {
+	case errors.Is(err, yard.ErrNotFound):
+		return Published{}, ErrNoCard
+	case err != nil:
+		return Published{}, err
+	case !live(c):
+		return Published{}, ErrNotOpen
+	}
+	key := r.Key
+	if key == "" {
+		key = "cards:" + opening(c) + "@" + conv
+	}
+	d, reserved, err := s.st.ReserveDelivery(ctx, key, "card:"+c.ID+"@"+conv, s.opts.Now())
+	if err != nil {
+		return Published{}, err
+	}
+	if !reserved {
+		if id, err := strconv.ParseInt(d.Receipt, 10, 64); err == nil && d.Status == store.DeliverySent {
+			return Published{MessageID: id, Already: true}, nil
+		}
+		return Published{}, ErrUnconfirmed
+	}
+	id, err := s.send(ctx, c, r.ThreadID, r.Silent)
+	if id == 0 {
+		status := store.DeliveryFailed
+		if tg.IsUnconfirmed(err) {
+			status = store.DeliveryAmbiguous
+		}
+		if ferr := s.st.FinishDelivery(ctx, key, status, "", s.opts.Now()); ferr != nil {
+			s.opts.Log.Error("cards: record card send", "err", ferr)
+		}
+		return Published{}, err
+	}
+	if ferr := s.st.FinishDelivery(ctx, key, store.DeliverySent, strconv.FormatInt(id, 10), s.opts.Now()); ferr != nil && err == nil {
+		err = ferr
+	}
+	return Published{MessageID: id}, err
+}
+
+// Close draws a decided card's outcome on every message of it and takes
+// its buttons off, as /v1/ask-close asks; a card still open is refused.
+func (s *Service) Close(ctx context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.close(ctx, id)
+}
+
+// CloseMessage is Close of the card a message shows.
+func (s *Service) CloseMessage(ctx context.Context, messageID int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	row, ok, err := s.st.CardByMessage(ctx, messageID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrNoCard
+	}
+	return s.close(ctx, row.CardID)
+}
+
+func (s *Service) close(ctx context.Context, id string) error {
+	c, err := s.read(ctx, id)
+	if errors.Is(err, yard.ErrNotFound) {
+		rows, err := s.openRows(ctx, id)
+		if err != nil {
+			return err
+		}
+		return s.closeGone(ctx, rows)
+	}
+	if err != nil {
+		return err
+	}
+	if live(c) {
+		return ErrStillOpen
+	}
+	return s.refresh(ctx, id, false)
+}
+
+// Reconcile brings the chat to the yard: each card message is redrawn
+// once its card moved (decided in Footplate, the CLI or the web included)
+// and closed once it waits on nobody, an expired second step is taken
+// off, and with Push armed each card opened since is sent.
+func (s *Service) Reconcile(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	open, err := s.yard.Cards(ctx, yard.CardsQuery{User: s.yard.Actor(), State: yard.CardOpen})
+	if err != nil {
+		return fmt.Errorf("cards: reconcile: %w", err)
+	}
+	rows, err := s.st.OpenCards(ctx)
+	if err != nil {
+		return fmt.Errorf("cards: reconcile: %w", err)
+	}
+	shown := map[string][]store.Card{}
+	for _, r := range rows {
+		shown[r.CardID] = append(shown[r.CardID], r)
+	}
+	var first error
+	keep := func(err error) {
+		if err != nil && first == nil {
+			first = err
+		}
+	}
+	listed := map[string]bool{}
+	for i := range open {
+		c := &open[i]
+		listed[c.ID] = true
+		if rs := shown[c.ID]; len(rs) > 0 {
+			if s.moved(ctx, rs, c) {
+				keep(s.refresh(ctx, c.ID, false))
+			}
+			continue
+		}
+		keep(s.push(ctx, c))
+	}
+	for id := range shown {
+		if !listed[id] {
+			keep(s.refresh(ctx, id, false))
+		}
+	}
+	return first
+}
+
+// moved reports whether any message of a listed card shows it at another
+// guard, or shows a second step that no longer stands.
+func (s *Service) moved(ctx context.Context, rows []store.Card, c *yard.Card) bool {
+	return slices.ContainsFunc(rows, func(r store.Card) bool { return r.Guard != guardOf(c) || s.stepStale(ctx, r) })
+}
+
+// cursor names of the push's arming: armed since, disarmed since (ms).
+const (
+	cursorPushArmed    = "cards_push_armed"
+	cursorPushDisarmed = "cards_push_disarmed"
+)
+
+// arm records whether Push is on: a push turned on arms afresh, so a card
+// opened while it was off is never sent on its own. It answers the time
+// armed, zero when off.
+func (s *Service) arm(ctx context.Context) (time.Time, error) {
+	now := s.opts.Now()
+	armed, isArmed, err := s.st.Cursor(ctx, cursorPushArmed)
+	if err != nil {
+		return time.Time{}, err
+	}
+	disarmed, _, err := s.st.Cursor(ctx, cursorPushDisarmed)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if !s.opts.Push {
+		if isArmed && armed > disarmed {
+			_, err = s.st.AdvanceCursor(ctx, cursorPushDisarmed, max(now.UnixMilli(), armed+1), now)
+		}
+		return time.Time{}, err
+	}
+	if !isArmed || armed <= disarmed {
+		if armed, err = s.st.AdvanceCursor(ctx, cursorPushArmed, max(now.UnixMilli(), disarmed+1), now); err != nil {
+			return time.Time{}, err
+		}
+	}
+	return time.UnixMilli(armed), nil
+}
+
+// opening names one opening of a card: move:<bead> and preview:<app> come
+// back under the same id each time the bead parks again or the app is
+// proposed again, with a later Since. yardr moves a move card's Since on
+// any change to its bead, so an unconfirmed send of it may go once more
+// after one.
+func opening(c *yard.Card) string {
+	return c.ID + "#" + strconv.FormatInt(c.Since.UnixMicro(), 10)
+}
+
+// push sends a card nobody has been shown when Push is armed, it opened
+// since, and its kind is pushed; each opening goes once under its own key.
+// A closed message of the card shows an earlier opening, so it does not
+// hold the push back.
+func (s *Service) push(ctx context.Context, c *yard.Card) error {
+	if s.armedAt.IsZero() || !c.Since.After(s.armedAt) || !s.pushes(c.Kind) {
+		return nil
+	}
+	if rows, err := s.openRows(ctx, c.ID); err != nil || len(rows) > 0 {
+		return err // shown already, by /decide or an earlier push
+	}
+	_, err := s.publish(ctx, PublishRequest{CardID: c.ID, ThreadID: s.opts.PushThread, Key: "cards:push:" + opening(c)})
+	if errors.Is(err, ErrUnconfirmed) || errors.Is(err, ErrNotOpen) || errors.Is(err, ErrNoCard) {
+		return nil
+	}
+	return err
+}
+
+// pushes reports whether a kind is among PushKinds: "run" is a card that
+// approves a command (run, depot_push), "decision" any other.
+func (s *Service) pushes(kind string) bool {
+	if len(s.opts.PushKinds) == 0 {
+		return true
+	}
+	word := "decision"
+	if kind == "run" || kind == "depot_push" {
+		word = "run"
+	}
+	return slices.Contains(s.opts.PushKinds, word)
+}
+
+// expire takes off every second step whose time is up.
+func (s *Service) expire(ctx context.Context) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.opts.Now()
+	for msg, p := range s.pending {
+		if now.Before(p.until) {
+			continue
+		}
+		delete(s.pending, msg)
+		if row, ok, err := s.st.CardByMessage(ctx, msg); err == nil && ok && row.State == store.CardOpen {
+			s.refreshQuiet(ctx, row.CardID)
+		}
+	}
+}
+
+// Run owns the yard's native cards until ctx ends: it takes the cards lock
+// of the yard at home (one owner per yard, by its (st_dev, st_ino)) in
+// lockDir, arms or disarms Push, reconciles, and reconciles again after
+// each event of stream; the caller runs stream. Second steps expire on
+// time.
+func (s *Service) Run(ctx context.Context, stream *yard.Stream, lockDir, home string) error {
+	lock, err := yard.LockCards(lockDir, home)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	armed, err := s.arm(ctx)
+	if err != nil {
+		return fmt.Errorf("cards: arming push: %w", err)
+	}
+	s.mu.Lock()
+	s.armedAt = armed
+	s.mu.Unlock()
+
+	kick := make(chan struct{}, 1)
+	sub := stream.Subscribe("cards", func(context.Context, yard.Event) {
+		select {
+		case kick <- struct{}{}:
+		default: // one reconcile pending covers every event before it
+		}
+	})
+	defer sub.Close()
+	tick := time.NewTicker(max(s.opts.ConfirmFor/4, time.Second))
+	defer tick.Stop()
+	reconcile := func() {
+		if err := s.Reconcile(ctx); err != nil && ctx.Err() == nil {
+			s.opts.Log.Warn("cards: reconcile", "err", err)
+		}
+	}
+	reconcile()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-kick:
+			reconcile()
+		case <-tick.C:
+			s.expire(ctx)
+		}
+	}
+}

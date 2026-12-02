@@ -1,0 +1,425 @@
+package cards
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"yardr-tg/internal/store"
+	"yardr-tg/internal/tg"
+	"yardr-tg/internal/yard"
+)
+
+func TestReconcileDrawsWhatWasDecidedElsewhere(t *testing.T) {
+	h := newHarness(t)
+	h.y.put(askCard())
+	h.y.put(routineRunCard())
+	h.y.put(moveCard())
+	ask, run, move := h.publish("ask:yt-1:3"), h.publish("ask:yt-9:2"), h.publish("move:yt-8")
+	edits := len(h.tgf.calls("editMessageText"))
+	if err := h.s.Reconcile(h.ctx()); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(h.tgf.calls("editMessageText")); n != edits {
+		t.Fatalf("an unmoved card was redrawn: %d edits", n-edits)
+	}
+	// Footplate answered the ask, the CLI declined the run and the move
+	// card's bead moved on.
+	h.y.edit("ask:yt-1:3", func(c *yard.Card) {
+		c.State, c.Turn, c.Actions = "answered", 3, nil
+		c.Decision = &yard.CardDecision{Option: 1, OptionLabel: "SQLite", By: "nick"}
+	})
+	h.y.edit("ask:yt-9:2", func(c *yard.Card) {
+		c.State, c.Turn, c.Actions = "declined", 2, nil
+		c.Decision = &yard.CardDecision{Words: "not today", By: "nick"}
+	})
+	h.y.remove("move:yt-8")
+	if err := h.s.Reconcile(h.ctx()); err != nil {
+		t.Fatal(err)
+	}
+	for msg, want := range map[int64][]string{
+		ask:  {"✓ Answered", "Chosen: 1. SQLite", "By nick"},
+		run:  {"✕ Declined", "Reason: not today"},
+		move: {"no longer in the yard"},
+	} {
+		m := h.tgf.message(msg)
+		for _, w := range want {
+			if !strings.Contains(m.Text, w) {
+				t.Errorf("message %d lacks %q:\n%s", msg, w, m.Text)
+			}
+		}
+		if len(m.Keyboard) != 0 {
+			t.Errorf("message %d keeps buttons %q", msg, labels(m.Keyboard))
+		}
+		if r := h.row(msg); r.State != store.CardClosed {
+			t.Errorf("message %d row %+v", msg, r)
+		}
+		if bs, _ := h.st.CardButtons(h.ctx(), msg); len(bs) != 0 {
+			t.Errorf("message %d keeps %d tokens", msg, len(bs))
+		}
+	}
+	// A turn that moved on an open card redraws it once.
+	h.y.put(stageAskCard())
+	stage := h.publish("ask:yt-2:1")
+	h.y.edit("ask:yt-2:1", func(c *yard.Card) { c.Turn, c.Title = 2, "Ship it now?" })
+	h.s.Reconcile(h.ctx())
+	if m := h.tgf.message(stage); !strings.Contains(m.Text, "Ship it now?") || h.row(stage).Guard != "open/t2" {
+		t.Fatalf("moved card: %s", m.Text)
+	}
+	edits = len(h.tgf.calls("editMessageText"))
+	h.s.Reconcile(h.ctx())
+	if n := len(h.tgf.calls("editMessageText")); n != edits {
+		t.Fatalf("redrawn again: %d", n-edits)
+	}
+}
+
+func TestReconcileTakesOffAStepLostToARestart(t *testing.T) {
+	h := newHarness(t)
+	h.y.put(runCard())
+	msg := h.publish("ask:yt-3:7")
+	h.tap(msg, "Approve")
+	s2, err := New(h.y.client(t), h.s.bot, h.st, h.s.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.s = s2
+	if err := h.s.Reconcile(h.ctx()); err != nil {
+		t.Fatal(err)
+	}
+	if got := labels(h.tgf.message(msg).Keyboard); strings.Join(got, "|") != "✓ Approve|⏳ Later|↻ Refresh" {
+		t.Fatalf("keyboard %q", got)
+	}
+}
+
+func TestPushSendsCardsOpenedSinceArmedOnce(t *testing.T) {
+	h := newHarness(t, func(o *Options) { o.Push, o.PushThread, o.PushKinds = true, 9, []string{"decision"} })
+	old := askCard()
+	old.Since = t0.Add(-time.Hour)
+	h.y.put(old)
+	armed, err := h.s.arm(h.ctx())
+	if err != nil || !armed.Equal(t0) {
+		t.Fatalf("armed %v %v", armed, err)
+	}
+	h.s.armedAt = armed
+	fresh := stageAskCard()
+	h.y.put(fresh)
+	h.y.put(routineRunCard()) // a run: not among the kinds pushed
+	for range 2 {
+		if err := h.s.Reconcile(h.ctx()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sent := h.tgf.calls("sendMessage")
+	if len(sent) != 1 || sent[0].Params.MessageThreadID != 9 || !strings.Contains(sent[0].Params.Text, "Ship it?") {
+		t.Fatalf("pushed %+v", sent)
+	}
+	if r := h.row(h.tgf.lastSent().ID); r.ConversationID != "42:topic:9" || r.CardID != fresh.ID {
+		t.Fatalf("row %+v", r)
+	}
+	// Decided and pushed again? Never: a card shown once is not pushed.
+	h.y.edit(fresh.ID, func(c *yard.Card) { c.State, c.Actions = "answered", nil })
+	h.s.Reconcile(h.ctx())
+	h.y.edit(fresh.ID, func(c *yard.Card) { c.State = "open" })
+	h.s.Reconcile(h.ctx())
+	if n := len(h.tgf.calls("sendMessage")); n != 1 {
+		t.Fatalf("%d sends", n)
+	}
+
+	// Turned off, then on again: what opened meanwhile is not pushed.
+	h.s.opts.Push = false
+	if a, err := h.s.arm(h.ctx()); err != nil || !a.IsZero() {
+		t.Fatalf("disarm %v %v", a, err)
+	}
+	h.advance(time.Minute)
+	meanwhile := identityCard()
+	meanwhile.Since = t0.Add(90 * time.Second)
+	h.y.put(meanwhile)
+	h.advance(time.Minute)
+	h.s.opts.Push = true
+	if h.s.armedAt, err = h.s.arm(h.ctx()); err != nil || !h.s.armedAt.Equal(t0.Add(2*time.Minute)) {
+		t.Fatalf("rearmed %v %v", h.s.armedAt, err)
+	}
+	h.s.Reconcile(h.ctx())
+	if n := len(h.tgf.calls("sendMessage")); n != 1 {
+		t.Fatalf("pushed what opened while off: %d sends", n)
+	}
+}
+
+func TestPushNeverResendsAnUnconfirmedCard(t *testing.T) {
+	h := newHarness(t, func(o *Options) { o.Push = true })
+	h.s.armedAt = t0
+	h.y.put(askCard())
+	// The send's answer is lost: it may have reached Telegram.
+	ask := askCard()
+	key := "cards:push:" + opening(&ask)
+	if _, _, err := h.st.ReserveDelivery(h.ctx(), key, "card:ask:yt-1:3@42", t0); err != nil {
+		t.Fatal(err)
+	}
+	h.st.FinishDelivery(h.ctx(), key, store.DeliveryAmbiguous, "", t0)
+	if err := h.s.Reconcile(h.ctx()); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(h.tgf.calls("sendMessage")); n != 0 {
+		t.Fatalf("%d sends", n)
+	}
+	// A send Telegram refused outright is tried again on the next pass;
+	// one that may have got through (a 502) is not.
+	h.y.put(stageAskCard())
+	h.tgf.mu.Lock()
+	h.tgf.refuse = true
+	h.tgf.mu.Unlock()
+	if err := h.s.Reconcile(h.ctx()); err == nil {
+		t.Fatal("a failed push reported nothing")
+	}
+	h.tgf.mu.Lock()
+	h.tgf.refuse = false
+	h.tgf.mu.Unlock()
+	if err := h.s.Reconcile(h.ctx()); err != nil {
+		t.Fatal(err)
+	}
+	if sent := h.tgf.calls("sendMessage"); len(sent) != 1 || !strings.Contains(sent[0].Params.Text, "Ship it?") {
+		t.Fatalf("sent %+v", sent)
+	}
+	h.y.put(identityCard())
+	h.tgf.mu.Lock()
+	h.tgf.down = true
+	h.tgf.mu.Unlock()
+	h.s.Reconcile(h.ctx())
+	h.tgf.mu.Lock()
+	h.tgf.down = false
+	h.tgf.mu.Unlock()
+	h.s.Reconcile(h.ctx())
+	if n := len(h.tgf.calls("sendMessage")); n != 1 {
+		t.Fatalf("a maybe-sent push was sent again: %d", n)
+	}
+	identity := identityCard()
+	if d, _, _ := h.st.Delivery(h.ctx(), "cards:push:"+opening(&identity)); d.Status != store.DeliveryAmbiguous {
+		t.Fatalf("delivery %+v", d)
+	}
+}
+
+// A move card comes back under its id each time its bead parks again: the
+// new opening is shown again, by /decide and by the push alike.
+func TestReopenedCardIsShownAgain(t *testing.T) {
+	h := newHarness(t, func(o *Options) { o.Push = true })
+	h.s.armedAt = t0
+	h.y.put(moveCard())
+	if err := h.s.Reconcile(h.ctx()); err != nil {
+		t.Fatal(err)
+	}
+	pushed := h.tgf.lastSent()
+	if err := h.s.HandleDecide(h.ctx(), operatorMessage(3)); err != nil {
+		t.Fatal(err)
+	}
+	list := h.tgf.lastSent()
+	if got := h.tap(list.ID, "1. Fix it"); got != "Card sent" {
+		t.Fatalf("open %q", got)
+	}
+	opened := h.tgf.lastSent()
+	// decide -> plan: the bead moves on and its card goes.
+	h.y.remove("move:yt-8")
+	if err := h.s.Reconcile(h.ctx()); err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range []int64{pushed.ID, opened.ID} {
+		if r := h.row(msg); r.State != store.CardClosed {
+			t.Fatalf("message %d row %+v", msg, r)
+		}
+	}
+	// plan -> decide: the same id opens again, later.
+	h.advance(time.Hour)
+	back := moveCard()
+	back.Since, back.Revision = t0.Add(time.Hour), "r9"
+	h.y.put(back)
+	sends := len(h.tgf.calls("sendMessage"))
+	if err := h.s.Reconcile(h.ctx()); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(h.tgf.calls("sendMessage")); n != sends+1 {
+		t.Fatalf("reopened card pushed %d times", n-sends)
+	}
+	if again := h.tgf.lastSent(); again.ID == pushed.ID || h.row(again.ID).State != store.CardOpen || len(again.Keyboard) == 0 {
+		t.Fatalf("pushed again %+v", again)
+	}
+	h.tap(list.ID, "Refresh")
+	if got := h.tap(list.ID, "1. Fix it"); got != "Card sent" {
+		t.Fatalf("open reopened %q", got)
+	}
+	if again := h.tgf.lastSent(); again.ID == opened.ID || again.Thread != 3 || h.row(again.ID).State != store.CardOpen {
+		t.Fatalf("opened again %+v", again)
+	}
+	// One opening is still shown once in each conversation.
+	if got := h.tap(list.ID, "1. Fix it"); got != "This card is already open in this chat." {
+		t.Fatalf("open twice %q", got)
+	}
+	sends = len(h.tgf.calls("sendMessage"))
+	h.s.Reconcile(h.ctx())
+	if n := len(h.tgf.calls("sendMessage")); n != sends {
+		t.Fatalf("pushed twice: %d", n-sends)
+	}
+}
+
+func TestPublishOncePerConversationAndClose(t *testing.T) {
+	h := newHarness(t)
+	h.y.put(askCard())
+	first, err := h.s.Publish(h.ctx(), PublishRequest{CardID: AskCardID("yt-1", 3)})
+	if err != nil || first.Already {
+		t.Fatalf("%+v %v", first, err)
+	}
+	again, err := h.s.Publish(h.ctx(), PublishRequest{CardID: "ask:yt-1:3"})
+	if err != nil || !again.Already || again.MessageID != first.MessageID {
+		t.Fatalf("again %+v %v", again, err)
+	}
+	topic, err := h.s.Publish(h.ctx(), PublishRequest{CardID: "ask:yt-1:3", ThreadID: 5, Silent: true, Key: "caller-1"})
+	if err != nil || topic.Already {
+		t.Fatalf("topic %+v %v", topic, err)
+	}
+	if again, _ := h.s.Publish(h.ctx(), PublishRequest{CardID: "ask:yt-1:3", ThreadID: 5, Key: "caller-1"}); again.MessageID != topic.MessageID {
+		t.Fatalf("keyed again %+v", again)
+	}
+	if _, err := h.s.Publish(h.ctx(), PublishRequest{CardID: "ask:nope:1"}); !errors.Is(err, ErrNoCard) {
+		t.Fatalf("missing: %v", err)
+	}
+	if err := h.s.Close(h.ctx(), "ask:yt-1:3"); !errors.Is(err, ErrStillOpen) {
+		t.Fatalf("close open: %v", err)
+	}
+	h.y.edit("ask:yt-1:3", func(c *yard.Card) { c.State, c.Turn, c.Actions = "taken back", 3, nil })
+	if _, err := h.s.Publish(h.ctx(), PublishRequest{CardID: "ask:yt-1:3", ThreadID: 6}); !errors.Is(err, ErrNotOpen) {
+		t.Fatalf("decided: %v", err)
+	}
+	if err := h.s.CloseMessage(h.ctx(), topic.MessageID); err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range []int64{first.MessageID, topic.MessageID} {
+		if m := h.tgf.message(msg); len(m.Keyboard) != 0 || !strings.Contains(m.Text, "✕ Taken back") {
+			t.Fatalf("message %d: %s", msg, m.Text)
+		}
+	}
+	if err := h.s.CloseMessage(h.ctx(), 1); !errors.Is(err, ErrNoCard) {
+		t.Fatalf("unknown message: %v", err)
+	}
+}
+
+func TestDecidePagesAndOpensCards(t *testing.T) {
+	h := newHarness(t)
+	for i := 1; i <= 8; i++ {
+		c := askCard()
+		c.ID, c.Bead, c.Title = fmt.Sprintf("ask:yt-%d:1", i), fmt.Sprintf("yt-%d", i), fmt.Sprintf("Question %d", i)
+		h.y.put(c)
+	}
+	if err := h.s.HandleDecide(h.ctx(), callbackQuery(strange, opChat, 1, "").Message); !errors.Is(err, ErrNotOperator) {
+		t.Fatalf("stranger: %v", err)
+	}
+	cmd := operatorMessage(3)
+	cmd.From = nil
+	if err := h.s.HandleDecide(h.ctx(), cmd); !errors.Is(err, ErrNotOperator) {
+		t.Fatalf("no sender: %v", err)
+	}
+	cmd = operatorMessage(3)
+	if err := h.s.HandleDecide(h.ctx(), cmd); err != nil {
+		t.Fatal(err)
+	}
+	list := h.tgf.lastSent()
+	if list.Thread != 3 || !strings.Contains(list.Text, "8 questions need your answer · page 1/2") ||
+		!strings.Contains(list.Text, "6. Decision: Question 6 · yt-6") || strings.Contains(list.Text, "Question 7") {
+		t.Fatalf("page 1:\n%s", list.Text)
+	}
+	if got := labels(list.Keyboard); got[6] != "↻ Refresh" || got[7] != "Next ›" || len(got) != 8 {
+		t.Fatalf("page 1 buttons %q", got)
+	}
+	if got := h.tap(list.ID, "Next"); got != "" {
+		t.Fatalf("next %q", got)
+	}
+	page := h.tgf.message(list.ID)
+	if !strings.Contains(page.Text, "page 2/2") || !strings.Contains(page.Text, "2. Decision: Question 8") {
+		t.Fatalf("page 2:\n%s", page.Text)
+	}
+	if got := labels(page.Keyboard); strings.Join(got, "|") != "1. Question 7|2. Question 8|‹ Prev|↻ Refresh" {
+		t.Fatalf("page 2 buttons %q", got)
+	}
+	if got := h.tap(list.ID, "2. Question 8"); got != "Card sent" {
+		t.Fatalf("open %q", got)
+	}
+	card := h.tgf.lastSent()
+	if card.Thread != 3 || !strings.Contains(card.Text, "Question 8") || h.row(card.ID).CardID != "ask:yt-8:1" {
+		t.Fatalf("card %+v", card)
+	}
+	if got := h.tap(list.ID, "2. Question 8"); got != "This card is already open in this chat." {
+		t.Fatalf("open again %q", got)
+	}
+	// Answer it from the opened card; the list reads the yard again.
+	h.tap(card.ID, "1. SQLite")
+	h.tap(list.ID, "Refresh")
+	if page := h.tgf.message(list.ID); !strings.Contains(page.Text, "7 questions") || strings.Contains(page.Text, "Question 8") {
+		t.Fatalf("after answer:\n%s", page.Text)
+	}
+	// Past the end shows the last page; none open says so.
+	for i := 1; i <= 7; i++ {
+		h.y.edit(fmt.Sprintf("ask:yt-%d:1", i), func(c *yard.Card) { c.State = "answered" })
+	}
+	h.tap(list.ID, "Refresh")
+	if page := h.tgf.message(list.ID); page.Text != "You're all caught up." {
+		t.Fatalf("empty:\n%s", page.Text)
+	}
+}
+
+func operatorMessage(thread int64) *tg.Message {
+	return &tg.Message{MessageID: 1, MessageThreadID: thread, From: &tg.User{ID: opUser}, Chat: tg.Chat{ID: opChat, Type: "private"}, Text: "/decide"}
+}
+
+func TestRunFollowsTheStreamUnderTheCardsLock(t *testing.T) {
+	h := newHarness(t, func(o *Options) { o.Push = true })
+	stream, err := h.y.client(t).NewStream(yard.StreamOptions{Cursor: h.st, MinBackoff: 10 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.st.AdvanceCursor(h.ctx(), store.CursorYardEventSeq, 1, t0); err != nil {
+		t.Fatal(err)
+	}
+	home, locks := t.TempDir(), t.TempDir()
+	ctx, cancel := context.WithCancel(h.ctx())
+	done := make(chan error, 2)
+	go func() { done <- stream.Run(ctx) }()
+	go func() { done <- h.s.Run(ctx, stream, locks, home) }()
+	defer func() {
+		cancel()
+		for range 2 {
+			if err := <-done; err != nil {
+				t.Errorf("run: %v", err)
+			}
+		}
+	}()
+	// A second owner of the same yard is refused.
+	waitFor(t, func() bool {
+		l, err := yard.LockCards(locks, home)
+		if err == nil {
+			l.Close()
+		}
+		return errors.Is(err, yard.ErrLocked)
+	})
+	// The first reconcile ran; the card opens after it, and only the
+	// event brings it.
+	waitFor(t, func() bool { return len(h.y.taken("Cards")) >= 1 })
+	c := stageAskCard()
+	c.Since = t0.Add(30 * time.Second)
+	h.y.put(c)
+	h.y.events <- `{"seq":2,"kind":"ask","actor":"yardmaster","at":"2026-12-02T12:00:30Z","bead":"yt-2"}`
+	waitFor(t, func() bool { return len(h.tgf.calls("sendMessage")) == 1 })
+	if !strings.Contains(h.tgf.lastSent().Text, "Ship it?") {
+		t.Fatal("pushed the wrong card")
+	}
+}
+
+func waitFor(t *testing.T, ok func() bool) {
+	t.Helper()
+	for range 400 {
+		if ok() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("timed out")
+}
