@@ -293,6 +293,21 @@ func (s *Server) tellScope(conv string) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
+// cardsPushDecisions reports whether ask cards reach Telegram on their own:
+// the bridge owns cards and pushes decision kinds (all kinds when
+// cards_push_kinds is unset). Only then is an ask tell a duplicate.
+func (s *Server) cardsPushDecisions() bool {
+	if s.cards == nil || !s.cfg.Yardr.CardsPush {
+		return false
+	}
+	for _, k := range s.cfg.Yardr.CardsPushKinds {
+		if k == "decision" {
+			return true
+		}
+	}
+	return len(s.cfg.Yardr.CardsPushKinds) == 0
+}
+
 // apiTell is POST /v1/tell, the yard's notify: plain text, the title on its
 // own first line, the link last.
 func (s *Server) apiTell(ctx context.Context, req request, keyHeader string) (any, error) {
@@ -337,6 +352,12 @@ func (s *Server) apiTell(ctx context.Context, req request, keyHeader string) (an
 	native := askNativeRE.MatchString(given)
 	askWorded := askSingleRE.MatchString(title) || askBatchRE.MatchString(title) || (native && askKeyedRE.MatchString(title))
 	o := outbound{route: rt, text: body, format: "plain"}
+	if askWorded && s.cardsPushDecisions() {
+		// The ask's pushed card already shows it: the plain-text tell
+		// would only duplicate it. A delivered no-op keeps the yard's
+		// notify hook from retrying.
+		return receipt{Delivered: true, Conversation: rt.Conversation}, nil
+	}
 	if askWorded && s.cards != nil {
 		cat, _ := i18n.For(s.cfg.Language)
 		o.text += "\n" + cat.T("bridge.ask_tell_decide_line", nil)

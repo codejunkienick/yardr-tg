@@ -145,6 +145,49 @@ func TestWholeMailBeforeTell(t *testing.T) {
 	}
 }
 
+// An ask tell while decision cards are pushed sends nothing: the card
+// already shows it, and the delivered no-op keeps the yard's notify hook
+// from retrying. With push off or limited to runs, the tell goes with the
+// Tap /decide line; without cards, or for a non-ask tell, the plain text
+// goes as before.
+func TestAskTellSuppressedWithCards(t *testing.T) {
+	push := start(t)
+	push.cfg.Yardr.CardsPush = true
+	native := "ask:0123456789abcdef0123456789abcdef"
+	for name, tell := range map[string]map[string]any{
+		"single": {"title": "yardmaster asks", "text": "Ship it?", "key": "t1"},
+		"native": {"title": "Pick one, yardmaster asks", "text": "Which?", "key": native},
+		"batch":  {"title": "2 new in yardr", "text": "Two wait.", "key": "t3"},
+	} {
+		code, ans := push.post(t, "/v1/tell", secret, tell)
+		if code != 200 || ans["delivered"] != true || ans["message_id"] != nil || ans["conversation"] != "1001" {
+			t.Fatalf("%s: %d %v", name, code, ans)
+		}
+	}
+	if n := len(push.called("sendMessage")); n != 0 {
+		t.Fatalf("suppressed tells sent %d messages", n)
+	}
+	push.cfg.Yardr.CardsPushKinds = []string{"run"}
+	if code, ans := push.post(t, "/v1/tell", secret, map[string]any{"title": "yardmaster asks", "text": "Ship it?", "key": "t5"}); code != 200 ||
+		ans["delivered"] != true || lastText(push, "sendMessage") != "yardmaster asks\nShip it?\nTap /decide to answer." {
+		t.Fatalf("run-only push ask tell %d %v", code, ans)
+	}
+	b := start(t)
+	if code, ans := b.post(t, "/v1/tell", secret, map[string]any{"title": "yardmaster asks", "text": "Ship it?", "key": "t1"}); code != 200 ||
+		ans["delivered"] != true || lastText(b, "sendMessage") != "yardmaster asks\nShip it?\nTap /decide to answer." {
+		t.Fatalf("push-off ask tell %d %v", code, ans)
+	}
+	if code, ans := b.post(t, "/v1/tell", secret, map[string]any{"title": "note", "text": "world", "key": "t4"}); code != 200 ||
+		ans["delivered"] != true || lastText(b, "sendMessage") != "note\nworld" {
+		t.Fatalf("non-ask tell %d %v", code, ans)
+	}
+	bare := startBare(t)
+	if code, ans := bare.post(t, "/v1/tell", secret, map[string]any{"title": "yardmaster asks", "text": "Ship it?", "key": "t1"}); code != 200 ||
+		ans["delivered"] != true || lastText(bare, "sendMessage") != "yardmaster asks\nShip it?" {
+		t.Fatalf("ask tell without cards %d %v", code, ans)
+	}
+}
+
 // [yardr.peer_mail] mirrors a listed crew member's linked-yard mail: in when
 // the yard accepts it, out once the link confirms it, nothing else.
 // The yard not answering at boot sets the floor at the crew's first event;

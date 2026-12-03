@@ -34,6 +34,8 @@ type fakes struct {
 	tg    *testutil.Telegram
 	y     *testutil.Yard
 	hooks testutil.Log
+	// noCards leaves native cards unowned: relay and API get nil Cards.
+	noCards bool
 }
 
 // called is every call of method so far: "hook", "yard.<method>", or a
@@ -75,6 +77,12 @@ type bridge struct {
 }
 
 func start(t *testing.T) *bridge { return startWith(t, `read = "✍"`) }
+
+// startBare is start without native cards: /v1/tell falls back to plain text.
+func startBare(t *testing.T) *bridge {
+	t.Helper()
+	return startWith(t, `read = "✍"`, func(f *fakes) { f.noCards = true })
+}
 
 // startWith is start with its own [reactions] table body, and more
 // top-level tables after it; setup changes the fakes before the bridge runs.
@@ -134,9 +142,12 @@ name = "Ops"
 	h, _ := yard.NewHook(cfg.Yardr.HookURL, "hook-secret")
 	yc, _ := yard.NewClient(yard.Options{Socket: cfg.Yardr.Socket, Source: "tgbridge", Actor: "nick"})
 	stream, _ := yc.NewStream(yard.StreamOptions{Cursor: st})
-	svc, err := cards.New(yc, bot, st, cards.Options{ChatID: chatID, UserID: chatID, Lang: "en"})
-	if err != nil {
-		t.Fatal(err)
+	var svc *cards.Service
+	if !f.noCards {
+		svc, err = cards.New(yc, bot, st, cards.Options{ChatID: chatID, UserID: chatID, Lang: "en"})
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	hub, err := hubs.New(hubs.Options{Config: cfg, Yard: yc, Bot: bot, Store: st})
 	if err != nil {
