@@ -60,24 +60,37 @@ func TestDraftStreamStopsAndInterrupts(t *testing.T) {
 	r.status.landed(Route{Conversation: "c", Crew: "neon"}, 9, 100, 1, "hi")
 	r.status.landed(Route{Conversation: "c", Crew: "neon"}, 9, 101, 2, "again")
 	testutil.Wait(t, "two drafts", func() bool { return len(fake.Called("sendMessageDraft")) >= 2 })
-	if d := fake.Called("sendMessageDraft")[0].Body; d["text"] != "Reading files…" || d["can_stop"] != true || d["chat_id"] != 5.0 || d["message_thread_id"] != 9.0 || d["draft_id"] != 10.0 {
+	d := fake.Called("sendMessageDraft")[0].Body
+	id, _ := d["draft_id"].(float64)
+	if d["text"] != "Reading files…" || d["can_stop"] != true || d["chat_id"] != 5.0 || d["message_thread_id"] != 9.0 || id < 1 || id > maxDraftID {
 		t.Fatalf("draft %+v", d)
 	}
-	for _, u := range []*tg.Update{stopUpdate(t, 6, 10), stopUpdate(t, 5, 11), stopUpdate(t, 5, 0)} { // other chat, other draft, none
+	for _, u := range []*tg.Update{stopUpdate(t, 6, int(id)), stopUpdate(t, 5, int(id)+1), stopUpdate(t, 5, 0)} { // other chat, other draft, none
 		r.handle(ctx, u)
 	}
 	if len(y.Called("InterruptSession")) != 0 {
 		t.Fatal("interrupted on an unauthorised stop")
 	}
-	r.handle(ctx, stopUpdate(t, 5, 10))
+	r.handle(ctx, stopUpdate(t, 5, int(id)))
 	if c := y.Called("InterruptSession"); len(c) != 1 || c[0].Body["session"] != "neon" {
 		t.Fatalf("interrupt %+v", c)
 	}
-	n := len(fake.Called("sendMessageDraft")) // the queued turn (101) keeps streaming
+	// the queued turn (101) streams on under a fresh draft id
+	testutil.Wait(t, "queued turn rotates", func() bool {
+		return lastDraft(fake)["draft_id"] != id
+	})
+	n := len(fake.Called("sendMessageDraft"))
 	testutil.Wait(t, "queued turn streams", func() bool { return len(fake.Called("sendMessageDraft")) > n+1 })
 	r.status.pin = func(context.Context, string, int64, string) error { t.Error("pin edited during a turn"); return nil }
 	r.status.refresh(ctx, 9, []string{"new ask"})
 	r.status.pin = nil
+	cur, _ := lastDraft(fake)["draft_id"].(float64)
+	r.handle(ctx, stopUpdate(t, 5, int(cur))) // a lone stop frees the topic
+	r.status.landed(Route{Conversation: "c", Crew: "neon"}, 9, 102, 3, "next")
+	testutil.Wait(t, "next turn gets a new id", func() bool {
+		id2, _ := lastDraft(fake)["draft_id"].(float64)
+		return id2 != cur && id2 >= 1 && id2 <= maxDraftID
+	})
 	r.status.answered("c", 0) // a send without reply_to ends the stream
 	time.Sleep(30 * time.Millisecond)
 	n = len(fake.Called("sendMessageDraft"))
@@ -85,4 +98,9 @@ func TestDraftStreamStopsAndInterrupts(t *testing.T) {
 	if got := len(fake.Called("sendMessageDraft")); got != n {
 		t.Fatalf("drafts continued after the send: %d -> %d", n, got)
 	}
+}
+
+func lastDraft(f *testutil.Telegram) map[string]any {
+	c := f.Called("sendMessageDraft")
+	return c[len(c)-1].Body
 }

@@ -28,15 +28,28 @@ type drafts struct {
 	mu   sync.Mutex
 	ctx  context.Context // the run's, nil before it
 	live map[int64]draftRun
+	last int64 // the last draft id handed out; 0 before the first
 }
 
 type draftRun struct {
+	id     int64 // Telegram ignores a draft id it has stopped, so each stream gets its own
 	crew   string
 	cancel context.CancelFunc
 }
 
-// draftID is a topic's stable draft id (never 0).
-func draftID(thread int64) int64 { return thread + 1 }
+// maxDraftID is the top of Telegram's positive 32-bit Integer range.
+const maxDraftID = 1<<31 - 1
+
+// nextID is a fresh draft id in 1..maxDraftID, wrapping to 1. The first is
+// seeded from the clock so a restart avoids ids Telegram recently stopped.
+// d.mu is held.
+func (d *drafts) nextID() int64 {
+	if d.last == 0 {
+		d.last = time.Now().UnixMilli() % maxDraftID
+	}
+	d.last = d.last%maxDraftID + 1
+	return d.last
+}
 
 // working matches an agent's active status row ("Working (3s • esc to
 // interrupt)", "✻ Thinking…", "⣾ Generating..."), after an optional spinner
@@ -63,9 +76,30 @@ func (d *drafts) start(thread int64, crew string) {
 	if d.ctx == nil || d.ctx.Err() != nil || d.live[thread].cancel != nil {
 		return
 	}
+	d.launch(thread, crew)
+}
+
+// launch streams thread under a fresh draft id. d.mu is held, d.ctx live.
+func (d *drafts) launch(thread int64, crew string) {
 	ctx, cancel := context.WithCancel(d.ctx)
-	d.live[thread] = draftRun{crew: crew, cancel: cancel}
-	go d.stream(ctx, thread, crew)
+	id := d.nextID()
+	d.live[thread] = draftRun{id: id, crew: crew, cancel: cancel}
+	go d.stream(ctx, thread, id, crew)
+}
+
+// rotate swaps a stopped run for a fresh stream, only while it is still
+// the thread's and a message is still in flight: a reply settling the last
+// one meanwhile wins, whichever order they land in.
+func (d *drafts) rotate(thread int64, old draftRun) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.live[thread].id != old.id || d.ctx.Err() != nil {
+		return
+	}
+	if _, queued := d.r.status.oldest(thread); queued {
+		old.cancel()
+		d.launch(thread, old.crew)
+	}
 }
 
 // stop ends thread's stream.
@@ -79,7 +113,7 @@ func (d *drafts) stop(thread int64) {
 	}
 }
 
-func (d *drafts) stream(ctx context.Context, thread int64, crew string) {
+func (d *drafts) stream(ctx context.Context, thread, id int64, crew string) {
 	tick := time.NewTicker(d.every)
 	defer tick.Stop()
 	for {
@@ -90,7 +124,7 @@ func (d *drafts) stream(ctx context.Context, thread int64, crew string) {
 		if ctx.Err() != nil {
 			return
 		}
-		err := d.r.bot.SendMessageDraft(ctx, tg.SendMessageDraftParams{ChatID: d.r.cfg.Bot.ChatID, DraftID: draftID(thread),
+		err := d.r.bot.SendMessageDraft(ctx, tg.SendMessageDraftParams{ChatID: d.r.cfg.Bot.ChatID, DraftID: id,
 			MessageThreadID: thread, Text: text, CanStop: true})
 		if err != nil && ctx.Err() == nil {
 			d.r.log.Info("relay: draft not shown", "thread", thread, "err", err)
@@ -105,12 +139,12 @@ func (d *drafts) stream(ctx context.Context, thread int64, crew string) {
 
 // stopped interrupts the crew session of a thread whose draft was stopped.
 // The interrupted turn's message is then settled, as no reply will come;
-// later messages keep their stream.
+// a queued message gets a fresh stream.
 func (d *drafts) stopped(ctx context.Context, g *tg.MessageGenerationStopped) {
 	d.mu.Lock()
 	run, ok := d.live[g.MessageThreadID]
 	d.mu.Unlock()
-	if !ok || g.DraftID == 0 || g.DraftID != draftID(g.MessageThreadID) {
+	if !ok || g.DraftID == 0 || g.DraftID != run.id {
 		return
 	}
 	first, _ := d.r.status.oldest(g.MessageThreadID) // the turn being stopped, before the RPC
@@ -119,4 +153,6 @@ func (d *drafts) stopped(ctx context.Context, g *tg.MessageGenerationStopped) {
 		return
 	}
 	d.r.status.interrupted(first)
+	// A queued turn outlives the stop but not its stopped draft id: rotate it.
+	d.rotate(g.MessageThreadID, run)
 }
