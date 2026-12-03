@@ -42,6 +42,10 @@ type DeliveryError struct {
 	Kind   DeliveryKind
 	Method string
 	Err    error // already redacted
+	// Code and Description carry a 5xx verdict's status and redacted
+	// text when one arrived; both stay zero when none did.
+	Code        int
+	Description string
 }
 
 func (e *DeliveryError) Error() string {

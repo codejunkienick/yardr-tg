@@ -1,8 +1,10 @@
 package httpapi_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -369,4 +371,25 @@ func TestWidgetRouteAndQueryAck(t *testing.T) {
 	}
 	b.tg.Updates <- []map[string]any{{"update_id": 90, "widget_query": map[string]any{"id": "w1", "from": map[string]any{"id": chatID, "is_bot": false}}}}
 	testutil.Wait(t, "widget answer", func() bool { return len(b.called("answerWidgetQuery")) == 1 })
+}
+
+// A widget Telegram refuses keeps its receipt and logs the API description.
+func TestWidgetLogsTelegramRefusal(t *testing.T) {
+	var buf bytes.Buffer
+	b := startWith(t, `read = "✍"`, func(f *fakes) { f.log = slog.New(slog.NewTextHandler(&buf, nil)) })
+	b.tg.Refuse.Store(true)
+	code, ans := b.post(t, "/v1/widget", secret, map[string]any{"html": "<b>x</b>"})
+	if code != 200 || ans["reason"] != "telegram_rejected_not_sent_400" || !strings.Contains(buf.String(), "chat not found") {
+		t.Fatalf("refusal %d %v log %q", code, ans, buf.String())
+	}
+	b.tg.Refuse.Store(false)
+	b.tg.Down.Store(true)
+	buf.Reset()
+	code, ans = b.post(t, "/v1/widget", secret, map[string]any{"html": "<b>x</b>"})
+	log := buf.String()
+	if code != 200 || ans["reason"] != "ambiguous_delivery_requires_manual_reconciliation" ||
+		!strings.Contains(log, "widget delivery unconfirmed") || !strings.Contains(log, "method=sendWidget") ||
+		!strings.Contains(log, "code=502") || !strings.Contains(log, `description="Bad Gateway"`) {
+		t.Fatalf("gateway %d %v log %q", code, ans, log)
+	}
 }

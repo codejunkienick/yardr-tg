@@ -213,6 +213,16 @@ func (c *Client) transportError(method string, mutating, written bool, err error
 	return &DeliveryError{Kind: kind, Method: method, Err: c.redact(err)}
 }
 
+// gatewayError is a 5xx verdict: unconfirmed like any written request
+// without a usable answer, with the status and redacted text kept.
+func (c *Client) gatewayError(method string, mutating, written bool, code int, desc string, cause error) error {
+	err := c.transportError(method, mutating, written, cause)
+	if de, ok := err.(*DeliveryError); ok {
+		de.Code, de.Description = code, desc
+	}
+	return err
+}
+
 func (c *Client) decode(method string, mutating, written bool, resp *http.Response, out any) error {
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))
 	if err == nil && len(raw) > MaxResponseBytes {
@@ -249,7 +259,7 @@ func (c *Client) decode(method string, mutating, written bool, resp *http.Respon
 	case code == http.StatusTooManyRequests:
 		return &RateLimitError{Method: method, RetryAfter: retryAfter(env)}
 	case code >= 500:
-		return c.transportError(method, mutating, written, fmt.Errorf("telegram %d: %s", code, desc))
+		return c.gatewayError(method, mutating, written, code, desc, fmt.Errorf("telegram %d: %s", code, desc))
 	}
 	return &APIError{Method: method, Code: code, Description: desc}
 }
@@ -264,7 +274,7 @@ func (c *Client) unenveloped(method string, mutating, written bool, status, size
 	case status == http.StatusTooManyRequests:
 		return &RateLimitError{Method: method, RetryAfter: time.Second}
 	case status >= 500:
-		return c.transportError(method, mutating, written, err)
+		return c.gatewayError(method, mutating, written, status, err.Error(), err)
 	}
 	return &APIError{Method: method, Code: status, Description: err.Error()}
 }

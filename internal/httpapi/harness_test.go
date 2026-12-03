@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -38,6 +39,8 @@ type fakes struct {
 	noCards bool
 	// status turns the always-on status pin on, as serve does.
 	status bool
+	// log, when set, is the API server's logger (nil: discarded, as before).
+	log *slog.Logger
 }
 
 // called is every call of method so far: "hook", "yard.<method>", or a
@@ -163,7 +166,7 @@ name = "Ops"
 		t.Fatal(err)
 	}
 	api, err := httpapi.New(httpapi.Options{Config: cfg, Secret: secret, Bot: bot, Store: st, Relay: rel, Cards: svc,
-		Yard: yc, Hubs: hub})
+		Yard: yc, Hubs: hub, Log: f.log})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -42,7 +42,7 @@ func (s *Server) apiWidget(ctx context.Context, req request, _ string) (any, err
 	p.ReplyMarkup = req["reply_markup"]
 	m, err := s.bot.SendWidget(ctx, p)
 	if err != nil {
-		return widgetErr(err)
+		return s.widgetErr(err)
 	}
 	return receipt{Delivered: true, MessageID: strconv.FormatInt(m.MessageID, 10)}, nil
 }
@@ -60,17 +60,44 @@ func (s *Server) apiWidgetData(ctx context.Context, req request, _ string) (any,
 	err = s.bot.EditMessageWidgetData(ctx, tg.EditMessageWidgetDataParams{
 		ChatID: s.cfg.Bot.ChatID, MessageID: mid, PublicData: req["public_data"], ChatData: req["chat_data"]})
 	if err != nil {
-		return widgetErr(err)
+		return s.widgetErr(err)
 	}
 	return receipt{Delivered: true, MessageID: strconv.FormatInt(mid, 10)}, nil
 }
 
 // widgetErr is a request the client refused before sending (400), or the
-// receipt that tells the caller whether a retry is safe.
-func widgetErr(err error) (any, error) {
+// receipt that tells the caller whether a retry is safe. A send Telegram
+// itself refused is logged with its description, so a 400's cause survives
+// beyond the receipt's bare code.
+func (s *Server) widgetErr(err error) (any, error) {
 	var ve *tg.ValidationError
 	if errors.As(err, &ve) {
 		return nil, refuse("%s", ve.Error())
+	}
+	if s.log != nil {
+		var api *tg.APIError
+		var de *tg.DeliveryError
+		switch {
+		case errors.As(err, &api):
+			s.log.Warn("httpapi: widget rejected by Telegram",
+				"method", api.Method, "code", api.Code, "description", api.Description)
+		case errors.As(err, &de) && de.Kind == tg.ErrUnconfirmed:
+			if de.Code != 0 {
+				s.log.Warn("httpapi: widget delivery unconfirmed",
+					"method", de.Method, "code", de.Code, "description", de.Description)
+			} else {
+				s.log.Warn("httpapi: widget delivery unconfirmed", "method", de.Method, "err", err)
+			}
+		case errors.As(err, &de):
+			if de.Code != 0 {
+				s.log.Warn("httpapi: widget not sent",
+					"method", de.Method, "code", de.Code, "description", de.Description)
+			} else {
+				s.log.Warn("httpapi: widget not sent", "method", de.Method, "err", err)
+			}
+		default:
+			s.log.Warn("httpapi: widget not sent", "err", err)
+		}
 	}
 	return telegramReceipt(err), nil
 }
