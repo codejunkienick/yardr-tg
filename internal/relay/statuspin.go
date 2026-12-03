@@ -173,8 +173,15 @@ func (sp *StatusPin) drop(match func(flight) bool) {
 		sp.mu.Lock()
 		idle := len(sp.flights[th]) == 0
 		sp.mu.Unlock()
+		if sp.r == nil || sp.r.drafts == nil {
+			continue
+		}
 		if idle {
 			sp.r.drafts.stop(th)
+			continue
+		}
+		if sp.yard != nil {
+			sp.r.drafts.restart(th)
 		}
 	}
 }

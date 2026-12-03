@@ -127,6 +127,39 @@ func TestDraftStreamStopsAndInterrupts(t *testing.T) {
 	}
 }
 
+// A reply settling one of two turns in flight rotates the draft id: the
+// sendMessage retires the active draft, so the queued turn needs a fresh one.
+func TestDraftRotatesOnReplyWithQueuedTurn(t *testing.T) {
+	ctx := t.Context()
+	fake, bot := testutil.NewTelegram(t)
+	y := testutil.NewYard(t)
+	y.Result("SessionScreen", map[string]string{"screen": "• Working (3s • esc to interrupt)\n› ask\n"})
+	r := &Relay{cfg: &config.Config{Bot: config.Bot{ChatID: 5, UserID: 5}}, bot: bot, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	r.reads = &ReadStates{r: r}
+	r.status = &StatusPin{r: r, yard: y.Client(t, "nick"), flights: map[int64][]flight{}, last: map[int64]string{}}
+	r.drafts = &drafts{r: r, every: 10 * time.Millisecond, ctx: ctx, live: map[int64]draftRun{}}
+	r.status.landed(Route{Conversation: "c", Crew: "neon"}, 9, 100, 1, "hi")
+	r.status.landed(Route{Conversation: "c", Crew: "neon"}, 9, 101, 2, "again")
+	testutil.Wait(t, "first draft", func() bool { return len(fake.Called("sendMessageDraft")) >= 1 })
+	id := lastDraft(fake)["draft_id"]
+	r.status.answered("c", 100)
+	testutil.Wait(t, "draft id rotates", func() bool {
+		for _, c := range fake.Called("sendMessageDraft") {
+			if c.Body["draft_id"] != id {
+				return true
+			}
+		}
+		return false
+	})
+	r.status.answered("c", 101) // the last reply ends the stream
+	time.Sleep(30 * time.Millisecond)
+	n := len(fake.Called("sendMessageDraft"))
+	time.Sleep(60 * time.Millisecond)
+	if got := len(fake.Called("sendMessageDraft")); got != n {
+		t.Fatalf("drafts continued after the last reply: %d -> %d", n, got)
+	}
+}
+
 func lastDraft(f *testutil.Telegram) map[string]any {
 	c := f.Called("sendMessageDraft")
 	return c[len(c)-1].Body

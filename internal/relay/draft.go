@@ -207,6 +207,28 @@ func (d *drafts) rotate(thread int64, old draftRun) {
 	}
 }
 
+// restart rotates thread's stream to a fresh draft id for its next queued
+// turn: Telegram retires the active draft id when a reply lands, so the
+// queued turn needs a new one. It starts one if none was live.
+func (d *drafts) restart(thread int64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.ctx == nil || d.ctx.Err() != nil {
+		return
+	}
+	if d.r == nil || d.r.status == nil || d.r.status.yard == nil {
+		return
+	}
+	next, queued := d.r.status.oldest(thread)
+	if !queued {
+		return
+	}
+	if old, ok := d.live[thread]; ok && old.cancel != nil {
+		old.cancel()
+	}
+	d.launch(thread, next.crew)
+}
+
 // stop ends thread's stream.
 func (d *drafts) stop(thread int64) {
 	d.mu.Lock()
