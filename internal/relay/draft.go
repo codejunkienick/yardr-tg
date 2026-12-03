@@ -58,16 +58,19 @@ const (
 
 var (
 	working      = regexp.MustCompile(`^` + draftSpinner + `(Working$|\p{Lu}\p{L}*ing\b.*(?:…|\.\.\.|interrupt).*)`)
-	agyCounter   = regexp.MustCompile(`^` + draftSpinner + `(Running [Cc]ommand(?:: \d+(?:\.\d+)?s?)?(?:…|\.\.\.)?)$`)
+	agyCounter   = regexp.MustCompile(`^` + draftSpinner + `(Running [Cc]ommand(?::? *(?:\d+(?:\.\d+)?[hms]?)? *(?:…|\.\.\.)? *(?:\d+(?:\.\d+)?[hms]?)?)$)`)
+	agyThought   = regexp.MustCompile(`^(?:[●○\x{2800}-\x{28ff}] )?((?:Thought for ` + draftElapsed + ` \(.+\)|(?:Thought|Thinking): .+))$`)
+	agyStep      = regexp.MustCompile(`^● (?:Ran|Explored)\b`)
+	codexProse   = regexp.MustCompile(`^• (?:(?:Everything|Something|Nothing|Anything)\b|[A-Z][a-z]*ing (?:is|are|was|were)\b)`)
 	draftThought = regexp.MustCompile(`^(?:[✻✽✶✳✢·∴] |┃ ◆ )(Thinking(?:….*|\.\.\..*|: .+))$`)
 	museStatus   = regexp.MustCompile(`^[◆◇◈] (.+) \(` + draftElapsed + ` · esc to interrupt\)$`)
 	museTool     = regexp.MustCompile(`^└ [◆◇◈] (.+) running ` + draftElapsed + `$`)
 	grokSpinner  = regexp.MustCompile(`^[\x{2800}-\x{28ff}] (.+?) ` + draftElapsed + ` (?:⇣\S+ )?(?:\[↓\])?\[stop\]$`)
 
-	draftActivity = regexp.MustCompile(`^(?:⏺ (?:Bash|Read|Edit|Write|Grep|Glob|Agent)\(.+|` +
-		`• (?:Running|Explored|Reading|Editing|Searching) .+|` +
+	draftActivity = regexp.MustCompile(`^(?:⏺ (?:[A-Z][A-Za-z0-9]*|mcp__[A-Za-z0-9_-]+)\(.+|` +
+		`• (?:[A-Z][a-z]*ing|Explored) .+|` +
 		`◆ Running .+|` +
-		`(?:[●\x{2800}-\x{28ff}] )?(?:Running \(.+\)|(?:Running [Cc]ommand|Tool|Thought|Thinking): .+))$`)
+		`(?:[●○\x{2800}-\x{28ff}] )?(?:Running \(.+\)|(?:Running [Cc]ommand|Tool): .+))$`)
 	draftPrompt = regexp.MustCompile(`^(?:│ )?[›❯>](?: |$)`)
 	draftEnd    = regexp.MustCompile(`^(?:[●⏺◆] |[✻✽✶✳✢·] .* · done\b|Worked for \d|■ Conversation interrupted|⎿ Interrupted ·)`)
 	draftNoise  = regexp.MustCompile(` \((?:` + draftElapsed + `(?: [•·] [^()]*)?|esc to (?:interrupt|cancel)|ctrl\+o to expand)\)$`)
@@ -77,7 +80,7 @@ var (
 // A visible tool call or exploration summary can outlive the working indicator.
 func lastLine(screen string) string {
 	lines := strings.Split(ansi.ReplaceAllString(screen, ""), "\n")
-	var activity, command, fallback string
+	var activity, thought, command, fallback string
 	var inputSeen, queued, busy bool
 scan:
 	for i := len(lines) - 1; i >= 0; i-- {
@@ -94,7 +97,7 @@ scan:
 				continue
 			}
 			// The bottom input can be visible while the turn is running.
-			if inputSeen || activity != "" || command != "" || fallback != "" {
+			if inputSeen || activity != "" || thought != "" || command != "" || fallback != "" {
 				break scan
 			}
 			inputSeen = true
@@ -111,67 +114,86 @@ scan:
 			command = "$ " + cmd
 			continue
 		}
-		action, status := draftRowStatus(row, clean)
-		if action != "" || status != "" {
+		action, think, status := draftRowStatus(row, clean)
+		if action != "" || think != "" || status != "" {
 			if activity == "" {
 				activity = action
+			}
+			if thought == "" {
+				thought = think
 			}
 			if fallback == "" {
 				fallback = status
 			}
 			continue
 		}
+		// A completed marker ends the turn, except agy lists the current
+		// turn's finished steps above the running action and thought.
 		if draftEnd.MatchString(row) {
+			if (activity != "" || thought != "" || command != "" || fallback != "") && agyStep.MatchString(row) {
+				continue
+			}
 			break
 		}
 	}
 	if busy || fallback != "" {
-		if activity != "" {
-			return cut(activity, draftLineMax)
+		action := activity
+		if action == "" {
+			action = command
 		}
-		if command != "" {
-			return cut(command, draftLineMax)
+		if thought != "" && thought != action {
+			if action != "" {
+				return cut(action, draftLineMax) + "\n" + cut(thought, draftLineMax)
+			}
+			return cut(thought, draftLineMax)
+		}
+		if action != "" {
+			return cut(action, draftLineMax)
 		}
 	}
 	return cut(fallback, draftLineMax)
 }
 
-// A row can describe an action, show the turn is still running, or do both.
-func draftRowStatus(row, clean string) (action, status string) {
+// A row can describe an action, voice the turn's thought, show the turn is
+// still running, or do several at once.
+func draftRowStatus(row, clean string) (action, thought, status string) {
 	if m := draftThought.FindStringSubmatch(clean); m != nil {
-		return m[1], m[1]
+		return "", m[1], m[1]
 	}
 	if m := museStatus.FindStringSubmatch(row); m != nil {
 		if m[1] == "Thinking" || m[1] == "Working" {
-			return "", m[1]
+			return "", "", m[1]
 		}
-		return m[1], m[1]
+		return m[1], "", m[1]
 	}
 	if m := museTool.FindStringSubmatch(clean); m != nil {
-		return m[1], ""
+		return m[1], "", ""
 	}
 	if m := agyCounter.FindStringSubmatch(clean); m != nil {
-		return "", m[1]
+		return "", "", m[1]
 	}
 	if m := grokSpinner.FindStringSubmatch(row); m != nil {
-		return "", m[1]
+		return "", "", m[1]
 	}
-	if draftActivity.MatchString(clean) {
+	if m := agyThought.FindStringSubmatch(clean); m != nil {
+		return "", m[1], ""
+	}
+	if draftActivity.MatchString(clean) && !codexProse.MatchString(clean) {
 		action := strings.TrimLeftFunc(clean, func(r rune) bool {
-			return strings.ContainsRune("⏺•●◆ ", r) || r >= '⠀' && r <= '⣿'
+			return strings.ContainsRune("⏺•●○◆ ", r) || r >= '⠀' && r <= '⣿'
 		})
 		if row != clean && strings.HasSuffix(row, "esc to interrupt)") {
-			return action, action
+			return action, "", action
 		}
-		return action, ""
+		return action, "", ""
 	}
 	if m := working.FindStringSubmatch(clean); m != nil {
-		return "", m[1]
+		return "", "", m[1]
 	}
 	if m := working.FindStringSubmatch(row); m != nil {
-		return "", draftNoise.ReplaceAllString(m[1], "")
+		return "", "", draftNoise.ReplaceAllString(m[1], "")
 	}
-	return "", ""
+	return "", "", ""
 }
 
 // start streams for thread unless it already does.
