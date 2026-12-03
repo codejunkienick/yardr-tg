@@ -193,9 +193,11 @@ type HTTP struct {
 	Listen string `toml:"listen"`
 }
 
-// Topics is the v2 [topics] table: auto serves topics the user creates.
+// Topics is the v2 [topics] table: auto serves topics the user creates;
+// sidebar turns on the bot's topic sidebar (setMySettings) at startup.
 type Topics struct {
-	Auto *bool `toml:"auto"`
+	Auto    *bool `toml:"auto"`
+	Sidebar bool  `toml:"sidebar"`
 }
 
 // AutoTopics is the legacy [auto_topics] table, folded into Topics.Auto.

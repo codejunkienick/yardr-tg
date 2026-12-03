@@ -413,10 +413,11 @@ func TestHTTPListenAndTopicsTables(t *testing.T) {
 listen = "[::1]:9001"
 [topics]
 auto = true
+sidebar = true
 [auto_topics]
 enabled = false
 `)
-	if c.Port != 9001 || c.HTTP.Listen != "[::1]:9001" || !*c.Topics.Auto {
+	if c.Port != 9001 || c.HTTP.Listen != "[::1]:9001" || !*c.Topics.Auto || !c.Topics.Sidebar {
 		t.Fatalf("port %d listen %q auto %v", c.Port, c.HTTP.Listen, *c.Topics.Auto)
 	}
 }

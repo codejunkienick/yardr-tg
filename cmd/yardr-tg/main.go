@@ -268,6 +268,11 @@ func (d *daemon) run(ctx context.Context, ln net.Listener, log *slog.Logger) err
 		goRun("native cards", func() error { return d.cards.Run(ctx, d.stream, d.cfg.LockDir, d.cfg.Yardr.Home) })
 	}
 	d.setMenu(ctx, log)
+	if d.cfg.Topics.Sidebar {
+		if err := d.bot.SetMySettings(ctx, true); err != nil {
+			log.Warn("yardr-tg: topic sidebar not set", "err", err)
+		}
+	}
 	goRun("transcription", func() error { d.media.Run(ctx); return nil })
 	if n := d.media.Reconcile(); n > 0 {
 		log.Info("yardr-tg: pending transcripts queued", "count", n)

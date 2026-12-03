@@ -115,6 +115,7 @@ type Update struct {
 	Message         *Message                `json:"message,omitempty"`
 	EditedMessage   *Message                `json:"edited_message,omitempty"`
 	CallbackQuery   *CallbackQuery          `json:"callback_query,omitempty"`
+	WidgetQuery     *WidgetQuery            `json:"widget_query,omitempty"`
 	MessageReaction *MessageReactionUpdated `json:"message_reaction,omitempty"`
 	Raw             json.RawMessage         `json:"-"`
 	// DecodeErr is set, with only UpdateID and Raw, on an update getUpdates

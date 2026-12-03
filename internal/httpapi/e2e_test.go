@@ -348,3 +348,25 @@ func TestTypingAndNudgeOffer(t *testing.T) {
 	}
 	testutil.Wait(t, "offer closed", func() bool { return len(b.called("editMessageText")) == 1 })
 }
+
+// /v1/widget sends through sendWidget and refuses oversize html before
+// Telegram; a widget_query from the paired user is acked empty.
+func TestWidgetRouteAndQueryAck(t *testing.T) {
+	b := start(t)
+	code, ans := b.post(t, "/v1/widget", secret, map[string]any{"html": "<b>x</b>", "width": 200, "allow_queries": true})
+	if code != 200 || ans["message_id"] == nil || b.called("sendWidget")[0].Body["width"] != 200.0 {
+		t.Fatalf("widget %d %v", code, ans)
+	}
+	if code, _ := b.post(t, "/v1/widget", secret, map[string]any{"html": "<b>x</b>", "reply_markup": map[string]any{"force_reply": true}}); code != 200 ||
+		b.called("sendWidget")[1].Body["reply_markup"].(map[string]any)["force_reply"] != true {
+		t.Fatalf("reply_markup not passed through: %v", b.called("sendWidget")[1].Body)
+	}
+	if code, _ := b.post(t, "/v1/widget", secret, map[string]any{"html": strings.Repeat("a", 40000)}); code != 400 || len(b.called("sendWidget")) != 2 {
+		t.Fatalf("oversize widget: %d", code)
+	}
+	if code, _ := b.post(t, "/v1/widget/data", secret, map[string]any{"message_id": 1, "public_data": "d"}); code != 200 || len(b.called("editMessageWidgetData")) != 1 {
+		t.Fatalf("widget data: %d", code)
+	}
+	b.tg.Updates <- []map[string]any{{"update_id": 90, "widget_query": map[string]any{"id": "w1", "from": map[string]any{"id": chatID, "is_bot": false}}}}
+	testutil.Wait(t, "widget answer", func() bool { return len(b.called("answerWidgetQuery")) == 1 })
+}

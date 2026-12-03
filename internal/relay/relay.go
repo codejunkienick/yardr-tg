@@ -37,7 +37,7 @@ const (
 )
 
 // AllowedUpdates are the update kinds the bridge asks Telegram for.
-var AllowedUpdates = []string{"message", "callback_query"}
+var AllowedUpdates = []string{"message", "callback_query", "widget_query"}
 
 // forwardKeys mark a forwarded message, in Bot API 7+ and older form.
 var forwardKeys = []string{"forward_origin", "forward_from", "forward_from_chat", "forward_from_message_id",
@@ -259,6 +259,14 @@ func (r *Relay) handle(ctx context.Context, u *tg.Update) error {
 		return nil
 	case u.CallbackQuery != nil:
 		return r.callback(ctx, u.UpdateID, u.CallbackQuery)
+	case u.WidgetQuery != nil:
+		// Acked empty for the paired user only; the bridge keeps no widget state.
+		if q := u.WidgetQuery; q.From.ID == r.cfg.Bot.UserID && !q.From.IsBot {
+			if err := r.bot.AnswerWidgetQuery(ctx, tg.AnswerWidgetQueryParams{WidgetQueryID: q.ID}); err != nil {
+				r.log.Warn("relay: widget query not answered", "update", u.UpdateID, "err", err)
+			}
+		}
+		return nil
 	case u.Message != nil:
 		if !r.paired(u.Message.Chat, u.Message.From) {
 			r.log.Warn("relay: update dropped: not the paired user in the paired chat", "update", u.UpdateID)

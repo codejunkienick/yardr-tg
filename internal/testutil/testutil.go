@@ -347,7 +347,7 @@ func (f *Telegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch method {
-	case "sendMessage", "sendDocument":
+	case "sendMessage", "sendDocument", "sendWidget":
 		f.next++
 		m := &Message{ID: f.next, Chat: p.ChatID, Thread: p.MessageThreadID, Text: p.Text, Keyboard: kb, Document: doc}
 		if p.ReplyParameters != nil {

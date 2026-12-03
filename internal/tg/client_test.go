@@ -1,11 +1,14 @@
 package tg
 
 import (
+	"bytes"
+	"compress/zlib"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"mime"
 	"mime/multipart"
 	"net"
@@ -735,4 +738,57 @@ func TestDownloadFile(t *testing.T) {
 		t.Fatalf("unreachable download: %v", err)
 	}
 	assertNoToken(t, err)
+}
+
+func TestWidgetPassthroughSizeGuardAndSettings(t *testing.T) {
+	f, c := newFake(t, func(r recorded, w http.ResponseWriter) {
+		if r.Method == "sendWidget" {
+			reply(w, 200, okMessage(8))
+			return
+		}
+		reply(w, 200, `{"ok":true,"result":true}`)
+	})
+	ctx := context.Background()
+	m, err := c.SendWidget(ctx, SendWidgetParams{ChatID: 42, MessageThreadID: 3, HTML: "<b>hi</b>", Width: 300, AllowQueries: true, PublicData: map[string]any{"n": 1}})
+	if err != nil || m.MessageID != 8 {
+		t.Fatalf("sendWidget %+v %v", m, err)
+	}
+	if err := c.SetMySettings(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	seen := f.seen()
+	if j := seen[0].JSON; j["html"] != "<b>hi</b>" || j["message_thread_id"] != 3.0 || j["allow_queries"] != true || j["public_data"].(map[string]any)["n"] != 1.0 {
+		t.Fatalf("sendWidget body %v", j)
+	}
+	if seen[1].Method != "setMySettings" || seen[1].JSON["has_topic_sidebar"] != true {
+		t.Fatalf("setMySettings %+v", seen[1])
+	}
+	noise := make([]byte, 5000) // incompressible: over the zipped limit, under the raw one
+	rand.New(rand.NewSource(1)).Read(noise)
+	for name, html := range map[string]string{"raw": strings.Repeat("a", MaxWidgetHTML+1), "zipped": string(noise)} {
+		var ve *ValidationError
+		if _, err := c.SendWidget(ctx, SendWidgetParams{ChatID: 42, HTML: html}); !errors.As(err, &ve) {
+			t.Fatalf("%s: oversize html accepted: %v", name, err)
+		}
+	}
+	if len(f.seen()) != 2 {
+		t.Fatal("oversize html reached Telegram")
+	}
+	// Over the zipped limit at default compression, under it at maximum.
+	rng, rows := rand.New(rand.NewSource(1)), new(strings.Builder)
+	for i := 0; i < 1231; i++ {
+		fmt.Fprintf(rows, "<p class='c%d'>row %d</p>", rng.Intn(2), rng.Intn(10000))
+	}
+	var dflt bytes.Buffer
+	zw := zlib.NewWriter(&dflt)
+	_, _ = zw.Write([]byte(rows.String()))
+	_ = zw.Close()
+	if dflt.Len() <= MaxWidgetHTMLZipped || CheckWidgetHTML(rows.String()) != nil {
+		t.Fatalf("max-compression boundary: default %d bytes, check %v", dflt.Len(), CheckWidgetHTML(rows.String()))
+	}
+	var u Update
+	if err := json.Unmarshal([]byte(`{"update_id":5,"widget_query":{"id":"w1","from":{"id":7},"data":{"k":1}}}`), &u); err != nil ||
+		u.WidgetQuery == nil || u.WidgetQuery.ID != "w1" || u.WidgetQuery.From.ID != 7 {
+		t.Fatalf("widget_query decode %+v %v", u.WidgetQuery, err)
+	}
 }
