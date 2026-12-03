@@ -60,9 +60,13 @@ type StatusPin struct {
 // before Run.
 func (r *Relay) EnableStatusPin(pin PinFunc) { r.status.pin = pin }
 
+// tracking is whether in-flight messages are kept: for the pin, or for the
+// live drafts, which need the yard.
+func (sp *StatusPin) tracking() bool { return sp.pin != nil || sp.yard != nil }
+
 // landed records a user message of thread the yard accepted as seq.
 func (sp *StatusPin) landed(rt Route, thread, mid int64, seq uint64, text string) {
-	if sp.pin == nil {
+	if !sp.tracking() {
 		return
 	}
 	sp.mu.Lock()
@@ -70,6 +74,9 @@ func (sp *StatusPin) landed(rt Route, thread, mid int64, seq uint64, text string
 		snippet: snippet(text)})
 	sp.mu.Unlock()
 	sp.schedule(thread)
+	if sp.yard != nil {
+		sp.r.drafts.start(thread, rt.Crew)
+	}
 }
 
 // restore brings back the messages the store still has open (tracked
@@ -103,7 +110,7 @@ func (sp *StatusPin) restore(ctx context.Context) {
 // settle drops what a stream event answers: a reply to the message, or a
 // hook that does not deliver it to its crew member.
 func (sp *StatusPin) settle(kind string, e yard.Event, d event) {
-	if sp.pin == nil || d.Source != sp.r.cfg.Yardr.Source {
+	if !sp.tracking() || d.Source != sp.r.cfg.Yardr.Source {
 		return
 	}
 	sp.drop(func(f flight) bool {
@@ -119,11 +126,30 @@ func (sp *StatusPin) settle(kind string, e yard.Event, d event) {
 
 // answered drops the one message a send of conv replies to; the others
 // stay pending.
+// A send with no reply_to answers all of conv, as it ends its typing.
 func (sp *StatusPin) answered(conv string, mid int64) {
-	if sp.pin != nil && mid > 0 {
-		sp.r.reads.settleSent(conv, mid)
-		sp.drop(func(f flight) bool { return f.conv == conv && f.mid == mid })
+	if !sp.tracking() {
+		return
 	}
+	if mid > 0 {
+		sp.r.reads.settleSent(conv, mid)
+	}
+	sp.drop(func(f flight) bool { return f.conv == conv && (mid == 0 || f.mid == mid) })
+}
+
+// oldest is thread's oldest message, the turn a stop cancels.
+func (sp *StatusPin) oldest(thread int64) (f flight, ok bool) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if fs := sp.flights[thread]; len(fs) > 0 {
+		return fs[0], true
+	}
+	return f, false
+}
+
+// interrupted settles the message a stop cancelled, whatever has settled since.
+func (sp *StatusPin) interrupted(first flight) {
+	sp.drop(func(f flight) bool { return f == first })
 }
 
 func (sp *StatusPin) drop(match func(flight) bool) {
@@ -144,6 +170,12 @@ func (sp *StatusPin) drop(match func(flight) bool) {
 	sp.mu.Unlock()
 	for _, th := range touched {
 		sp.schedule(th)
+		sp.mu.Lock()
+		idle := len(sp.flights[th]) == 0
+		sp.mu.Unlock()
+		if idle {
+			sp.r.drafts.stop(th)
+		}
 	}
 }
 
@@ -152,7 +184,7 @@ func (sp *StatusPin) drop(match func(flight) bool) {
 func (sp *StatusPin) schedule(thread int64) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if sp.timers[thread] != nil {
+	if sp.pin == nil || sp.timers[thread] != nil {
 		return
 	}
 	sp.timers[thread] = time.AfterFunc(sp.debounce, func() {
@@ -207,6 +239,12 @@ func (sp *StatusPin) refreshAll(ctx context.Context) {
 
 // refresh pins thread's current text unless the pin already shows it.
 func (sp *StatusPin) refresh(ctx context.Context, thread int64, asks []string) {
+	sp.mu.Lock()
+	busy := sp.yard != nil && len(sp.flights[thread]) > 0 // drafts show the turn; the pin waits for idle
+	sp.mu.Unlock()
+	if busy {
+		return
+	}
 	rt, err := sp.r.topics.route(ctx, thread)
 	if err != nil {
 		return
@@ -229,8 +267,12 @@ func (sp *StatusPin) refresh(ctx context.Context, thread int64, asks []string) {
 	sp.mu.Unlock()
 }
 
-// live is thread's snippets of messages still in flight, oldest first.
+// live is thread's snippets of messages still in flight, oldest first;
+// none while drafts show the turn, which leaves the pin idle.
 func (sp *StatusPin) live(thread int64) []string {
+	if sp.yard != nil {
+		return nil
+	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	var out []string

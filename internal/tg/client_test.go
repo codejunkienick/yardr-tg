@@ -175,6 +175,7 @@ func TestEveryMethodHitsItsEndpoint(t *testing.T) {
 		c.PinChatMessage(ctx, 42, 5, true),
 		c.UnpinChatMessage(ctx, 42, 5),
 		c.SendChatAction(ctx, 42, 3, "typing"),
+		c.SendMessageDraft(ctx, SendMessageDraftParams{ChatID: 42, DraftID: 4, MessageThreadID: 3, CanStop: true}),
 		c.AnswerCallbackQuery(ctx, AnswerCallbackQueryParams{CallbackQueryID: "q", Text: "ok"}),
 		c.SetMyCommands(ctx, SetMyCommandsParams{Commands: []BotCommand{{Command: "yard", Description: "Yard"}}}),
 		c.EditForumTopic(ctx, EditForumTopicParams{ChatID: 42, MessageThreadID: 55, Name: "ops2", IconCustomEmojiID: &icon}),
@@ -184,7 +185,7 @@ func TestEveryMethodHitsItsEndpoint(t *testing.T) {
 		}
 	}
 	want := []string{"getMe", "getFile", "createForumTopic", "editMessageReplyMarkup", "deleteMessage",
-		"setMessageReaction", "setMessageReaction", "pinChatMessage", "unpinChatMessage", "sendChatAction",
+		"setMessageReaction", "setMessageReaction", "pinChatMessage", "unpinChatMessage", "sendChatAction", "sendMessageDraft",
 		"answerCallbackQuery", "setMyCommands", "editForumTopic"}
 	calls := f.seen()
 	for i, m := range want {
@@ -201,7 +202,10 @@ func TestEveryMethodHitsItsEndpoint(t *testing.T) {
 	if calls[7].JSON["disable_notification"] != true || calls[9].JSON["action"] != "typing" {
 		t.Fatalf("pin/action %+v %+v", calls[7].JSON, calls[9].JSON)
 	}
-	if v, ok := calls[12].JSON["icon_custom_emoji_id"]; !ok || v != "" {
+	if d := calls[10].JSON; d["text"] != "" || d["can_stop"] != true || d["draft_id"] != 4.0 || d["message_thread_id"] != 3.0 {
+		t.Fatalf("draft %+v", d) // an empty text is sent, not dropped
+	}
+	if v, ok := calls[13].JSON["icon_custom_emoji_id"]; !ok || v != "" {
 		t.Fatalf("editForumTopic must send an explicit empty icon to clear it: %+v", calls[12].JSON)
 	}
 	if _, ok := calls[3].JSON["reply_markup"]; ok {

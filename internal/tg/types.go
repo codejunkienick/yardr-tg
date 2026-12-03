@@ -108,16 +108,37 @@ type MessageReactionUpdated struct {
 	NewReaction []ReactionType `json:"new_reaction"`
 }
 
+// MessageGenerationStopped is the tap on a draft's stop button. Telegram
+// names no user in it: the chat is the authority.
+type MessageGenerationStopped struct {
+	Chat            Chat  `json:"chat"`
+	MessageThreadID int64 `json:"message_thread_id,omitempty"`
+	DraftID         int64 `json:"draft_id"`
+}
+
+// SendMessageDraftParams is sendMessageDraft. Text may be empty (Telegram
+// shows its own "Thinking…").
+type SendMessageDraftParams struct {
+	ChatID          int64  `json:"chat_id"`
+	DraftID         int64  `json:"draft_id"`
+	MessageThreadID int64  `json:"message_thread_id,omitempty"`
+	Text            string `json:"text"`
+	ParseMode       string `json:"parse_mode,omitempty"`
+	CanStop         bool   `json:"can_stop,omitempty"`
+	KeepOnStop      bool   `json:"keep_on_stop,omitempty"`
+}
+
 // Update is one getUpdates result. Raw keeps the whole object so a caller
 // can read kinds this type does not model.
 type Update struct {
-	UpdateID        int64                   `json:"update_id"`
-	Message         *Message                `json:"message,omitempty"`
-	EditedMessage   *Message                `json:"edited_message,omitempty"`
-	CallbackQuery   *CallbackQuery          `json:"callback_query,omitempty"`
-	WidgetQuery     *WidgetQuery            `json:"widget_query,omitempty"`
-	MessageReaction *MessageReactionUpdated `json:"message_reaction,omitempty"`
-	Raw             json.RawMessage         `json:"-"`
+	UpdateID          int64                     `json:"update_id"`
+	Message           *Message                  `json:"message,omitempty"`
+	EditedMessage     *Message                  `json:"edited_message,omitempty"`
+	CallbackQuery     *CallbackQuery            `json:"callback_query,omitempty"`
+	WidgetQuery       *WidgetQuery              `json:"widget_query,omitempty"`
+	MessageReaction   *MessageReactionUpdated   `json:"message_reaction,omitempty"`
+	GenerationStopped *MessageGenerationStopped `json:"stopped_message_generation,omitempty"`
+	Raw               json.RawMessage           `json:"-"`
 	// DecodeErr is set, with only UpdateID and Raw, on an update getUpdates
 	// could not decode.
 	DecodeErr error `json:"-"`

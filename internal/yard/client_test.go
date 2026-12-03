@@ -207,6 +207,15 @@ func TestTypedCalls(t *testing.T) {
 					t.Fatalf("nudge %+v", n)
 				}
 			}},
+		{"SessionScreen", "SessionScreen", func(c *Client) (any, error) { return c.SessionScreen(ctx(t), "neon") },
+			`{"session":"neon"}`, future(`{"screen":"hi"}`),
+			func(t *testing.T, got any) {
+				if got != "hi" {
+					t.Fatalf("screen %v", got)
+				}
+			}},
+		{"InterruptSession", "InterruptSession", func(c *Client) (any, error) { return nil, c.InterruptSession(ctx(t), "neon") },
+			`{"session":"neon"}`, future(`{"sent":true}`), nil},
 		{"Mail", "Mail", func(c *Client) (any, error) {
 			return nil, c.Mail(ctx(t), "yardmaster", "hello", []BlobFile{{Hash: "h1", Name: "a.png"}})
 		}, `{"to":"yardmaster","text":"hello","actor":"nick","files":[{"hash":"h1","name":"a.png"}]}`, ``, nil},

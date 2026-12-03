@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"yardr-tg/internal/store"
 	"yardr-tg/internal/testutil"
@@ -270,13 +271,6 @@ func TestStatusPin(t *testing.T) {
 		f.status = true
 		f.y.Result("GetCrew", `{"name":"yardmaster","config":{"effort":"high"},"launch":{"model":"neon"}}`)
 	})
-	shown := func(want string) {
-		t.Helper()
-		testutil.Wait(t, want, func() bool {
-			e := b.called("editMessageText")
-			return len(e) > 0 && e[len(e)-1].Body["text"] == want
-		})
-	}
 	testutil.Wait(t, "idle pin", func() bool { return len(b.called("pinChatMessage")) == 1 })
 	if m := b.called("sendMessage")[0].Body; m["text"] != "neon-high · 1 ask\n• Ship it?\n/decide" || m["disable_notification"] != true {
 		t.Fatalf("idle pin %v", m)
@@ -286,11 +280,17 @@ func TestStatusPin(t *testing.T) {
 		t.Fatalf("operator pin took the status pin: %v", op)
 	}
 	b.tg.Updates <- []map[string]any{message(50, 60, "please fix the flaky relay test", nil), message(51, 61, "and then ship", nil)}
-	shown("On (2): \"please fix the…\", \"and then ship\" · 1 ask\n• Ship it?\n/decide")
+	// Drafts show the turn: Telegram gets a stoppable draft per topic, the pin stays idle.
+	testutil.Wait(t, "draft", func() bool { return len(b.called("sendMessageDraft")) > 0 })
+	if d := b.called("sendMessageDraft")[0].Body; d["can_stop"] != true || d["text"] != "" {
+		t.Fatalf("draft %v", d)
+	}
 	b.post(t, "/v1/send", secret, map[string]any{"text": "done", "key": "s1", "reply_to": 60})
-	shown("On (1): \"and then ship\" · 1 ask\n• Ship it?\n/decide")
 	b.post(t, "/v1/send", secret, map[string]any{"text": "done", "key": "s2", "reply_to": 61})
-	shown("neon-high · 1 ask\n• Ship it?\n/decide")
+	time.Sleep(100 * time.Millisecond)
+	if n := len(b.called("editMessageText")); n != 0 {
+		t.Fatalf("pin edited %d times during a turn", n)
+	}
 	if n := len(b.called("pinChatMessage")); n != 2 {
 		t.Fatalf("pinned %d times", n)
 	}

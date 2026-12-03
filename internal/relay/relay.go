@@ -37,7 +37,7 @@ const (
 )
 
 // AllowedUpdates are the update kinds the bridge asks Telegram for.
-var AllowedUpdates = []string{"message", "callback_query", "widget_query"}
+var AllowedUpdates = []string{"message", "callback_query", "widget_query", "stopped_message_generation"}
 
 // forwardKeys mark a forwarded message, in Bot API 7+ and older form.
 var forwardKeys = []string{"forward_origin", "forward_from", "forward_from_chat", "forward_from_message_id",
@@ -84,6 +84,7 @@ type Relay struct {
 	topics *Topics
 	reads  *ReadStates
 	status *StatusPin
+	drafts *drafts
 
 	lastPoll atomic.Int64 // unix ms of the last good getUpdates
 }
@@ -119,7 +120,9 @@ func New(o Options) (*Relay, error) {
 	}
 	r.status = &StatusPin{r: r, yard: o.Yard, cat: cat, debounce: statusDebounce, every: statusEvery,
 		flights: map[int64][]flight{}, timers: map[int64]*time.Timer{}, last: map[int64]string{}}
+	r.drafts = &drafts{r: r, every: draftEvery, live: map[int64]draftRun{}}
 	if o.Tick > 0 {
+		r.drafts.every = o.Tick
 		r.status.debounce, r.status.every = o.Tick, o.Tick
 		r.reads.typingEvery, r.reads.offerEvery = o.Tick, o.Tick
 	}
@@ -154,6 +157,9 @@ func (r *Relay) Run(ctx context.Context) error {
 	defer cancel()
 	go r.reads.run(ctx)
 	go r.status.run(ctx)
+	r.drafts.mu.Lock()
+	r.drafts.ctx = ctx
+	r.drafts.mu.Unlock()
 	go r.gcLoop(ctx)
 	offset, err := r.startOffset(ctx)
 	if err != nil {
@@ -265,6 +271,11 @@ func (r *Relay) handle(ctx context.Context, u *tg.Update) error {
 			if err := r.bot.AnswerWidgetQuery(ctx, tg.AnswerWidgetQueryParams{WidgetQueryID: q.ID}); err != nil {
 				r.log.Warn("relay: widget query not answered", "update", u.UpdateID, "err", err)
 			}
+		}
+		return nil
+	case u.GenerationStopped != nil:
+		if g := u.GenerationStopped; r.status.yard != nil && g.Chat.Type == "private" && g.Chat.ID == r.cfg.Bot.ChatID {
+			r.drafts.stopped(ctx, g)
 		}
 		return nil
 	case u.Message != nil:

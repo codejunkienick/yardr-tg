@@ -517,6 +517,11 @@ func (c *Client) SendChatAction(ctx context.Context, chatID, threadID int64, act
 	}{chatID, threadID, action}, nil)
 }
 
+// SendMessageDraft shows or refreshes a streaming draft bubble.
+func (c *Client) SendMessageDraft(ctx context.Context, p SendMessageDraftParams) error {
+	return c.post(ctx, "sendMessageDraft", p, nil)
+}
+
 // AnswerCallbackQuery acknowledges a button tap.
 func (c *Client) AnswerCallbackQuery(ctx context.Context, p AnswerCallbackQueryParams) error {
 	return c.post(ctx, "answerCallbackQuery", p, nil)

@@ -252,6 +252,20 @@ func (c *Client) NudgeSession(ctx context.Context, n Nudge) (*SessionNudge, erro
 	return &out, nil
 }
 
+// SessionScreen reads a session's visible screen, styled; the session is an
+// id, agent name or crew name.
+func (c *Client) SessionScreen(ctx context.Context, session string) (string, error) {
+	var out struct {
+		Screen string `json:"screen"`
+	}
+	return out.Screen, c.Call(ctx, "SessionScreen", args{"session": session}, &out)
+}
+
+// InterruptSession soft-cancels a session's turn (one Escape, never a kill).
+func (c *Client) InterruptSession(ctx context.Context, session string) error {
+	return c.Call(ctx, "InterruptSession", args{"session": session}, nil)
+}
+
 // Mail sends mail to a user or crew member as the client's actor.
 func (c *Client) Mail(ctx context.Context, to, text string, files []BlobFile) error {
 	return c.Call(ctx, "Mail", args{"to": to, "text": text, "actor": c.opts.Actor, "files": files}, nil)
