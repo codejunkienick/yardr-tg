@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,17 +17,43 @@ import (
 )
 
 func TestLastLine(t *testing.T) {
-	for in, want := range map[string]string{
-		"\x1b[1m• \x1b[2mWorking\x1b[0m (3s • esc to interrupt)\n› Ask\n  ← for agents · ? for shortcuts": "Working",
-		"✻ Thinking…\n\n   \n":                "Thinking…",
-		"⣾  Generating...\n> \nesc to cancel": "Generating...",
-		"› Reading the changelog...":          "",
-		"❯ Thinking about the last release…":  "",
-		"● Writing release notes... done":     "",
+	for _, tc := range []struct{ name, screen, want string }{
+		{"claude latest tool", "❯ Check the relay\n⏺ Grep(draft)\n\x1b[38:2:1:2:3m⏺ Read(internal/relay/draft.go)\x1b[0m\n✢ Scurrying… (3s · ↓ 96 tokens)\n❯", "Read(internal/relay/draft.go)"},
+		{"claude bash header", "⏺ Bash(go test ./...)\n  ⎿  $ go test ./...\n✢ Scurrying…\n❯", "Bash(go test ./...)"},
+		{"claude thought", "⏺ Agent(Review the patch)\n✻ Thinking…\n✽ Reticulating…\n❯", "Thinking…"},
+		{"claude queued input", "❯ Run checks\n  Checking the relay\n  ⎿  $ go test ./internal/relay\n❯ Then build\n  ⎿  Queued · ctrl+enter to send now\n✢ Scurrying…\n❯ Press up to edit queued messages", "$ go test ./internal/relay"},
+		{"claude spinner", "❯ Old task\n⏺ Edit(old.go)\n● Finished the edit.\n❯ New task\n✢ Scurrying… (3s · ↓ 96 tokens)\n❯", "Scurrying…"},
+		{"agy tool", "> Run checks\n● Running (go test  ./...) (ctrl+o to expand)\n⣽ Running Command: 1…\n>\nesc to cancel", "Running (go test ./...)"},
+		{"agy command", "⣽ Running Command: go vet ./...\nRunning Command: 4s…\n>", "Running Command: go vet ./..."},
+		{"agy thought", "Thought: Comparing the panes\nRunning Command: 4s…\n>", "Thought: Comparing the panes"},
+		{"agy counter", "⣽ Running Command: 4s…\n>", "Running Command: 4s…"},
+		{"codex action", "› Check the relay\n• Reading draft.go\n• Running go test ./... (3s • esc to interrupt)\n• Working (4s • esc to interrupt)\n› Ask Codex to do anything", "Running go test ./..."},
+		{"codex interruptible action", "• Running go test ./... (3s • esc to interrupt)\n› Ask Codex to do anything", "Running go test ./..."},
+		{"codex old action", "• Explored old.go\n› Check the relay\n• Working (4s • esc to interrupt)\n› Ask Codex to do anything", "Working"},
+		{"codex idle", "• Explored draft.go\n• Editing draft.go…\n› Ask Codex to do anything\n← for agents · ? for shortcuts", ""},
+		{"muse tool", "❯ Run the tests\n└ ◆ Run depot test gate in worktree  running    27m 03s\n◇ Thinking (3s · esc to interrupt)\n◆ Queued input · ↑ to edit\n└ Continue\n❯", "Run depot test gate in worktree"},
+		{"muse action", "❯ Check the relay\n◆ Double checking (24s · esc to interrupt)\n❯", "Double checking"},
+		{"muse fallback", "❯ Run the tests\n◈ Thinking (2s · esc to interrupt)\n❯", "Thinking"},
+		{"muse idle", "❯ Run the tests\n◆ Ran command · Run the tests · ✓ · 8.1s · ctrl+o\n◆ The tests passed.\n❯", ""},
+		{"grok action", "❯ Run checks\n◆ Thought for 1.0s\n◆ Running go test ./...\n⠙ Checking… 0.1s   3.6s ⇣21.3k [↓][stop]\n│ ❯    │\nShift+Tab:mode │ Ctrl+c:cancel │ Ctrl+.:shortcuts", "Running go test ./..."},
+		{"grok thought", "┃  ◆ Thinking…\n┃  Checking how the relay works.\n⠧ Thinking… 0.1s   2.3s ⇣1.44k [stop]\n│ ❯    │", "Thinking…"},
+		{"grok fallback", "⠙ Checking the relay… 0.1s   3.6s ⇣21.3k [stop]\n│ ❯    │", "Checking the relay…"},
+		{"grok idle", "◆ Running go test ./...\nWorked for 1.5s\n│ ❯    │\nShift+Tab:mode │ Ctrl+.:shortcuts", ""},
+		{"styled fallback", "\x1b[1m• \x1b[2mWorking\x1b[0m (3s • esc to interrupt)\n› Ask\n  ← for agents · ? for shortcuts", "Working"},
+		{"bare fallback", "Working", "Working"},
+		{"timed fallback", "• Working (3s)", "Working"},
+		{"thinking fallback", "✻ Thinking…\n\n   \n", "Thinking…"},
+		{"generic fallback", "⣾  Generating...\n> \nesc to cancel", "Generating..."},
+		{"reading fallback", "  Reading files…\n› ask\n", "Reading files…"},
+		{"unicode bound", "⏺ Read(" + strings.Repeat("я", draftLineMax) + ")\n✢ Scurrying…", "Read(" + strings.Repeat("я", draftLineMax-len("Read(")-1) + "…"},
+		{"prompts and footers", "› Reading the changelog...\n❯ Thinking about the last release…\n> Generating...\nesc to cancel\n? for shortcuts", ""},
+		{"completed answer", "⏺ Write(notes.md)\n✢ Scurrying…\n● Writing release notes... done\n❯", ""},
 	} {
-		if got := lastLine(in); got != want {
-			t.Errorf("lastLine(%q) = %q, want %q", in, got, want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			if got := lastLine(tc.screen); got != tc.want {
+				t.Errorf("lastLine = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -46,7 +73,7 @@ func TestDraftStreamStopsAndInterrupts(t *testing.T) {
 	ctx := t.Context()
 	fake, bot := testutil.NewTelegram(t)
 	y := testutil.NewYard(t)
-	y.Result("SessionScreen", map[string]string{"screen": "\x1b[2mold\x1b[0m\n  Reading files…\n› ask\n"})
+	y.Result("SessionScreen", map[string]string{"screen": "• Reading draft.go\n• Working (3s • esc to interrupt)\n› ask\n"})
 	r := &Relay{cfg: &config.Config{Bot: config.Bot{ChatID: 5, UserID: 5}}, bot: bot, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	r.reads = &ReadStates{r: r}
 	r.status = &StatusPin{r: r, yard: y.Client(t, "nick"), flights: map[int64][]flight{}, last: map[int64]string{}}
@@ -62,7 +89,7 @@ func TestDraftStreamStopsAndInterrupts(t *testing.T) {
 	testutil.Wait(t, "two drafts", func() bool { return len(fake.Called("sendMessageDraft")) >= 2 })
 	d := fake.Called("sendMessageDraft")[0].Body
 	id, _ := d["draft_id"].(float64)
-	if d["text"] != "Reading files…" || d["can_stop"] != true || d["chat_id"] != 5.0 || d["message_thread_id"] != 9.0 || id < 1 || id > maxDraftID {
+	if d["text"] != "Reading draft.go" || d["can_stop"] != true || d["chat_id"] != 5.0 || d["message_thread_id"] != 9.0 || id < 1 || id > maxDraftID {
 		t.Fatalf("draft %+v", d)
 	}
 	for _, u := range []*tg.Update{stopUpdate(t, 6, int(id)), stopUpdate(t, 5, int(id)+1), stopUpdate(t, 5, 0)} { // other chat, other draft, none

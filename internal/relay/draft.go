@@ -18,7 +18,7 @@ const (
 	draftLineMax = 120
 )
 
-var ansi = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
+var ansi = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
 
 // drafts runs one streamer per topic with a message in flight.
 type drafts struct {
@@ -51,22 +51,127 @@ func (d *drafts) nextID() int64 {
 	return d.last
 }
 
-// working matches an agent's active status row ("Working (3s • esc to
-// interrupt)", "✻ Thinking…", "⣾ Generating..."), after an optional spinner
-// glyph. Prompt (›, ❯, >) and answer (●) rows are not status.
-var working = regexp.MustCompile(`^(?:[\x{2800}-\x{28ff}✻✽✶✳✢·•◦*] ?)?(\p{Lu}\p{L}*ing\b.*(?:…|\.\.\.|interrupt).*)`)
+const (
+	draftSpinner = `(?:[\x{2800}-\x{28ff}✻✽✶✳✢·∴•◦*] ?)?`
+	draftElapsed = `\d+(?:\.\d+)?[hms](?: \d+(?:\.\d+)?[hms])*`
+)
 
-// lastLine is the screen's last status row, plain and compact; "" when it
-// shows none (prompt, footer and answer text are not status).
+var (
+	working      = regexp.MustCompile(`^` + draftSpinner + `(Working$|\p{Lu}\p{L}*ing\b.*(?:…|\.\.\.|interrupt).*)`)
+	agyCounter   = regexp.MustCompile(`^` + draftSpinner + `(Running [Cc]ommand(?:: \d+(?:\.\d+)?s?)?(?:…|\.\.\.)?)$`)
+	draftThought = regexp.MustCompile(`^(?:[✻✽✶✳✢·∴] |┃ ◆ )(Thinking(?:….*|\.\.\..*|: .+))$`)
+	museStatus   = regexp.MustCompile(`^[◆◇◈] (.+) \(` + draftElapsed + ` · esc to interrupt\)$`)
+	museTool     = regexp.MustCompile(`^└ [◆◇◈] (.+) running ` + draftElapsed + `$`)
+	grokSpinner  = regexp.MustCompile(`^[\x{2800}-\x{28ff}] (.+?) ` + draftElapsed + ` (?:⇣\S+ )?(?:\[↓\])?\[stop\]$`)
+
+	draftActivity = regexp.MustCompile(`^(?:⏺ (?:Bash|Read|Edit|Write|Grep|Glob|Agent)\(.+|` +
+		`• (?:Running|Explored|Reading|Editing|Searching) .+|` +
+		`◆ Running .+|` +
+		`(?:[●\x{2800}-\x{28ff}] )?(?:Running \(.+\)|(?:Running [Cc]ommand|Tool|Thought|Thinking): .+))$`)
+	draftPrompt = regexp.MustCompile(`^(?:│ )?[›❯>](?: |$)`)
+	draftEnd    = regexp.MustCompile(`^(?:[●⏺◆] |[✻✽✶✳✢·] .* · done\b|Worked for \d|■ Conversation interrupted|⎿ Interrupted ·)`)
+	draftNoise  = regexp.MustCompile(` \((?:` + draftElapsed + `(?: [•·] [^()]*)?|esc to (?:interrupt|cancel)|ctrl\+o to expand)\)$`)
+)
+
+// lastLine prefers a recognizable action in the current turn to its spinner.
+// A visible tool call or exploration summary can outlive the working indicator.
 func lastLine(screen string) string {
 	lines := strings.Split(ansi.ReplaceAllString(screen, ""), "\n")
+	var activity, command, fallback string
+	var inputSeen, queued, busy bool
+scan:
 	for i := len(lines) - 1; i >= 0; i-- {
-		if m := working.FindStringSubmatch(strings.Join(strings.Fields(lines[i]), " ")); m != nil {
-			l, _, _ := strings.Cut(m[1], " (")
-			return cut(l, draftLineMax)
+		row := strings.Join(strings.Fields(lines[i]), " ")
+		switch {
+		case strings.HasPrefix(row, "⎿ Queued ·"):
+			queued = true
+			continue
+		case strings.HasPrefix(row, "◆ Queued input ·"):
+			continue
+		case draftPrompt.MatchString(row):
+			if queued {
+				queued = false
+				continue
+			}
+			// The bottom input can be visible while the turn is running.
+			if inputSeen || activity != "" || command != "" || fallback != "" {
+				break scan
+			}
+			inputSeen = true
+			continue
+		case row == "esc to cancel" || strings.HasPrefix(row, "esc to cancel "),
+			strings.HasPrefix(row, "⏵⏵ ") && strings.Contains(row, " · esc to interrupt"),
+			strings.Contains(row, " │ Ctrl+c:cancel │ "):
+			busy = true
+			continue
+		}
+
+		clean := draftNoise.ReplaceAllString(row, "")
+		if cmd, ok := strings.CutPrefix(clean, "⎿ $ "); ok && command == "" {
+			command = "$ " + cmd
+			continue
+		}
+		action, status := draftRowStatus(row, clean)
+		if action != "" || status != "" {
+			if activity == "" {
+				activity = action
+			}
+			if fallback == "" {
+				fallback = status
+			}
+			continue
+		}
+		if draftEnd.MatchString(row) {
+			break
 		}
 	}
-	return ""
+	if busy || fallback != "" {
+		if activity != "" {
+			return cut(activity, draftLineMax)
+		}
+		if command != "" {
+			return cut(command, draftLineMax)
+		}
+	}
+	return cut(fallback, draftLineMax)
+}
+
+// A row can describe an action, show the turn is still running, or do both.
+func draftRowStatus(row, clean string) (action, status string) {
+	if m := draftThought.FindStringSubmatch(clean); m != nil {
+		return m[1], m[1]
+	}
+	if m := museStatus.FindStringSubmatch(row); m != nil {
+		if m[1] == "Thinking" || m[1] == "Working" {
+			return "", m[1]
+		}
+		return m[1], m[1]
+	}
+	if m := museTool.FindStringSubmatch(clean); m != nil {
+		return m[1], ""
+	}
+	if m := agyCounter.FindStringSubmatch(clean); m != nil {
+		return "", m[1]
+	}
+	if m := grokSpinner.FindStringSubmatch(row); m != nil {
+		return "", m[1]
+	}
+	if draftActivity.MatchString(clean) {
+		action := strings.TrimLeftFunc(clean, func(r rune) bool {
+			return strings.ContainsRune("⏺•●◆ ", r) || r >= '⠀' && r <= '⣿'
+		})
+		if row != clean && strings.HasSuffix(row, "esc to interrupt)") {
+			return action, action
+		}
+		return action, ""
+	}
+	if m := working.FindStringSubmatch(clean); m != nil {
+		return "", m[1]
+	}
+	if m := working.FindStringSubmatch(row); m != nil {
+		return "", draftNoise.ReplaceAllString(m[1], "")
+	}
+	return "", ""
 }
 
 // start streams for thread unless it already does.
