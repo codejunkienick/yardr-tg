@@ -30,9 +30,10 @@ func isOffer(data string) bool { return strings.HasPrefix(data, offerPrefix) }
 
 // ReadStates follows the yard's event stream for the paired user's
 // messages: landed (accepted by the hook) -> read (the crew's inbox read
-// through it) -> done (the crew replied to it), each shown as a reaction,
-// typing while the crew works on one, and an offer to nudge a message left
-// unread. It is active only with [reactions] read; typing with [typing].
+// through it) -> done (the crew replied to it), typing while the crew
+// works on one, and an offer to nudge a message left unread. Tracking is
+// active only with [reactions] read; typing with [typing]. Nothing here
+// reacts on its own: reactions come only from /v1/react.
 type ReadStates struct {
 	r      *Relay
 	yard   *yard.Client
@@ -41,10 +42,8 @@ type ReadStates struct {
 
 	typingEvery, offerEvery time.Duration
 
-	// mu serialises every reaction decision with its Telegram call, so a
-	// late seen never lands over a read or done.
-	mu      sync.Mutex
-	reacted map[int64]bool // messages an agent reacted to: no accept reaction after
+	// mu serialises reactions, state steps and offers with each other.
+	mu sync.Mutex
 
 	tmu     sync.Mutex
 	windows map[int64]*window // typing, by Telegram thread (0: General)
@@ -64,7 +63,7 @@ func newReadStates(r *Relay, y *yard.Client, s *yard.Stream) (*ReadStates, error
 	if err != nil {
 		return nil, fmt.Errorf("relay: %w", err)
 	}
-	rs := &ReadStates{r: r, yard: y, stream: s, cat: cat, typingEvery: typingEvery, offerEvery: offerEvery, reacted: map[int64]bool{},
+	rs := &ReadStates{r: r, yard: y, stream: s, cat: cat, typingEvery: typingEvery, offerEvery: offerEvery,
 		windows: map[int64]*window{}, working: map[string]bool{}, wake: make(chan struct{}, 1)}
 	return rs, nil
 }
@@ -82,17 +81,13 @@ func (rs *ReadStates) typingFor() time.Duration {
 }
 
 // accepted is the accept point: the yard has the message as event seq.
-// Never fails: the cursor is not held by a reaction or a chat action.
+// Never fails: the cursor is not held by a chat action.
 func (rs *ReadStates) accepted(ctx context.Context, mid int64, rt Route, thread int64, seq uint64) {
-	re := rs.r.cfg.Reactions
 	if rs.tracking() {
 		row := store.ReadState{MessageID: mid, ConversationID: rt.Conversation, ThreadID: thread, Seq: int64(seq), Crew: rt.Crew}
 		if _, err := rs.r.st.Land(ctx, row, rs.r.now()); err != nil {
 			rs.r.log.Warn("relay: read state not recorded", "msg", mid, "err", err)
 		}
-	}
-	if re != nil && re.OnAccept {
-		go rs.seen(context.WithoutCancel(ctx), mid, re.Seen)
 	}
 	if d := rs.typingFor(); d > 0 {
 		now := rs.r.now()
@@ -108,37 +103,12 @@ func (rs *ReadStates) accepted(ctx context.Context, mid int64, rt Route, thread 
 	}
 }
 
-// seen sets the accept reaction once, unless an agent reacted to the
-// message or it is already past landed.
-func (rs *ReadStates) seen(ctx context.Context, mid int64, emoji string) {
-	rs.mu.Lock()
-	defer rs.mu.Unlock()
-	if rs.reacted[mid] {
-		return
-	}
-	if row, ok, err := rs.r.st.ReadStateOf(ctx, mid); err == nil && ok && row.State != store.ReadLanded {
-		return
-	}
-	key := "reaction:" + strconv.FormatInt(mid, 10) + ":accept"
-	if _, reserved, err := rs.r.st.ReserveDelivery(ctx, key, "seen:"+emoji, rs.r.now()); err != nil || !reserved {
-		return
-	}
-	err := rs.r.bot.SetMessageReaction(ctx, rs.r.cfg.Bot.ChatID, mid, tg.EmojiReaction(emoji))
-	status := store.DeliverySent
-	if err != nil {
-		status = store.DeliveryAmbiguous // once: a not-sent seen is never tried later over a read
-		rs.r.log.Warn("relay: accept reaction not set", "msg", mid, "err", err)
-	}
-	_ = rs.r.st.FinishDelivery(ctx, key, status, "", rs.r.now())
-}
-
 // React sets an agent's reaction (empty clears) on a message under the
 // reaction lock; a done reaction on a tracked message makes it done.
 // Calls with the same key are answered from the ledger.
 func (rs *ReadStates) React(ctx context.Context, mid int64, emoji, key string) (store.Delivery, error) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
-	rs.reacted[mid] = true
 	d, reserved, err := rs.r.st.ReserveDelivery(ctx, key, "reaction:"+emoji, rs.r.now())
 	if err != nil || !reserved {
 		return d, err
@@ -242,30 +212,25 @@ func (rs *ReadStates) handle(ctx context.Context, e yard.Event) {
 		case e.Kind == "hook" && d.Source == src && row.Seq == int64(e.Seq) && d.Deliveries != nil &&
 			d.Deliveries[row.Crew] == "":
 			// The crew is not among the hook's deliveries: it will never
-			// read it, so tracking ends without a reaction.
-			rs.step(ctx, row, store.ReadDone, "", "readstates.offer.ended")
+			// read it, so tracking ends silently.
+			rs.step(ctx, row, store.ReadDone, "readstates.offer.ended")
 		case (e.Kind == "inbox_read" || e.Kind == "inbox_shown") && d.Session == "" && d.Through != nil &&
 			row.State == store.ReadLanded && row.Crew == d.Reader && row.Seq > 0 && row.Seq <= *d.Through:
-			rs.step(ctx, row, store.ReadRead, rs.r.cfg.Reactions.Read, "readstates.offer.read")
+			rs.step(ctx, row, store.ReadRead, "readstates.offer.read")
 		case e.Kind == "replied" && d.Source == src && d.Seq != nil && row.Seq == *d.Seq && row.Crew == d.Crew:
-			rs.step(ctx, row, store.ReadDone, rs.r.cfg.Reactions.Done, "readstates.offer.done")
+			rs.step(ctx, row, store.ReadDone, "readstates.offer.done")
 		}
 	}
 }
 
-// step moves a message forward and shows it: the reaction, then the
-// offer closed. Only forward: a step the row is past does nothing.
-func (rs *ReadStates) step(ctx context.Context, row store.ReadState, state, emoji, notice string) {
+// step moves a message forward, then closes its offer. Only forward: a
+// step the row is past does nothing.
+func (rs *ReadStates) step(ctx context.Context, row store.ReadState, state, notice string) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	moved, err := rs.r.st.AdvanceReadState(ctx, row.MessageID, state, rs.r.now())
 	if err != nil || !moved {
 		return
-	}
-	if emoji != "" {
-		if err := rs.r.bot.SetMessageReaction(ctx, rs.r.cfg.Bot.ChatID, row.MessageID, tg.EmojiReaction(emoji)); err != nil {
-			rs.r.log.Warn("relay: read-state reaction not set", "msg", row.MessageID, "state", state, "err", err)
-		}
 	}
 	rs.closeOffer(ctx, row.MessageID, notice)
 }

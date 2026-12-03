@@ -33,18 +33,9 @@ func (s *Service) HandleReply(ctx context.Context, m *tg.Message) (handled bool,
 		return true, nil
 	}
 	notice := s.reply(ctx, row, m)
-	if notice == "" {
+	if notice == "" || s.recorded(notice) {
+		// The card redraws itself above as the receipt: nothing sent.
 		return true, nil
-	}
-	if s.recorded(notice) {
-		// The card redraws itself above: a reaction on the reply is the
-		// receipt, and a short notice only where Telegram refuses it.
-		rerr := s.bot.SetMessageReaction(ctx, chat, m.MessageID, tg.EmojiReaction(s.opts.DoneReaction))
-		if rerr == nil {
-			return true, nil
-		}
-		s.opts.Log.Warn("cards: reply receipt reaction not set", "err", rerr)
-		notice = s.cat.T("cards.notice.recorded_short", nil)
 	}
 	_, err = s.bot.SendMessage(ctx, tg.SendMessageParams{ChatID: chat, MessageThreadID: thread, Text: s.notice(notice),
 		ReplyParameters: &tg.ReplyParameters{MessageID: m.MessageID, AllowSendingWithoutReply: true}})

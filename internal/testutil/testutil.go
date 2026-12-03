@@ -263,9 +263,8 @@ type Telegram struct {
 	msgs    map[int64]*Message
 	Updates chan []map[string]any
 	// Down answers 502 and Refuse 400 before the call is taken; Cut takes
-	// a send or edit and hangs up; Conflict answers getUpdates 409;
-	// NoReact refuses setMessageReaction as REACTION_INVALID.
-	Down, Refuse, Cut, Conflict, NoReact atomic.Bool
+	// a send or edit and hangs up; Conflict answers getUpdates 409.
+	Down, Refuse, Cut, Conflict atomic.Bool
 	// Strict fails the test on a method the fake does not model.
 	Strict bool
 }
@@ -368,10 +367,6 @@ func (f *Telegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			JSON(w, 200, sent(m.ID))
 		}
 	case "setMessageReaction":
-		if f.NoReact.Load() {
-			JSON(w, 400, failure(400, "Bad Request: REACTION_INVALID"))
-			return
-		}
 		JSON(w, 200, map[string]any{"ok": true, "result": true})
 	case "createForumTopic":
 		JSON(w, 200, map[string]any{"ok": true, "result": map[string]any{"message_thread_id": 77, "name": c.Body["name"]}})

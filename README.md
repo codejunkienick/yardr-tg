@@ -92,8 +92,8 @@ flowchart LR
 
 - **Private allowlist relay.** Only the paired user in the paired private chat (`bot.chat_id` = `bot.user_id`) is read; the allowlist is applied before anything an update names is read. Messages go to the yard's hook.
 - **Forum topics.** Configured `[[topic]]` tables are created once and routed to their crew; with `[topics] auto = true`, topics the user creates are picked up too.
-- **Bridge notices apart from agents.** The bridge's own plain notices (reply usage and errors, `/decide` and hub errors, a failed `[[command]]`) lead with `[telegram] system_prefix` (`⚙️ Yard:` by default, `""` for none); agents' messages, mail mirrors, cards, hub panels and button toasts never do. A text reply a card takes gets the `done` reaction instead of a chat bubble, or a short prefixed receipt where Telegram refuses the reaction.
-- **Reactions, pins, typing and read states.** `[reactions]` marks accepted (`seen`) and finished (`done`) messages; with `read`, it follows the yard's event stream (landed → read → done), and `nudge_after` offers a nudge for a message left unread. `[typing]` shows typing while the crew works on one. `/v1/pin` keeps named pin slots.
+- **Bridge notices apart from agents.** The bridge's own plain notices (reply usage and errors, `/decide` and hub errors, a failed `[[command]]`) lead with `[telegram] system_prefix` (`⚙️ Yard:` by default, `""` for none); agents' messages, mail mirrors, cards, hub panels and button toasts never do. A text reply a card takes is absorbed silently: the card redraws itself above as the receipt.
+- **Reactions, pins, typing and read states.** `/v1/react` sets an agent's own reaction (`seen`/`done` alias the `[reactions]` emoji, `none` clears); nothing reacts on its own. With `read`, the bridge follows the yard's event stream (landed → read → done), and `nudge_after` offers a nudge for a message left unread. `[typing]` shows typing while the crew works on one. `/v1/pin` keeps named pin slots.
 - **Operator hubs** (with `[yardr] home` + `operator`):
   - `/yard` — a tabbed yard status hub with bead controls, re-read from the yard on every open and tap.
   - `/crew` — switch a crew's model live from `[yardr.switch_model]` / `[[yardr.switch_crews]]` picks.
@@ -158,7 +158,7 @@ crew = "yardmaster"
 
 [reactions]
 seen = "👀"
-done = "👌"                                   # also marks a card reply taken; a Telegram reaction emoji
+done = "👌"                                   # /v1/react aliases; nothing reacts on its own
 
 [transcribe]                                 # optional voice notes
 enabled     = false

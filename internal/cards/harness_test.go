@@ -27,10 +27,9 @@ import (
 // ends are fakes.
 
 const (
-	opChat  = int64(42)          // the paired private chat
-	opUser  = int64(42)          // the paired operator
-	strange = int64(77)          // anyone else
-	receipt = "react:\U0001F44C" // the default reaction on a reply the card took
+	opChat  = int64(42) // the paired private chat
+	opUser  = int64(42) // the paired operator
+	strange = int64(77) // anyone else
 )
 
 // fakeYard models cards for Cards, GetCard and ActCard over a
@@ -302,8 +301,8 @@ func (h *harness) tap(msg int64, label string) string {
 }
 
 // replyAs replies text to message msg as user from in chat; it answers
-// whether the reply was the card's and the bot's reply text, if any, or
-// "react:<emoji>" for a reaction set on the reply with no text sent.
+// whether the reply was the card's and the bot's reply text, if any.
+// Any reaction on the reply fails the test: absorbed replies stay silent.
 func (h *harness) replyAs(from, chat, msg int64, text string) (bool, string) {
 	h.t.Helper()
 	h.mu.Lock()
@@ -317,21 +316,11 @@ func (h *harness) replyAs(from, chat, msg int64, text string) (bool, string) {
 	if err != nil {
 		h.t.Fatalf("reply: %v", err)
 	}
-	sent := h.tgf.Called("sendMessage")
-	if len(sent) > before {
-		return handled, sent[len(sent)-1].Params.Text
+	if len(h.tgf.Called("setMessageReaction")) > reacted {
+		h.t.Fatalf("automatic reaction on a card reply")
 	}
-	if rs := h.tgf.Called("setMessageReaction"); len(rs) > reacted {
-		r := rs[len(rs)-1]
-		var got struct {
-			ChatID    int64             `json:"chat_id"`
-			MessageID int64             `json:"message_id"`
-			Reaction  []tg.ReactionType `json:"reaction"`
-		}
-		if err := json.Unmarshal([]byte(r.Raw), &got); err != nil || got.ChatID != chat || got.MessageID != id || len(got.Reaction) != 1 {
-			h.t.Fatalf("reaction %s", r.Raw)
-		}
-		return handled, "react:" + got.Reaction[0].Emoji
+	if sent := h.tgf.Called("sendMessage"); len(sent) > before {
+		return handled, sent[len(sent)-1].Params.Text
 	}
 	return handled, ""
 }

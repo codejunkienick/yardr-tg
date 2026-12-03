@@ -220,7 +220,10 @@ type Command struct {
 	Timeout        int    `toml:"timeout"`
 }
 
-// Reactions is [reactions].
+// Reactions is [reactions]. Automatic status reactions were removed:
+// on_accept is parsed and ignored; seen and done alias /v1/react's words
+// (and done marks a tracked message done), while read and nudge_after
+// drive unread tracking and nudge offers.
 type Reactions struct {
 	OnAccept   bool   `toml:"on_accept"`
 	Seen       string `toml:"seen"`

@@ -1,6 +1,7 @@
 package httpapi_test
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"yardr-tg/internal/store"
 	"yardr-tg/internal/testutil"
 	"yardr-tg/internal/tg"
 )
@@ -34,11 +36,12 @@ func TestEndToEnd(t *testing.T) {
 
 	b.y.Events <- event(8, "inbox_read", `{"reader":"yardmaster","through":7,"session":""}`)
 	b.y.Events <- event(9, "replied", `{"source":"tgbridge","crew":"yardmaster","seq":7}`)
-	testutil.Wait(t, "read and done reactions", func() bool { return len(b.called("setMessageReaction")) == 2 })
-	for i, want := range []string{"✍", "\U0001F44C"} {
-		if got := b.called("setMessageReaction")[i].Body["reaction"].([]any)[0].(map[string]any)["emoji"]; got != want {
-			t.Fatalf("reaction %d = %v, want %s", i, got, want)
-		}
+	testutil.Wait(t, "read state done", func() bool {
+		row, ok, err := b.st.ReadStateOf(context.Background(), 5)
+		return err == nil && ok && row.State == store.ReadDone
+	})
+	if n := len(b.called("setMessageReaction")); n != 0 {
+		t.Fatalf("automatic reactions: %d", n)
 	}
 
 	code, ans = b.post(t, "/v1/ask-card", secret, map[string]any{"bead": "yt-2", "ask": "1", "key": "card-1"})
@@ -54,6 +57,37 @@ func TestEndToEnd(t *testing.T) {
 	testutil.Wait(t, "ActCard", func() bool { return len(b.called("yard.ActCard")) == 1 })
 	if act := b.called("yard.ActCard")[0].Body["req"].(map[string]any); act["action"] != "pick" || act["option"] != float64(1) {
 		t.Fatalf("ActCard %v", act)
+	}
+}
+
+// Explicit /v1/react still sets and clears reactions: the automatic ones
+// are gone, the agent's own stay. seen/done alias the configured emoji;
+// without a message_id the last accepted message is targeted.
+func TestExplicitReact(t *testing.T) {
+	b := start(t)
+	b.tg.Updates <- []map[string]any{message(60, 70, "hello?", nil)}
+	testutil.Wait(t, "hook delivery", func() bool { return len(b.called("hook")) == 1 })
+	for i, tc := range []struct{ reaction, mid, want string }{
+		{"seen", "", "\U0001F440"},
+		{"done", "", "\U0001F44C"},
+		{"none", "70", ""},
+		{"\U0001F525", "70", "\U0001F525"},
+	} {
+		body := map[string]any{"reaction": tc.reaction, "key": "r" + strconv.Itoa(i)}
+		if tc.mid != "" {
+			body["message_id"] = tc.mid
+		}
+		code, ans := b.post(t, "/v1/react", secret, body)
+		if code != 200 || ans["delivered"] != true || ans["message_id"] != "70" {
+			t.Fatalf("react %s: %d %v", tc.reaction, code, ans)
+		}
+		rx := b.called("setMessageReaction")[i].Body["reaction"].([]any)
+		switch {
+		case tc.want == "" && len(rx) != 0:
+			t.Fatalf("clear sent %v", rx)
+		case tc.want != "" && (len(rx) != 1 || rx[0].(map[string]any)["emoji"] != tc.want):
+			t.Fatalf("react %s sent %v", tc.reaction, rx)
+		}
 	}
 }
 
