@@ -233,6 +233,7 @@ func build(ctx context.Context, cfg *config.Config, token, secret, hookSecret st
 		Cards: d.cards, Yard: d.yard, Hubs: d.hubs, Log: log}); err != nil {
 		return fail(err)
 	}
+	d.relay.EnableStatusPin(d.api.PinTopic)
 	return d, nil
 }
 

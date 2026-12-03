@@ -21,6 +21,7 @@ import (
 	"yardr-tg/internal/commands"
 	"yardr-tg/internal/config"
 	"yardr-tg/internal/hubs"
+	"yardr-tg/internal/i18n"
 	"yardr-tg/internal/media"
 	"yardr-tg/internal/store"
 	"yardr-tg/internal/tg"
@@ -82,6 +83,7 @@ type Relay struct {
 	wait   time.Duration
 	topics *Topics
 	reads  *ReadStates
+	status *StatusPin
 
 	lastPoll atomic.Int64 // unix ms of the last good getUpdates
 }
@@ -111,7 +113,14 @@ func New(o Options) (*Relay, error) {
 	if r.reads, err = newReadStates(r, o.Yard, o.Stream); err != nil {
 		return nil, err
 	}
+	cat, err := i18n.For(o.Config.Language)
+	if err != nil {
+		return nil, fmt.Errorf("relay: %w", err)
+	}
+	r.status = &StatusPin{r: r, yard: o.Yard, cat: cat, debounce: statusDebounce, every: statusEvery,
+		flights: map[int64][]flight{}, timers: map[int64]*time.Timer{}, last: map[int64]string{}}
 	if o.Tick > 0 {
+		r.status.debounce, r.status.every = o.Tick, o.Tick
 		r.reads.typingEvery, r.reads.offerEvery = o.Tick, o.Tick
 	}
 	return r, nil
@@ -132,6 +141,9 @@ func (r *Relay) LastPollOK() time.Time {
 	return time.Time{}
 }
 
+// Answered tells the status pin that a send of conv replied to message mid.
+func (r *Relay) Answered(conv string, mid int64) { r.status.answered(conv, mid) }
+
 // Run polls until ctx ends (nil) or Telegram answers 409 Conflict (an
 // error matching tg.ErrConflict409, for exit code 2), or PollFailures polls
 // in a row failed. An update whose relay fails keeps the cursor: it is
@@ -141,6 +153,7 @@ func (r *Relay) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go r.reads.run(ctx)
+	go r.status.run(ctx)
 	go r.gcLoop(ctx)
 	offset, err := r.startOffset(ctx)
 	if err != nil {
@@ -430,6 +443,7 @@ func (r *Relay) message(ctx context.Context, update int64, m *tg.Message) error 
 		return err
 	}
 	r.reads.accepted(ctx, m.MessageID, route, thread, seq)
+	r.status.landed(route, thread, m.MessageID, seq, text)
 	if job != nil {
 		return r.media.Confirm(job)
 	}

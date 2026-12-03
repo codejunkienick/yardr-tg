@@ -234,6 +234,68 @@ func TestPinSlot(t *testing.T) {
 	}
 }
 
+// A topic's pin is its own slot: sent into the thread silently, edited in
+// place, and apart from the chat root's pin of the same name.
+func TestTopicPin(t *testing.T) {
+	b := start(t)
+	pin := func(thread any, text string) map[string]any {
+		body := map[string]any{"slot": "status", "text": text}
+		if thread != nil {
+			body["message_thread_id"] = thread
+		}
+		_, ans := b.post(t, "/v1/pin", secret, body)
+		return ans
+	}
+	a, root := pin(77, "topic v1"), pin(nil, "root")
+	pin(77, "topic v2")
+	sent := b.called("sendMessage")
+	if len(sent) != 2 || sent[0].Body["message_thread_id"] != float64(77) || sent[0].Body["disable_notification"] != true ||
+		sent[1].Body["message_thread_id"] != nil || a["message_id"] == root["message_id"] {
+		t.Fatalf("sends %v / %v %v", sent, a, root)
+	}
+	if e := b.called("editMessageText"); len(e) != 1 || e[0].Body["message_id"] != float64(1) || e[0].Body["text"] != "topic v2" {
+		t.Fatalf("edit %v", e)
+	}
+	if c, _ := b.post(t, "/v1/unpin", secret, map[string]any{"slot": "status", "message_thread_id": "x"}); c != 400 {
+		t.Fatalf("bad thread: %d", c)
+	}
+}
+
+// The status pin shows the idle model and open asks, then what is in
+// flight, and idle again once every message is answered: one message,
+// edited in place, apart from an operator's own "status" pin. A reply
+// settles only the message it answers.
+func TestStatusPin(t *testing.T) {
+	b := startWith(t, `read = "✍"`, func(f *fakes) {
+		f.status = true
+		f.y.Result("GetCrew", `{"name":"yardmaster","config":{"effort":"high"},"launch":{"model":"neon"}}`)
+	})
+	shown := func(want string) {
+		t.Helper()
+		testutil.Wait(t, want, func() bool {
+			e := b.called("editMessageText")
+			return len(e) > 0 && e[len(e)-1].Body["text"] == want
+		})
+	}
+	testutil.Wait(t, "idle pin", func() bool { return len(b.called("pinChatMessage")) == 1 })
+	if m := b.called("sendMessage")[0].Body; m["text"] != "neon-high · 1 ask\n• Ship it?\n/decide" || m["disable_notification"] != true {
+		t.Fatalf("idle pin %v", m)
+	}
+	_, op := b.post(t, "/v1/pin", secret, map[string]any{"slot": "status", "text": "Deploying"})
+	if op["message_id"] == "1" || op["changed"] != true {
+		t.Fatalf("operator pin took the status pin: %v", op)
+	}
+	b.tg.Updates <- []map[string]any{message(50, 60, "please fix the flaky relay test", nil), message(51, 61, "and then ship", nil)}
+	shown("On (2): \"please fix the…\", \"and then ship\" · 1 ask\n• Ship it?\n/decide")
+	b.post(t, "/v1/send", secret, map[string]any{"text": "done", "key": "s1", "reply_to": 60})
+	shown("On (1): \"and then ship\" · 1 ask\n• Ship it?\n/decide")
+	b.post(t, "/v1/send", secret, map[string]any{"text": "done", "key": "s2", "reply_to": 61})
+	shown("neon-high · 1 ask\n• Ship it?\n/decide")
+	if n := len(b.called("pinChatMessage")); n != 2 {
+		t.Fatalf("pinned %d times", n)
+	}
+}
+
 // A configured topic is created once and its messages go on its own
 // conversation; a thread nobody configured lands in the main chat, said so.
 func TestTopicRouting(t *testing.T) {

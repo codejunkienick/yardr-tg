@@ -1,0 +1,341 @@
+package relay
+
+import (
+	"context"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"yardr-tg/internal/i18n"
+	"yardr-tg/internal/yard"
+)
+
+// The status pin: one compact pinned message per topic, edited in place.
+// Line 1 (what the Telegram topbar shows) says what the crew is on, or,
+// idle, which crew/model/effort is bound; open asks add a count and, below
+// line 1, their titles. It costs no LLM tokens: it follows the relay's own
+// in-flight messages, the yard's cards and the crew definition.
+const (
+	statusSlot     = "~status"               // outside the public slot names, which never contain ~
+	statusDebounce = 1500 * time.Millisecond // one edit per topic per window
+	statusEvery    = 30 * time.Second        // asks and crew change without a message
+	statusLineMax  = 55
+	statusSnipMax  = 16
+	statusSnipWord = 3
+	statusTitles   = 3
+	statusTitleMax = 60
+	statusAskLimit = 100
+)
+
+// PinFunc shows text in slot's pinned message of a topic's thread (0: the
+// chat root).
+type PinFunc func(ctx context.Context, slot string, thread int64, text string) error
+
+type flight struct {
+	seq     int64
+	mid     int64 // the Telegram message
+	conv    string
+	crew    string
+	snippet string
+}
+
+// StatusPin keeps every topic's status pin; inactive until EnableStatusPin.
+type StatusPin struct {
+	r    *Relay
+	yard *yard.Client
+	cat  *i18n.Catalog
+	pin  PinFunc
+
+	debounce, every time.Duration
+
+	mu      sync.Mutex
+	ctx     context.Context // the run's, nil before it
+	flights map[int64][]flight
+	timers  map[int64]*time.Timer
+	last    map[int64]string // the text each thread's pin shows
+}
+
+// EnableStatusPin turns the status pin on, pinning through pin. Call it
+// before Run.
+func (r *Relay) EnableStatusPin(pin PinFunc) { r.status.pin = pin }
+
+// landed records a user message of thread the yard accepted as seq.
+func (sp *StatusPin) landed(rt Route, thread, mid int64, seq uint64, text string) {
+	if sp.pin == nil {
+		return
+	}
+	sp.mu.Lock()
+	sp.flights[thread] = append(sp.flights[thread], flight{seq: int64(seq), mid: mid, conv: rt.Conversation, crew: rt.Crew,
+		snippet: snippet(text)})
+	sp.mu.Unlock()
+	sp.schedule(thread)
+}
+
+// restore brings back the messages the store still has open (tracked
+// reads), so a restart does not show idle over unanswered work.
+func (sp *StatusPin) restore(ctx context.Context) {
+	rows, err := sp.r.st.OpenReadStates(ctx)
+	if err != nil {
+		return
+	}
+	texts := map[string]map[string]string{}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	for _, row := range rows {
+		if _, ok := texts[row.ConversationID]; !ok {
+			texts[row.ConversationID] = map[string]string{}
+			if ms, err := sp.r.st.ReadMessages(ctx, row.ConversationID, 200); err == nil {
+				for _, m := range ms {
+					texts[row.ConversationID][m.MessageID] = m.Text
+				}
+			}
+		}
+		snip := `"…"`
+		if t, ok := texts[row.ConversationID][strconv.FormatInt(row.MessageID, 10)]; ok {
+			snip = snippet(t)
+		}
+		sp.flights[row.ThreadID] = append(sp.flights[row.ThreadID], flight{seq: row.Seq, mid: row.MessageID,
+			conv: row.ConversationID, crew: row.Crew, snippet: snip})
+	}
+}
+
+// settle drops what a stream event answers: a reply to the message, or a
+// hook that does not deliver it to its crew member.
+func (sp *StatusPin) settle(kind string, e yard.Event, d event) {
+	if sp.pin == nil || d.Source != sp.r.cfg.Yardr.Source {
+		return
+	}
+	sp.drop(func(f flight) bool {
+		switch kind {
+		case "replied":
+			return d.Seq != nil && f.seq == *d.Seq && f.crew == d.Crew
+		case "hook":
+			return f.seq == int64(e.Seq) && d.Deliveries != nil && d.Deliveries[f.crew] == ""
+		}
+		return false
+	})
+}
+
+// answered drops the one message a send of conv replies to; the others
+// stay pending.
+func (sp *StatusPin) answered(conv string, mid int64) {
+	if sp.pin != nil && mid > 0 {
+		sp.r.reads.settleSent(conv, mid)
+		sp.drop(func(f flight) bool { return f.conv == conv && f.mid == mid })
+	}
+}
+
+func (sp *StatusPin) drop(match func(flight) bool) {
+	var touched []int64
+	sp.mu.Lock()
+	for th, fs := range sp.flights {
+		kept := fs[:0:0]
+		for _, f := range fs {
+			if !match(f) {
+				kept = append(kept, f)
+			}
+		}
+		if len(kept) != len(fs) {
+			touched = append(touched, th)
+			sp.flights[th] = kept
+		}
+	}
+	sp.mu.Unlock()
+	for _, th := range touched {
+		sp.schedule(th)
+	}
+}
+
+// schedule refreshes thread's pin once the debounce ends; calls inside
+// the window share that one edit.
+func (sp *StatusPin) schedule(thread int64) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.timers[thread] != nil {
+		return
+	}
+	sp.timers[thread] = time.AfterFunc(sp.debounce, func() {
+		sp.mu.Lock()
+		delete(sp.timers, thread)
+		ctx := sp.ctx
+		sp.mu.Unlock()
+		if ctx != nil && ctx.Err() == nil {
+			sp.refresh(ctx, thread, sp.openAsks(ctx))
+		}
+	})
+}
+
+// run pins every topic at start and again every tick, until ctx ends.
+func (sp *StatusPin) run(ctx context.Context) {
+	if sp.pin == nil {
+		return
+	}
+	sp.mu.Lock()
+	sp.ctx = ctx
+	sp.mu.Unlock()
+	sp.restore(ctx)
+	tick := time.NewTicker(sp.every)
+	defer tick.Stop()
+	for {
+		sp.refreshAll(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+func (sp *StatusPin) refreshAll(ctx context.Context) {
+	threads := map[int64]bool{0: true}
+	if rows, err := sp.r.topics.Served(ctx); err == nil {
+		for _, rt := range rows {
+			threads[rt.Thread] = true
+		}
+	}
+	sp.mu.Lock()
+	for th := range sp.flights {
+		threads[th] = true
+	}
+	sp.mu.Unlock()
+	asks := sp.openAsks(ctx)
+	for th := range threads {
+		sp.refresh(ctx, th, asks)
+	}
+}
+
+// refresh pins thread's current text unless the pin already shows it.
+func (sp *StatusPin) refresh(ctx context.Context, thread int64, asks []string) {
+	rt, err := sp.r.topics.route(ctx, thread)
+	if err != nil {
+		return
+	}
+	text := sp.render(sp.crewLabel(ctx, rt.Crew), sp.live(thread), asks)
+	sp.mu.Lock()
+	same := sp.last[thread] == text
+	sp.mu.Unlock()
+	if same {
+		return
+	}
+	if err := sp.pin(ctx, statusSlot, thread, text); err != nil {
+		if ctx.Err() == nil {
+			sp.r.log.Info("relay: status pin not shown", "thread", thread, "err", err)
+		}
+		return
+	}
+	sp.mu.Lock()
+	sp.last[thread] = text
+	sp.mu.Unlock()
+}
+
+// live is thread's snippets of messages still in flight, oldest first.
+func (sp *StatusPin) live(thread int64) []string {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	var out []string
+	for _, f := range sp.flights[thread] {
+		out = append(out, f.snippet)
+	}
+	return out
+}
+
+// openAsks is the titles of the person's open asks; none when the yard
+// cannot be read.
+func (sp *StatusPin) openAsks(ctx context.Context) []string {
+	if sp.yard == nil {
+		return nil
+	}
+	cs, err := sp.yard.Cards(ctx, yard.CardsQuery{User: sp.yard.Actor(), State: yard.CardOpen,
+		Kinds: []string{yard.CardKindAsk}, Limit: statusAskLimit})
+	if err != nil {
+		return nil
+	}
+	out := make([]string, len(cs))
+	for i, c := range cs {
+		out[i] = c.Title
+	}
+	return out
+}
+
+// crewLabel is the bound model and effort as <model>-<effort>, else the
+// model, else <crew>-<effort>, else the crew name. The running session's
+// model wins over the crew's configured one.
+func (sp *StatusPin) crewLabel(ctx context.Context, crew string) string {
+	if sp.yard == nil || crew == "" {
+		return crew
+	}
+	m, err := sp.yard.GetCrew(ctx, crew)
+	if err != nil || m == nil {
+		return crew
+	}
+	model := ""
+	if m.Launch != nil {
+		model = m.Launch.Model
+	}
+	if v, _ := m.Config["model"].(string); model == "" {
+		model = v
+	}
+	if model == "" {
+		model = m.Model
+	}
+	if model == "" {
+		model = crew
+	}
+	if v, _ := m.Config["effort"].(string); v != "" {
+		return model + "-" + v
+	}
+	return model
+}
+
+// render is the pin's text: line 1 within statusLineMax runes, then, with
+// open asks, up to statusTitles titles and the /decide hint.
+func (sp *StatusPin) render(label string, snips, asks []string) string {
+	t := sp.cat.T
+	suffix := ""
+	if len(asks) > 0 {
+		suffix = " · " + t("statuspin.asks", map[string]any{"n": len(asks)})
+	}
+	line := cut(label, statusLineMax-len([]rune(suffix))) + suffix
+	for k := len(snips); k > 0; k-- {
+		list := strings.Join(snips[:k], ", ")
+		if k < len(snips) {
+			list += " " + t("statuspin.more", map[string]any{"m": len(snips) - k})
+		}
+		line = t("statuspin.on", map[string]any{"n": len(snips), "list": list}) + suffix
+		if len([]rune(line)) <= statusLineMax || k == 1 {
+			line = cut(line, statusLineMax)
+			break
+		}
+	}
+	if len(asks) == 0 {
+		return line
+	}
+	for _, a := range asks[:min(len(asks), statusTitles)] {
+		line += "\n• " + cut(strings.Join(strings.Fields(a), " "), statusTitleMax)
+	}
+	return line + "\n" + t("statuspin.decide", nil)
+}
+
+// snippet is the first words of text as a quoted, ellipsised handful.
+func snippet(text string) string {
+	words := strings.Fields(text)
+	cutOff := len(words) > statusSnipWord
+	s := strings.Join(words[:min(len(words), statusSnipWord)], " ")
+	if r := []rune(s); len(r) > statusSnipMax {
+		s, cutOff = string(r[:statusSnipMax]), true
+	}
+	if cutOff {
+		s += "…"
+	}
+	return `"` + s + `"`
+}
+
+// cut is s within n runes, ending in … when shortened.
+func cut(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:max(n-1, 0)]) + "…"
+}

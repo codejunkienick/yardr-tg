@@ -644,5 +644,9 @@
  "yard.waiting.beads_heading": "Held and waiting beads",
  "yard.waiting.no_asks": "No open asks.",
  "yard.waiting.no_beads": "No held or waiting beads.",
- "yard.waiting.reason_held": "held"
+ "yard.waiting.reason_held": "held",
+ "statuspin.on": "On ({n}): {list}",
+ "statuspin.more": "+{m}",
+ "statuspin.asks": "{n} ask",
+ "statuspin.decide": "/decide"
 }

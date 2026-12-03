@@ -508,18 +508,23 @@ func randomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// apiPin is /v1/pin: keep slot pinned with text, or unpin it.
+// apiPin is /v1/pin: keep slot pinned with text, or unpin it; the optional
+// message_thread_id gives the slot of a forum topic.
 func (s *Server) apiPin(ctx context.Context, req request, _ string) (any, error) {
 	slot, _ := req.str("slot")
 	if !pinSlotRE.MatchString(slot) {
 		return nil, refuse("slot must be 1-32 lowercase letters, digits, _ or -")
+	}
+	thread, err := req.positive("message_thread_id")
+	if err != nil {
+		return nil, err
 	}
 	unpin, err := req.flag("unpin")
 	if err != nil {
 		return nil, err
 	}
 	if unpin {
-		return s.unpin(ctx, slot), nil
+		return s.unpin(ctx, slot, thread), nil
 	}
 	text, err := req.str("text")
 	if err != nil || strings.TrimSpace(text) == "" {
@@ -529,7 +534,7 @@ func (s *Server) apiPin(ctx context.Context, req request, _ string) (any, error)
 	if err != nil {
 		return nil, err
 	}
-	return s.pin(ctx, slot, text, f), nil
+	return s.pin(ctx, slot, thread, text, f), nil
 }
 
 // apiUnpin is /v1/unpin, the pin call's unpin as a route of its own.
@@ -538,7 +543,11 @@ func (s *Server) apiUnpin(ctx context.Context, req request, _ string) (any, erro
 	if !pinSlotRE.MatchString(slot) {
 		return nil, refuse("slot must be 1-32 lowercase letters, digits, _ or -")
 	}
-	return s.unpin(ctx, slot), nil
+	thread, err := req.positive("message_thread_id")
+	if err != nil {
+		return nil, err
+	}
+	return s.unpin(ctx, slot, thread), nil
 }
 
 // apiAskClose is /v1/ask-close: draw a decided card's outcome on its

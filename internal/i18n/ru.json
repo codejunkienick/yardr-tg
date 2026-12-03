@@ -644,5 +644,9 @@
  "yard.waiting.beads_heading": "Ожидающие и приостановленные bead",
  "yard.waiting.no_asks": "Открытых вопросов нет.",
  "yard.waiting.no_beads": "Ожидающих bead нет.",
- "yard.waiting.reason_held": "пауза"
+ "yard.waiting.reason_held": "пауза",
+ "statuspin.on": "В работе ({n}): {list}",
+ "statuspin.more": "+{m}",
+ "statuspin.asks": "{n} вопр.",
+ "statuspin.decide": "/decide"
 }

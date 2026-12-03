@@ -36,6 +36,8 @@ type fakes struct {
 	hooks testutil.Log
 	// noCards leaves native cards unowned: relay and API get nil Cards.
 	noCards bool
+	// status turns the always-on status pin on, as serve does.
+	status bool
 }
 
 // called is every call of method so far: "hook", "yard.<method>", or a
@@ -164,6 +166,9 @@ name = "Ops"
 		Yard: yc, Hubs: hub})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if f.status {
+		rel.EnableStatusPin(api.PinTopic)
 	}
 	if _, err := api.StartMail(ctx, stream); err != nil {
 		t.Fatal(err)

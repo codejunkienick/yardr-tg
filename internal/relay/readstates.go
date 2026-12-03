@@ -73,6 +73,10 @@ func (rs *ReadStates) tracking() bool {
 	return re != nil && re.Read != "" && rs.stream != nil
 }
 
+// records is whether accepted messages get a store row: for tracking, and
+// for the status pin, which restores its pending messages from them.
+func (rs *ReadStates) records() bool { return rs.tracking() || rs.r.status.pin != nil }
+
 func (rs *ReadStates) typingFor() time.Duration {
 	if t := rs.r.cfg.Typing; t != nil {
 		return time.Duration(t.Seconds) * time.Second
@@ -83,7 +87,7 @@ func (rs *ReadStates) typingFor() time.Duration {
 // accepted is the accept point: the yard has the message as event seq.
 // Never fails: the cursor is not held by a chat action.
 func (rs *ReadStates) accepted(ctx context.Context, mid int64, rt Route, thread int64, seq uint64) {
-	if rs.tracking() {
+	if rs.records() {
 		row := store.ReadState{MessageID: mid, ConversationID: rt.Conversation, ThreadID: thread, Seq: int64(seq), Crew: rt.Crew}
 		if _, err := rs.r.st.Land(ctx, row, rs.r.now()); err != nil {
 			rs.r.log.Warn("relay: read state not recorded", "msg", mid, "err", err)
@@ -198,7 +202,8 @@ func (rs *ReadStates) handle(ctx context.Context, e yard.Event) {
 		rs.kick()
 		return
 	}
-	if !rs.tracking() {
+	rs.r.status.settle(e.Kind, e, d)
+	if !rs.records() {
 		return
 	}
 	rows, err := rs.r.st.OpenReadStates(ctx)
@@ -419,5 +424,18 @@ func (rs *ReadStates) endOffer(ctx context.Context, row store.ReadState, notice 
 		MessageID: row.OfferMessageID, Text: notice})
 	if err != nil {
 		rs.r.log.Warn("relay: nudge offer not updated", "msg", row.MessageID, "err", err)
+	}
+}
+
+// settleSent makes the message a send of conv replied to done in the store,
+// so a restart does not bring it back as pending.
+func (rs *ReadStates) settleSent(conv string, mid int64) {
+	if !rs.records() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if row, ok, err := rs.r.st.ReadStateOf(ctx, mid); err == nil && ok && row.ConversationID == conv {
+		rs.step(ctx, row, store.ReadDone, "readstates.offer.done")
 	}
 }

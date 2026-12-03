@@ -201,6 +201,7 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 		r.DeliveredFormat = "plain"
 	}
 	s.relay.Reads().Sent(conv)
+	s.relay.Answered(conv, o.replyTo)
 	s.logSent(ctx, conv, ids[0], visible, o.files)
 	return r
 }
@@ -348,6 +349,15 @@ func (s *Server) logSent(ctx context.Context, conv, id, visible string, fs []fil
 
 // ---- pins -----------------------------------------------------------------
 
+// pinKey is the store and ledger key of a pin slot: the bare slot at the
+// chat root (as before topics), slot@t<thread> in a forum topic.
+func pinKey(slot string, thread int64) string {
+	if thread <= 0 {
+		return slot
+	}
+	return slot + "@t" + strconv.FormatInt(thread, 10)
+}
+
 func (s *Server) slotLock(slot string) *sync.Mutex {
 	s.pinMu.Lock()
 	defer s.pinMu.Unlock()
@@ -369,7 +379,8 @@ func isNotFound(err error, what string) bool {
 // pins it (pin:<slot>:g<n>:pin, retried until it lands); the same text
 // changes nothing; other text edits it in place. A message the user
 // deleted ends its generation and the next one starts in the same call.
-func (s *Server) pin(ctx context.Context, slot, text, format string) receipt {
+// thread picks the forum topic the slot lives in (0: the chat root).
+func (s *Server) pin(ctx context.Context, slot string, thread int64, text, format string) receipt {
 	body, visible, reason := tg.Render(text, format)
 	if reason != "" {
 		return receipt{Reason: reason, FailureKind: permanent}
@@ -382,6 +393,7 @@ func (s *Server) pin(ctx context.Context, slot, text, format string) receipt {
 		parse = tg.ParseModeHTML
 	}
 	hash := fingerprint([]string{text, format})
+	slot = pinKey(slot, thread)
 	l := s.slotLock(slot)
 	l.Lock()
 	defer l.Unlock()
@@ -401,7 +413,7 @@ func (s *Server) pin(ctx context.Context, slot, text, format string) receipt {
 				return telegramReceipt(err)
 			}
 			if reserved {
-				m, err := s.bot.SendMessage(ctx, tg.SendMessageParams{ChatID: chat, Text: body, ParseMode: parse,
+				m, err := s.bot.SendMessage(ctx, tg.SendMessageParams{ChatID: chat, MessageThreadID: thread, Text: body, ParseMode: parse,
 					DisableNotification: true, LinkPreviewOptions: &tg.LinkPreviewOptions{IsDisabled: true}, PlainFallback: true})
 				id := ""
 				if err == nil {
@@ -495,7 +507,8 @@ func (s *Server) pinOnce(ctx context.Context, key string, mid int64) (bool, erro
 }
 
 // unpin unpins the slot's live message; the next pin is a new generation.
-func (s *Server) unpin(ctx context.Context, slot string) receipt {
+func (s *Server) unpin(ctx context.Context, slot string, thread int64) receipt {
+	slot = pinKey(slot, thread)
 	l := s.slotLock(slot)
 	l.Lock()
 	defer l.Unlock()
@@ -517,4 +530,14 @@ func (s *Server) unpin(ctx context.Context, slot string) receipt {
 		return telegramReceipt(err)
 	}
 	return receipt{Delivered: true, MessageID: mid}
+}
+
+// PinTopic is the status pin's hand on the ledger-backed pin: text in
+// slot's pinned message of a forum topic (0: the chat root), plain.
+func (s *Server) PinTopic(ctx context.Context, slot string, thread int64, text string) error {
+	r := s.pin(ctx, slot, thread, text, "plain")
+	if !r.Delivered {
+		return errors.New("httpapi: status pin not delivered: " + r.Reason)
+	}
+	return nil
 }
