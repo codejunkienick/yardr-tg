@@ -45,6 +45,9 @@ func (c *Config) validateYardr(home string) error {
 	if y.OwnsCards() && !acts {
 		return fail("[yardr] cards = true needs home and operator")
 	}
+	if !c.set("yardr", "cards_push") && y.OwnsCards() {
+		y.CardsPush = true // the card-owning bridge pushes asks unless told not to
+	}
 	if y.CardsPush && !y.OwnsCards() {
 		return fail("[yardr] cards_push = true needs [yardr] cards = true")
 	}

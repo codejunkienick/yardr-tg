@@ -208,6 +208,23 @@ func TestSystemPrefix(t *testing.T) {
 	}
 }
 
+func TestCardsPushDefaultsToCards(t *testing.T) {
+	for _, tc := range []struct {
+		tbl  string
+		want bool
+	}{
+		{"", false},
+		{"[yardr]\nhome = \"/y\"\noperator = \"op\"\ncards = true", true},
+		{"[yardr]\nhome = \"/y\"\noperator = \"op\"\ncards = true\ncards_push = true", true},
+		{"[yardr]\nhome = \"/y\"\noperator = \"op\"\ncards = true\ncards_push = false", false},
+		{"[yardr]\nhome = \"/y\"\noperator = \"op\"\ncards = false", false},
+	} {
+		if got := mustParse(t, set(tc.tbl)).Yardr.CardsPush; got != tc.want {
+			t.Fatalf("%q: cards_push %v, want %v", tc.tbl, got, tc.want)
+		}
+	}
+}
+
 func TestUnknownKeysAreListedNotFatal(t *testing.T) {
 	c := mustParse(t, set("future_key = 1")+`
 [bot2]

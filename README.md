@@ -99,7 +99,7 @@ flowchart LR
   - `/crew` — switch a crew's model live from `[yardr.switch_model]` / `[[yardr.switch_crews]]` picks.
   - `/nudge` — pick a session and nudge it.
   - `/quota` — quota windows from the yard's native `Limits` call (`[yardr.quota]`).
-- **Native cards and `/decide`** (with `[yardr] cards = true` on exactly one bridge per yard). Cards are drawn from the yard's own card JSON, with no per-kind list: asks, stage asks, runs, setup and secret requests, depot pushes, identity and pairing cards, moves, previews and outcomes all go through one renderer. Weighty actions take a second **Confirm** tap (or a reply with the ask's number) within 60 s, and every write is an `ActCard` carrying the guard (turn, held count, revision) the card was drawn at. `cards_push` can post new cards unprompted, optionally into `cards_push_topic`.
+- **Native cards and `/decide`** (with `[yardr] cards = true` on exactly one bridge per yard). Cards are drawn from the yard's own card JSON, with no per-kind list: asks, stage asks, runs, setup and secret requests, depot pushes, identity and pairing cards, moves, previews and outcomes all go through one renderer. Weighty actions take a second **Confirm** tap (or a reply with the ask's number) within 60 s, and every write is an `ActCard` carrying the guard (turn, held count, revision) the card was drawn at. `cards_push` (true by default with `cards = true`, `false` for pull-only `/decide`) posts new cards unprompted, optionally into `cards_push_topic`.
 - **Media and voice.** Inbound files and albums are saved owner-only under `state_dir`; outbound attachments (one file or an album) pass the protected-path policy. With `[transcribe] enabled = true`, voice notes are relayed first and their transcript second, through the host-wide whisper FIFO queue; `method = "auto"` tries the GPU and falls back to the CPU, and pending transcripts resume after a restart.
 - **Mail mirrors.** `[yardr.mail]` mirrors a tell's whole mail into the chat; `[yardr.peer_mail]` mirrors linked-yard mail of the listed crew into a topic.
 - **Siding cards.** `POST /v1/siding-card` shows a depot's sidings and their waiting beads, with a **Fold** button that folds exactly the beads shown (re-read first) and **Leave waiting**.
@@ -148,6 +148,7 @@ hook_secret_file = "/home/operator/.config/myyard-telegram/hook-secret"
 home     = "/home/operator/.yardr"           # yard home: yard.sock lives here
 operator = "operator"                        # acts as this operator over yard.sock
 cards    = true                              # this bridge owns the yard's native cards
+# cards_push = false                     # default true with cards: post new cards unprompted
 
 [topics]
 auto = true                                  # serve topics the user creates

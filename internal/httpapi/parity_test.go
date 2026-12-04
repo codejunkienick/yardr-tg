@@ -147,11 +147,12 @@ func TestWholeMailBeforeTell(t *testing.T) {
 
 // An ask tell while decision cards are pushed sends nothing: the card
 // already shows it, and the delivered no-op keeps the yard's notify hook
-// from retrying. With push off or limited to runs, the tell goes with the
-// Tap /decide line. Both forms carry the configured bridge prefix.
+// from retrying. Push is on by default with cards owned, so the harness
+// proves that default; with push off or limited to runs, the tell goes
+// with the Tap /decide line; without cards, or for a non-ask tell, the
+// plain text goes as before. All forms carry the configured bridge prefix.
 func TestAskTellSuppressedWithCards(t *testing.T) {
 	push := start(t)
-	push.cfg.Yardr.CardsPush = true
 	native := "ask:0123456789abcdef0123456789abcdef"
 	for name, tell := range map[string]map[string]any{
 		"single": {"title": "yardmaster asks", "text": "Ship it?", "key": "t1"},
@@ -172,6 +173,7 @@ func TestAskTellSuppressedWithCards(t *testing.T) {
 		t.Fatalf("run-only push ask tell %d %v", code, ans)
 	}
 	b := start(t)
+	b.cfg.Yardr.CardsPush = false
 	if code, ans := b.post(t, "/v1/tell", secret, map[string]any{"title": "yardmaster asks", "text": "Ship it?", "key": "t1"}); code != 200 ||
 		ans["delivered"] != true || lastText(b, "sendMessage") != "⚙️ Yard: yardmaster asks\nShip it?\nTap /decide to answer." {
 		t.Fatalf("push-off ask tell %d %v", code, ans)
