@@ -181,7 +181,7 @@ type event struct {
 func (rs *ReadStates) handle(ctx context.Context, e yard.Event) {
 	switch e.Kind {
 	case "hook", "inbox_read", "inbox_shown", "replied", "crew_status", "crew_stopped":
-	case "crew_usage", "crew_started", "crew_rotation_asked", "crew_context_asked", "crew_restart_requested", "crew_switch_requested":
+	case "crew_usage", "crew_started", "crew_rotation_asked", "crew_context_asked", "crew_restart_requested", "crew_switch_requested", "handoff":
 		rs.handleCrew(ctx, e)
 		return
 	default:

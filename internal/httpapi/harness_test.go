@@ -68,7 +68,12 @@ func (f *fakes) hook(w http.ResponseWriter, r *http.Request) {
 
 // event is one stream line.
 func event(seq int, kind, data string) string {
-	return fmt.Sprintf(`{"seq":%d,"kind":%q,"actor":"yard","at":"2026-12-01T10:00:00Z","data":%s}`, seq, kind, data)
+	return eventAs(seq, kind, "yard", data)
+}
+
+// eventAs is one stream line from actor.
+func eventAs(seq int, kind, actor, data string) string {
+	return fmt.Sprintf(`{"seq":%d,"kind":%q,"actor":%q,"at":"2026-12-01T10:00:00Z","data":%s}`, seq, kind, actor, data)
 }
 
 // bridge is a relay and API wired to the fakes, as serve wires them.

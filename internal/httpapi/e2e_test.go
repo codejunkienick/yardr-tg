@@ -358,18 +358,37 @@ func TestCrewHandoffNotices(t *testing.T) {
 			b.y.Events <- line // replay of the same event seq
 		}
 	}
+	// A voluntary self-handoff carries the crew in the actor, not data: it
+	// sends its generation's notice once, then shares the daemon
+	// request's dedup key in the next generation, and stays silent for a
+	// non-served actor.
+	for _, e := range []struct {
+		seq         int
+		kind, actor string
+		data        string
+	}{
+		{12, "crew_started", "yard", `{"crew":"clerk"}`},
+		{13, "handoff", "clerk", `{"note":1}`},
+		{14, "handoff", "clerk", `{"note":1}`},
+		{15, "crew_started", "yard", `{"crew":"clerk"}`},
+		{16, "crew_restart_requested", "yard", `{"crew":"clerk","mode":"handoff"}`},
+		{17, "handoff", "clerk", `{"note":3}`},
+		{18, "handoff", "yard", `{"note":4}`},
+	} {
+		b.y.Events <- eventAs(e.seq, e.kind, e.actor, e.data)
+	}
 	testutil.Wait(t, "handoff stream cursor", func() bool {
 		seq, _, _ := b.st.Cursor(t.Context(), store.CursorYardEventSeq)
-		return seq == 11
+		return seq == 18
 	})
 	sent := b.called("sendMessage")
-	if len(sent) != 3 {
+	if len(sent) != 5 {
 		t.Fatalf("handoff messages %v", sent)
 	}
 	for i, want := range []struct {
 		crew   string
 		thread any
-	}{{"clerk", float64(77)}, {"clerk", float64(77)}, {"yardmaster", nil}} {
+	}{{"clerk", float64(77)}, {"clerk", float64(77)}, {"yardmaster", nil}, {"clerk", float64(77)}, {"clerk", float64(77)}} {
 		m := sent[i].Body
 		if m["message_thread_id"] != want.thread || m["disable_notification"] != true || m["text"] != "Bridge< "+want.crew+" started handoff" {
 			t.Fatalf("handoff %d: %v", i, m)

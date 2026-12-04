@@ -39,7 +39,15 @@ func (rs *ReadStates) handleCrew(ctx context.Context, e yard.Event) {
 		}
 		return
 	}
-	if d.Crew != "" {
+	crew := d.Crew
+	if crew == "" && e.Kind == "handoff" {
+		// A voluntary self-handoff names no crew in data: the actor is
+		// the crew member handing off. crewRoutes below keeps served
+		// crews only, so any other actor stays silent.
+		crew = e.Actor
+	}
+	if crew != "" {
+		d.Crew = crew
 		if err := rs.handoff(ctx, e, d); err != nil && ctx.Err() == nil {
 			rs.r.log.Warn("relay: crew handoff notice", "seq", e.Seq, "err", err)
 		}
