@@ -41,13 +41,13 @@ func TestStatusPinRender(t *testing.T) {
 		{"neon", many[:1], nil, `On (1): "alpha beta gamma…"`},
 		{"neon", many, []string{"A?"}, ""},
 	} {
-		got := sp.render(c.label, c.snips, c.asks)
+		got := sp.render(c.label, 0, c.snips, c.asks)
 		first, _, _ := strings.Cut(got, "\n")
 		if n := len([]rune(first)); n > statusLineMax || (c.want != "" && got != c.want) || strings.Contains(got, "0 ask") {
 			t.Fatalf("render %q (%d runes), want %q", got, n, c.want)
 		}
 	}
-	if got := sp.render("neon", many, nil); !strings.Contains(got, "+") || !strings.HasPrefix(got, "On (4): ") {
+	if got := sp.render("neon", 0, many, nil); !strings.Contains(got, "+") || !strings.HasPrefix(got, "On (4): ") {
 		t.Fatalf("overflow %q", got)
 	}
 }

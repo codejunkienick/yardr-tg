@@ -35,10 +35,10 @@ func isOffer(data string) bool { return strings.HasPrefix(data, offerPrefix) }
 // active only with [reactions] read; typing with [typing]. Nothing here
 // reacts on its own: reactions come only from /v1/react.
 type ReadStates struct {
-	r      *Relay
-	yard   *yard.Client
-	stream *yard.Stream
-	cat    *i18n.Catalog
+	r    *Relay
+	yard *yard.Client
+	sub  *yard.Subscription
+	cat  *i18n.Catalog
 
 	typingEvery, offerEvery time.Duration
 
@@ -58,19 +58,19 @@ type window struct {
 	until  time.Time
 }
 
-func newReadStates(r *Relay, y *yard.Client, s *yard.Stream) (*ReadStates, error) {
+func newReadStates(r *Relay, y *yard.Client) (*ReadStates, error) {
 	cat, err := i18n.For(r.cfg.Language)
 	if err != nil {
 		return nil, fmt.Errorf("relay: %w", err)
 	}
-	rs := &ReadStates{r: r, yard: y, stream: s, cat: cat, typingEvery: typingEvery, offerEvery: offerEvery,
+	rs := &ReadStates{r: r, yard: y, cat: cat, typingEvery: typingEvery, offerEvery: offerEvery,
 		windows: map[int64]*window{}, working: map[string]bool{}, wake: make(chan struct{}, 1)}
 	return rs, nil
 }
 
 func (rs *ReadStates) tracking() bool {
 	re := rs.r.cfg.Reactions
-	return re != nil && re.Read != "" && rs.stream != nil
+	return re != nil && re.Read != "" && rs.sub != nil
 }
 
 // records is whether accepted messages get a store row: for tracking, and
@@ -181,6 +181,9 @@ type event struct {
 func (rs *ReadStates) handle(ctx context.Context, e yard.Event) {
 	switch e.Kind {
 	case "hook", "inbox_read", "inbox_shown", "replied", "crew_status", "crew_stopped":
+	case "crew_usage", "crew_started", "crew_rotation_asked", "crew_context_asked", "crew_restart_requested", "crew_switch_requested":
+		rs.handleCrew(ctx, e)
+		return
 	default:
 		return
 	}
@@ -252,19 +255,15 @@ func (rs *ReadStates) closeOffer(ctx context.Context, mid int64, notice string) 
 	}
 	if row.OfferMessageID > 0 {
 		_, err = rs.r.bot.EditMessageText(ctx, tg.EditMessageTextParams{ChatID: rs.r.cfg.Bot.ChatID,
-			MessageID: row.OfferMessageID, Text: rs.cat.T(notice, nil)})
+			MessageID: row.OfferMessageID, Text: rs.r.notice(rs.cat.T(notice, nil))})
 		if err != nil {
 			rs.r.log.Warn("relay: nudge offer not closed", "msg", mid, "err", err)
 		}
 	}
 }
 
-// run follows the stream and drives typing and offers until ctx ends.
+// run drives typing and offers until ctx ends.
 func (rs *ReadStates) run(ctx context.Context) {
-	if rs.stream != nil {
-		sub := rs.stream.Subscribe("read-states", rs.handle)
-		defer sub.Close()
-	}
 	typing := time.NewTicker(rs.typingEvery)
 	defer typing.Stop()
 	offers := time.NewTicker(rs.offerEvery)
@@ -345,7 +344,7 @@ func (rs *ReadStates) sendOffer(ctx context.Context, row store.ReadState, now ti
 	}
 	sent, err := rs.r.bot.SendMessage(ctx, tg.SendMessageParams{
 		ChatID: rs.r.cfg.Bot.ChatID, MessageThreadID: row.ThreadID, DisableNotification: true,
-		Text:            rs.cat.T("readstates.offer.header", map[string]any{"age": rs.age(now.Sub(row.LandedAt))}),
+		Text:            rs.r.notice(rs.cat.T("readstates.offer.header", map[string]any{"age": rs.age(now.Sub(row.LandedAt))})),
 		ReplyParameters: &tg.ReplyParameters{MessageID: row.MessageID, AllowSendingWithoutReply: true},
 		ReplyMarkup: &tg.InlineKeyboardMarkup{InlineKeyboard: [][]tg.InlineKeyboardButton{{
 			{Text: rs.cat.T("nudge.button.nudge", nil), CallbackData: offerPrefix + mid}}}},
@@ -421,7 +420,7 @@ func (rs *ReadStates) nudge(ctx context.Context, q *tg.CallbackQuery) string {
 func (rs *ReadStates) endOffer(ctx context.Context, row store.ReadState, notice string) {
 	_, _ = rs.r.st.SetNudgeOffer(ctx, row.MessageID, store.OfferClosed, row.OfferMessageID, rs.r.now())
 	_, err := rs.r.bot.EditMessageText(ctx, tg.EditMessageTextParams{ChatID: rs.r.cfg.Bot.ChatID,
-		MessageID: row.OfferMessageID, Text: notice})
+		MessageID: row.OfferMessageID, Text: rs.r.notice(notice)})
 	if err != nil {
 		rs.r.log.Warn("relay: nudge offer not updated", "msg", row.MessageID, "err", err)
 	}

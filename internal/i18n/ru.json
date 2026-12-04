@@ -4,6 +4,7 @@
  "bridge.ask_tell_decide_line": "Нажмите /decide, чтобы ответить.",
  "bridge.command_failed": "команда {name} не выполнена",
  "bridge.decide_menu": "Открытые решения, ждущие вас",
+ "bridge.handoff_started": "{crew} — началась передача контекста",
  "bridge.quota_exhausted": "квота исчерпана, сброс в {reset} ({agent})",
  "bridge.quota_unknown_time": "время неизвестно",
  "cards.ask_number": "вопрос #{n}",
@@ -648,5 +649,6 @@
  "statuspin.on": "В работе ({n}): {list}",
  "statuspin.more": "+{m}",
  "statuspin.asks": "{n} вопр.",
+ "statuspin.context": "конт. {pct}%",
  "statuspin.decide": "/decide"
 }

@@ -54,6 +54,8 @@ func reservedKey(key string) error {
 		return refuse("keys starting yardmail: are the bridge's own (whole mail)")
 	case strings.HasPrefix(key, "peermail:"):
 		return refuse("keys starting peermail: are reserved for the peer mail mirror")
+	case strings.HasPrefix(key, relay.CrewHandoffKeyPrefix):
+		return refuse("keys starting crew-handoff: are reserved for bridge notices")
 	}
 	return nil
 }
@@ -351,7 +353,7 @@ func (s *Server) apiTell(ctx context.Context, req request, keyHeader string) (an
 	}
 	native := askNativeRE.MatchString(given)
 	askWorded := askSingleRE.MatchString(title) || askBatchRE.MatchString(title) || (native && askKeyedRE.MatchString(title))
-	o := outbound{route: rt, text: body, format: "plain"}
+	o := outbound{route: rt, text: body, format: "plain", notice: true}
 	if askWorded && s.cardsPushDecisions() {
 		// The ask's pushed card already shows it: the plain-text tell
 		// would only duplicate it. A delivered no-op keeps the yard's

@@ -189,7 +189,7 @@ func (s *Service) closeGone(ctx context.Context, rows []store.Card) error {
 		delete(s.pending, row.MessageID)
 		if chat, _, ok := parseConversation(row.ConversationID); ok {
 			_, err := s.bot.EditMessageText(ctx, tg.EditMessageTextParams{ChatID: chat, MessageID: row.MessageID,
-				Text: tg.EscapeHTML(s.cat.T("cards.notice.gone", nil)), ParseMode: tg.ParseModeHTML})
+				Text: tg.EscapeHTML(s.notice(s.cat.T("cards.notice.gone", nil))), ParseMode: tg.ParseModeHTML})
 			if err != nil && first == nil {
 				first = err
 			}

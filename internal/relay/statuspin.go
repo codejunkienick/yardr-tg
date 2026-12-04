@@ -47,12 +47,12 @@ type StatusPin struct {
 	cat  *i18n.Catalog
 	pin  PinFunc
 
-	debounce, every time.Duration
+	debounce time.Duration
 
 	mu      sync.Mutex
 	ctx     context.Context // the run's, nil before it
 	flights map[int64][]flight
-	timers  map[int64]*time.Timer
+	pending map[int64]bool   // pending refreshes, true if allowed during a draft
 	last    map[int64]string // the text each thread's pin shows
 }
 
@@ -73,7 +73,7 @@ func (sp *StatusPin) landed(rt Route, thread, mid int64, seq uint64, text string
 	sp.flights[thread] = append(sp.flights[thread], flight{seq: int64(seq), mid: mid, conv: rt.Conversation, crew: rt.Crew,
 		snippet: snippet(text)})
 	sp.mu.Unlock()
-	sp.schedule(thread)
+	sp.schedule(thread, false)
 	if sp.yard != nil {
 		sp.r.drafts.start(thread, rt.Crew)
 	}
@@ -169,7 +169,7 @@ func (sp *StatusPin) drop(match func(flight) bool) {
 	}
 	sp.mu.Unlock()
 	for _, th := range touched {
-		sp.schedule(th)
+		sp.schedule(th, false)
 		sp.mu.Lock()
 		idle := len(sp.flights[th]) == 0
 		sp.mu.Unlock()
@@ -187,22 +187,42 @@ func (sp *StatusPin) drop(match func(flight) bool) {
 }
 
 // schedule refreshes thread's pin once the debounce ends; calls inside
-// the window share that one edit.
-func (sp *StatusPin) schedule(thread int64) {
+// the window share that one edit, even if a usage event joins a pending refresh.
+func (sp *StatusPin) schedule(thread int64, duringDraft bool) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if sp.pin == nil || sp.timers[thread] != nil {
+	if sp.pin == nil {
 		return
 	}
-	sp.timers[thread] = time.AfterFunc(sp.debounce, func() {
+	queued, pending := sp.pending[thread]
+	sp.pending[thread] = queued || duringDraft
+	if pending {
+		return
+	}
+	time.AfterFunc(sp.debounce, func() {
 		sp.mu.Lock()
-		delete(sp.timers, thread)
+		duringDraft := sp.pending[thread]
+		delete(sp.pending, thread)
 		ctx := sp.ctx
 		sp.mu.Unlock()
 		if ctx != nil && ctx.Err() == nil {
-			sp.refresh(ctx, thread, sp.openAsks(ctx))
+			sp.refresh(ctx, thread, sp.openAsks(ctx), duringDraft)
 		}
 	})
+}
+
+// crewUsage schedules each pin bound to the crew whose usage changed.
+func (sp *StatusPin) crewUsage(ctx context.Context, crew string) {
+	if sp.pin == nil {
+		return
+	}
+	routes, err := sp.r.topics.crewRoutes(ctx, crew)
+	if err != nil {
+		return // the periodic refresh will try again
+	}
+	for _, rt := range routes {
+		sp.schedule(rt.Thread, true)
+	}
 }
 
 // run pins every topic at start and again every tick, until ctx ends.
@@ -214,7 +234,7 @@ func (sp *StatusPin) run(ctx context.Context) {
 	sp.ctx = ctx
 	sp.mu.Unlock()
 	sp.restore(ctx)
-	tick := time.NewTicker(sp.every)
+	tick := time.NewTicker(statusEvery)
 	defer tick.Stop()
 	for {
 		sp.refreshAll(ctx)
@@ -240,23 +260,24 @@ func (sp *StatusPin) refreshAll(ctx context.Context) {
 	sp.mu.Unlock()
 	asks := sp.openAsks(ctx)
 	for th := range threads {
-		sp.refresh(ctx, th, asks)
+		sp.refresh(ctx, th, asks, false)
 	}
 }
 
 // refresh pins thread's current text unless the pin already shows it.
-func (sp *StatusPin) refresh(ctx context.Context, thread int64, asks []string) {
+func (sp *StatusPin) refresh(ctx context.Context, thread int64, asks []string, duringDraft bool) {
 	sp.mu.Lock()
-	busy := sp.yard != nil && len(sp.flights[thread]) > 0 // drafts show the turn; the pin waits for idle
+	busy := sp.yard != nil && len(sp.flights[thread]) > 0
 	sp.mu.Unlock()
-	if busy {
+	if busy && !duringDraft {
 		return
 	}
 	rt, err := sp.r.topics.route(ctx, thread)
 	if err != nil {
 		return
 	}
-	text := sp.render(sp.crewLabel(ctx, rt.Crew), sp.live(thread), asks)
+	label, contextPct := sp.crewLabel(ctx, rt.Crew)
+	text := sp.render(label, contextPct, sp.live(thread), asks)
 	sp.mu.Lock()
 	same := sp.last[thread] == text
 	sp.mu.Unlock()
@@ -309,14 +330,14 @@ func (sp *StatusPin) openAsks(ctx context.Context) []string {
 
 // crewLabel is the bound model and effort as <model>-<effort>, else the
 // model, else <crew>-<effort>, else the crew name. The running session's
-// model wins over the crew's configured one.
-func (sp *StatusPin) crewLabel(ctx context.Context, crew string) string {
+// model wins over the crew's configured one. Return its context reading too.
+func (sp *StatusPin) crewLabel(ctx context.Context, crew string) (string, int) {
 	if sp.yard == nil || crew == "" {
-		return crew
+		return crew, 0
 	}
 	m, err := sp.yard.GetCrew(ctx, crew)
 	if err != nil || m == nil {
-		return crew
+		return crew, 0
 	}
 	model := ""
 	if m.Launch != nil {
@@ -332,18 +353,21 @@ func (sp *StatusPin) crewLabel(ctx context.Context, crew string) string {
 		model = crew
 	}
 	if v, _ := m.Config["effort"].(string); v != "" {
-		return model + "-" + v
+		model += "-" + v
 	}
-	return model
+	return model, m.ContextPct
 }
 
 // render is the pin's text: line 1 within statusLineMax runes, then, with
 // open asks, up to statusTitles titles and the /decide hint.
-func (sp *StatusPin) render(label string, snips, asks []string) string {
+func (sp *StatusPin) render(label string, contextPct int, snips, asks []string) string {
 	t := sp.cat.T
 	suffix := ""
+	if contextPct > 0 {
+		suffix += " · " + t("statuspin.context", map[string]any{"pct": contextPct})
+	}
 	if len(asks) > 0 {
-		suffix = " · " + t("statuspin.asks", map[string]any{"n": len(asks)})
+		suffix += " · " + t("statuspin.asks", map[string]any{"n": len(asks)})
 	}
 	line := cut(label, statusLineMax-len([]rune(suffix))) + suffix
 	for k := len(snips); k > 0; k-- {

@@ -264,17 +264,15 @@ func TestTopicPin(t *testing.T) {
 	}
 }
 
-// The status pin shows the idle model and open asks, then what is in
-// flight, and idle again once every message is answered: one message,
-// edited in place, apart from an operator's own "status" pin. A reply
-// settles only the message it answers.
+// The status pin shows model, context and asks. Usage refreshes it in place
+// during a draft, independently of the operator's own "status" pin.
 func TestStatusPin(t *testing.T) {
 	b := startWith(t, `read = "✍"`, func(f *fakes) {
 		f.status = true
-		f.y.Result("GetCrew", `{"name":"yardmaster","config":{"effort":"high"},"launch":{"model":"neon"}}`)
+		f.y.Result("GetCrew", `{"name":"yardmaster","config":{"effort":"high"},"launch":{"model":"neon"},"context_pct":48,"context_window":524288,"future":true}`)
 	})
 	testutil.Wait(t, "idle pin", func() bool { return len(b.called("pinChatMessage")) == 1 })
-	if m := b.called("sendMessage")[0].Body; m["text"] != "neon-high · 1 ask\n• Ship it?\n/decide" || m["disable_notification"] != true {
+	if m := b.called("sendMessage")[0].Body; m["text"] != "neon-high · ctx 48% · 1 ask\n• Ship it?\n/decide" || m["disable_notification"] != true {
 		t.Fatalf("idle pin %v", m)
 	}
 	_, op := b.post(t, "/v1/pin", secret, map[string]any{"slot": "status", "text": "Deploying"})
@@ -287,14 +285,73 @@ func TestStatusPin(t *testing.T) {
 	if d := b.called("sendMessageDraft")[0].Body; d["can_stop"] != true || d["text"] != "" {
 		t.Fatalf("draft %v", d)
 	}
+	b.y.Result("GetCrew", `{"name":"yardmaster","config":{"effort":"high"},"launch":{"model":"neon"},"context_pct":0}`)
+	b.y.Events <- event(8, "crew_usage", `{"member":"yardmaster","kind":"codex","usage":{"input_tokens":123}}`)
+	b.y.Events <- event(9, "crew_usage", `{"member":"yardmaster","kind":"codex","usage":{"input_tokens":456}}`)
+	testutil.Wait(t, "usage edit", func() bool { return len(b.called("editMessageText")) > 0 })
+	if m := b.called("editMessageText")[0].Body; m["message_id"] != float64(1) || m["text"] != "neon-high · 1 ask\n• Ship it?\n/decide" {
+		t.Fatalf("zero context pin %v", m)
+	}
 	b.post(t, "/v1/send", secret, map[string]any{"text": "done", "key": "s1", "reply_to": 60})
 	b.post(t, "/v1/send", secret, map[string]any{"text": "done", "key": "s2", "reply_to": 61})
 	time.Sleep(100 * time.Millisecond)
-	if n := len(b.called("editMessageText")); n != 0 {
-		t.Fatalf("pin edited %d times during a turn", n)
+	if n := len(b.called("editMessageText")); n != 1 {
+		t.Fatalf("pin edited %d times for one changed reading", n)
 	}
 	if n := len(b.called("pinChatMessage")); n != 2 {
 		t.Fatalf("pinned %d times", n)
+	}
+	if err := b.relay.Topics().EnsureConfigured(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	b.y.Result("GetCrew", `{"name":"clerk","model":"ember","context_pct":55}`)
+	b.y.Events <- event(10, "crew_usage", `{"member":"clerk"}`)
+	testutil.Wait(t, "Ops pin", func() bool { return len(b.called("pinChatMessage")) == 3 })
+	if m := b.called("sendMessage")[4].Body; m["message_thread_id"] != float64(77) || m["text"] != "ember · ctx 55% · 1 ask\n• Ship it?\n/decide" {
+		t.Fatalf("Ops context pin %v", m)
+	}
+}
+
+func TestCrewHandoffNotices(t *testing.T) {
+	b := startWith(t, "[telegram]\nsystem_prefix = 'Bridge<'")
+	if err := b.relay.Topics().EnsureConfigured(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for i, e := range []struct{ kind, data string }{
+		{"crew_restart_requested", `{"crew":"clerk","reason":"requested by nick"}`},
+		{"crew_switch_requested", `{"crew":"clerk","operation":"force","mode":"force"}`},
+		{"crew_rotation_asked", `{"crew":"clerk","user":"someone-else"}`},
+		{"crew_rotation_asked", `{"crew":"unrouted"}`},
+		{"crew_rotation_asked", `{"crew":"clerk","future":true}`},
+		{"crew_restart_requested", `{"crew":"clerk","reason":"rotation (no handoff within grace)"}`},
+		{"crew_context_asked", `{"crew":"clerk","pct":86,"window":524288}`},
+		{"crew_started", `{"crew":"clerk"}`},
+		{"crew_switch_requested", `{"crew":"clerk","operation":"sw-1"}`},
+		{"crew_restart_requested", `{"crew":"clerk","mode":"handoff"}`},
+		{"crew_restart_requested", `{"crew":"yardmaster","reason":"handoff"}`},
+	} {
+		line := event(i+1, e.kind, e.data)
+		b.y.Events <- line
+		if e.kind == "crew_switch_requested" {
+			b.y.Events <- line // replay of the same event seq
+		}
+	}
+	testutil.Wait(t, "handoff stream cursor", func() bool {
+		seq, _, _ := b.st.Cursor(t.Context(), store.CursorYardEventSeq)
+		return seq == 11
+	})
+	sent := b.called("sendMessage")
+	if len(sent) != 3 {
+		t.Fatalf("handoff messages %v", sent)
+	}
+	for i, want := range []struct {
+		crew   string
+		thread any
+	}{{"clerk", float64(77)}, {"clerk", float64(77)}, {"yardmaster", nil}} {
+		m := sent[i].Body
+		if m["message_thread_id"] != want.thread || m["disable_notification"] != true || m["text"] != "Bridge< "+want.crew+" started handoff" {
+			t.Fatalf("handoff %d: %v", i, m)
+		}
 	}
 }
 
@@ -333,14 +390,15 @@ func TestTopicRouting(t *testing.T) {
 // While the crew works, typing shows; a message left unread past
 // nudge_after gets an offer, and its Nudge tap nudges the crew member.
 func TestTypingAndNudgeOffer(t *testing.T) {
-	b := startWith(t, "read = \"✍\"\nnudge_after = 1\n[typing]\nseconds = 1")
+	b := startWith(t, "read = \"✍\"\nnudge_after = 1\n[typing]\nseconds = 1\n[telegram]\nsystem_prefix = 'Bridge'")
 	b.tg.Updates <- []map[string]any{message(50, 60, "anyone?", nil)}
 	b.y.Events <- event(8, "crew_status", `{"crew":"yardmaster","status":"working"}`)
 	testutil.Wait(t, "typing", func() bool { return len(b.called("sendChatAction")) > 0 })
 	testutil.Wait(t, "offer", func() bool { return len(b.called("sendMessage")) == 1 })
 	offer := b.called("sendMessage")[0].Body
 	data := offer["reply_markup"].(map[string]any)["inline_keyboard"].([]any)[0].([]any)[0].(map[string]any)["callback_data"].(string)
-	if data != "rs1:60" || offer["reply_parameters"].(map[string]any)["message_id"] != float64(60) {
+	if data != "rs1:60" || offer["reply_parameters"].(map[string]any)["message_id"] != float64(60) ||
+		!strings.HasPrefix(offer["text"].(string), "Bridge Unread for ") {
 		t.Fatalf("offer %v", offer)
 	}
 	b.tg.Updates <- tap(51, 1, data)
@@ -349,6 +407,19 @@ func TestTypingAndNudgeOffer(t *testing.T) {
 		t.Fatalf("nudge %v", n)
 	}
 	testutil.Wait(t, "offer closed", func() bool { return len(b.called("editMessageText")) == 1 })
+	if text := lastText(b, "editMessageText"); text != "Bridge Nudge requested; waiting for the daemon." {
+		t.Fatalf("closed offer %q", text)
+	}
+	b.tg.Updates <- []map[string]any{message(52, 61, "one more", nil)}
+	testutil.Wait(t, "second offer", func() bool {
+		row, _, _ := b.st.ReadStateOf(t.Context(), 61)
+		return row.Offer == store.OfferOffered
+	})
+	b.y.Events <- event(9, "inbox_read", `{"reader":"yardmaster","through":7}`)
+	testutil.Wait(t, "read offer closed", func() bool { return len(b.called("editMessageText")) == 2 })
+	if text := lastText(b, "editMessageText"); text != "Bridge Message read; nothing nudged." {
+		t.Fatalf("read offer %q", text)
+	}
 }
 
 // /v1/widget sends through sendWidget and refuses oversize html before

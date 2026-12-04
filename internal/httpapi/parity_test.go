@@ -132,7 +132,7 @@ func TestWholeMailBeforeTell(t *testing.T) {
 	}
 	sent := b.called("sendMessage")
 	if len(sent) != 2 || sent[0].Body["text"] != "mail from yardmaster\n<blockquote>The shed &lt;is&gt; painted.</blockquote>" ||
-		sent[1].Body["text"] != "mail from yardmaster\nThe shed" {
+		sent[1].Body["text"] != "⚙️ Yard: mail from yardmaster\nThe shed" {
 		t.Fatalf("sends %v", sent)
 	}
 	// Mirrored once already: a tell to another conversation is not held by it.
@@ -148,8 +148,7 @@ func TestWholeMailBeforeTell(t *testing.T) {
 // An ask tell while decision cards are pushed sends nothing: the card
 // already shows it, and the delivered no-op keeps the yard's notify hook
 // from retrying. With push off or limited to runs, the tell goes with the
-// Tap /decide line; without cards, or for a non-ask tell, the plain text
-// goes as before.
+// Tap /decide line. Both forms carry the configured bridge prefix.
 func TestAskTellSuppressedWithCards(t *testing.T) {
 	push := start(t)
 	push.cfg.Yardr.CardsPush = true
@@ -169,22 +168,50 @@ func TestAskTellSuppressedWithCards(t *testing.T) {
 	}
 	push.cfg.Yardr.CardsPushKinds = []string{"run"}
 	if code, ans := push.post(t, "/v1/tell", secret, map[string]any{"title": "yardmaster asks", "text": "Ship it?", "key": "t5"}); code != 200 ||
-		ans["delivered"] != true || lastText(push, "sendMessage") != "yardmaster asks\nShip it?\nTap /decide to answer." {
+		ans["delivered"] != true || lastText(push, "sendMessage") != "⚙️ Yard: yardmaster asks\nShip it?\nTap /decide to answer." {
 		t.Fatalf("run-only push ask tell %d %v", code, ans)
 	}
 	b := start(t)
 	if code, ans := b.post(t, "/v1/tell", secret, map[string]any{"title": "yardmaster asks", "text": "Ship it?", "key": "t1"}); code != 200 ||
-		ans["delivered"] != true || lastText(b, "sendMessage") != "yardmaster asks\nShip it?\nTap /decide to answer." {
+		ans["delivered"] != true || lastText(b, "sendMessage") != "⚙️ Yard: yardmaster asks\nShip it?\nTap /decide to answer." {
 		t.Fatalf("push-off ask tell %d %v", code, ans)
 	}
 	if code, ans := b.post(t, "/v1/tell", secret, map[string]any{"title": "note", "text": "world", "key": "t4"}); code != 200 ||
-		ans["delivered"] != true || lastText(b, "sendMessage") != "note\nworld" {
+		ans["delivered"] != true || lastText(b, "sendMessage") != "⚙️ Yard: note\nworld" {
 		t.Fatalf("non-ask tell %d %v", code, ans)
 	}
 	bare := startBare(t)
 	if code, ans := bare.post(t, "/v1/tell", secret, map[string]any{"title": "yardmaster asks", "text": "Ship it?", "key": "t1"}); code != 200 ||
-		ans["delivered"] != true || lastText(bare, "sendMessage") != "yardmaster asks\nShip it?" {
+		ans["delivered"] != true || lastText(bare, "sendMessage") != "⚙️ Yard: yardmaster asks\nShip it?" {
 		t.Fatalf("ask tell without cards %d %v", code, ans)
+	}
+}
+
+func TestTellPrefixKeepsDeliveryIdentity(t *testing.T) {
+	b := startWith(t, "[telegram]\nsystem_prefix = ''")
+	for _, path := range []string{"/v1/tell", "/v1/send", "/v1/tell"} {
+		code, ans := b.post(t, path, secret, map[string]any{"text": "plain", "key": "plain"})
+		if code != 200 || ans["delivered"] != true || ans["message_id"] != "1" {
+			t.Fatalf("%s with the same plain delivery identity: %d %v", path, code, ans)
+		}
+	}
+	if sent := b.called("sendMessage"); len(sent) != 1 || sent[0].Body["text"] != "plain" {
+		t.Fatalf("unprefixed delivery %v", sent)
+	}
+	b = startWith(t, "[telegram]\nsystem_prefix = 'Bridge'")
+	for _, path := range []string{"/v1/send", "/v1/tell"} {
+		if code, _ := b.post(t, path, secret, map[string]any{"text": "plain", "key": "crew-handoff:clerk:0"}); code != 400 {
+			t.Fatalf("%s accepted a handoff ledger key: %d", path, code)
+		}
+	}
+	b.post(t, "/v1/send", secret, map[string]any{"text": "agent text", "key": "agent"})
+	// A plain send seeds the same fingerprint a tell before prefixes used.
+	if code, ans := b.post(t, "/v1/tell", secret, map[string]any{"text": "agent text", "key": "agent"}); code != 200 || ans["message_id"] != "1" {
+		t.Fatalf("tell replay of pre-prefix receipt: %d %v", code, ans)
+	}
+	b.post(t, "/v1/tell", secret, map[string]any{"text": "notice text", "key": "tell"})
+	if sent := b.called("sendMessage"); len(sent) != 2 || sent[0].Body["text"] != "agent text" || sent[1].Body["text"] != "Bridge notice text" {
+		t.Fatalf("agent and notice messages %v", sent)
 	}
 }
 

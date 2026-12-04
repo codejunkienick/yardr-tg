@@ -4,6 +4,7 @@
  "bridge.ask_tell_decide_line": "Tap /decide to answer.",
  "bridge.command_failed": "command {name} failed",
  "bridge.decide_menu": "Open decisions waiting on you",
+ "bridge.handoff_started": "{crew} started handoff",
  "bridge.quota_exhausted": "quota exhausted, resets at {reset} ({agent})",
  "bridge.quota_unknown_time": "unknown time",
  "cards.ask_number": "ask #{n}",
@@ -648,5 +649,6 @@
  "statuspin.on": "On ({n}): {list}",
  "statuspin.more": "+{m}",
  "statuspin.asks": "{n} ask",
+ "statuspin.context": "ctx {pct}%",
  "statuspin.decide": "/decide"
 }

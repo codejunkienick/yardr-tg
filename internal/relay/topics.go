@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -112,6 +113,19 @@ func (t *Topics) Served(ctx context.Context) ([]Route, error) {
 		return nil, err
 	}
 	return t.served(rows), nil
+}
+
+// crewRoutes lists a crew's served topics first, then General if bound to it.
+func (t *Topics) crewRoutes(ctx context.Context, crew string) ([]Route, error) {
+	routes, err := t.Served(ctx)
+	if err != nil {
+		return nil, err
+	}
+	routes = slices.DeleteFunc(routes, func(rt Route) bool { return rt.Crew != crew })
+	if rt := t.main(); rt.Crew == crew {
+		routes = append(routes, rt)
+	}
+	return routes, nil
 }
 
 // Resolve is the route a /v1 request names: topic by a served topic's

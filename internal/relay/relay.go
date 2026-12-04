@@ -111,23 +111,29 @@ func New(o Options) (*Relay, error) {
 	r.topics = NewTopics(o.Config, o.Bot, o.Store, o.Log)
 	r.topics.now = o.Now
 	var err error
-	if r.reads, err = newReadStates(r, o.Yard, o.Stream); err != nil {
+	if r.reads, err = newReadStates(r, o.Yard); err != nil {
 		return nil, err
 	}
 	cat, err := i18n.For(o.Config.Language)
 	if err != nil {
 		return nil, fmt.Errorf("relay: %w", err)
 	}
-	r.status = &StatusPin{r: r, yard: o.Yard, cat: cat, debounce: statusDebounce, every: statusEvery,
-		flights: map[int64][]flight{}, timers: map[int64]*time.Timer{}, last: map[int64]string{}}
+	r.status = &StatusPin{r: r, yard: o.Yard, cat: cat, debounce: statusDebounce,
+		flights: map[int64][]flight{}, pending: map[int64]bool{}, last: map[int64]string{}}
 	r.drafts = &drafts{r: r, every: draftEvery, live: map[int64]draftRun{}}
 	if o.Tick > 0 {
 		r.drafts.every = o.Tick
-		r.status.debounce, r.status.every = o.Tick, o.Tick
+		r.status.debounce = o.Tick
 		r.reads.typingEvery, r.reads.offerEvery = o.Tick, o.Tick
+	}
+	// Register before the yard stream can start replaying its backlog.
+	if o.Stream != nil {
+		r.reads.sub = o.Stream.Subscribe("read-states", r.reads.handle)
 	}
 	return r, nil
 }
+
+func (r *Relay) notice(text string) string { return config.Notice(r.cfg.Telegram.SystemPrefix, text) }
 
 // Topics is the relay's topic map, shared with the HTTP API.
 func (r *Relay) Topics() *Topics { return r.topics }
@@ -155,6 +161,9 @@ func (r *Relay) Answered(conv string, mid int64) { r.status.answered(conv, mid) 
 func (r *Relay) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if r.reads.sub != nil {
+		defer r.reads.sub.Close()
+	}
 	go r.reads.run(ctx)
 	go r.status.run(ctx)
 	r.drafts.mu.Lock()

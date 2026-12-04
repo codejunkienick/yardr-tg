@@ -129,7 +129,7 @@ func TestDraftStreamStopsAndInterrupts(t *testing.T) {
 	n := len(fake.Called("sendMessageDraft"))
 	testutil.Wait(t, "queued turn streams", func() bool { return len(fake.Called("sendMessageDraft")) > n+1 })
 	r.status.pin = func(context.Context, string, int64, string) error { t.Error("pin edited during a turn"); return nil }
-	r.status.refresh(ctx, 9, []string{"new ask"})
+	r.status.refresh(ctx, 9, []string{"new ask"}, false)
 	r.status.pin = nil
 	cur, _ := lastDraft(fake)["draft_id"].(float64)
 	r.handle(ctx, stopUpdate(t, 5, int(cur))) // a lone stop frees the topic

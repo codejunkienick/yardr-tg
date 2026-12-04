@@ -134,6 +134,7 @@ cards = true
 %[6]s
 [[topic]]
 name = "Ops"
+crew = "clerk"
 `, state, botID, chatID, hook.URL, home, reactions)
 	cfg, err := config.Parse([]byte(raw), filepath.Join(state, "settings.toml"), state)
 	if err != nil {

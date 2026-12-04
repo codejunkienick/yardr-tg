@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"yardr-tg/internal/config"
 	"yardr-tg/internal/media"
 	"yardr-tg/internal/relay"
 	"yardr-tg/internal/store"
@@ -58,6 +59,7 @@ type outbound struct {
 	format      string // plain, html or markdown
 	fallback    string // auto format's reason the text went plain
 	silent      bool
+	notice      bool // a plain /v1/tell, whose prefix is presentation only
 	textOptions bool
 	replyTo     int64
 	files       []file
@@ -100,6 +102,11 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 	if reason != "" {
 		return fail(reason)
 	}
+	needsKeyboard := !o.textOptions && o.keyboard == nil && offersOptions(visible)
+	if o.notice {
+		body = config.Notice(s.cfg.Telegram.SystemPrefix, body)
+		visible = body
+	}
 	caption := len(o.files) > 0
 	switch {
 	case strings.TrimSpace(visible) == "" && !caption, tg.UTF16Len(visible) > tg.MaxTextUnits:
@@ -130,7 +137,7 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 		what["keyboard"] = o.keyboard
 	}
 	fp := fingerprint(what)
-	if !o.textOptions && o.keyboard == nil && offersOptions(visible) {
+	if needsKeyboard {
 		saved, ok, err := s.st.Delivery(ctx, o.key)
 		if err != nil || !ok || saved.Fingerprint != fp || saved.Status == store.DeliveryFailed {
 			return fail("options_need_keyboard")

@@ -15,7 +15,7 @@ import (
 )
 
 func TestReconcileDrawsWhatWasDecidedElsewhere(t *testing.T) {
-	h := newHarness(t)
+	h := newHarness(t, func(o *Options) { o.SystemPrefix = "<Bridge>" })
 	h.y.put(askCard())
 	h.y.put(routineRunCard())
 	h.y.put(moveCard())
@@ -50,7 +50,7 @@ func TestReconcileDrawsWhatWasDecidedElsewhere(t *testing.T) {
 	for msg, want := range map[int64][]string{
 		ask:  {"✓ Answered", "Chosen: 1. SQLite", "By operator"},
 		run:  {"✕ Declined", "Reason: not today"},
-		move: {"no longer in the yard"},
+		move: {"&lt;Bridge&gt; This card is no longer in the yard."},
 	} {
 		m := h.tgf.Message(msg)
 		for _, w := range want {
