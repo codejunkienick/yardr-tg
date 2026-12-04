@@ -52,9 +52,15 @@ type StatusPin struct {
 	mu      sync.Mutex
 	ctx     context.Context // the run's, nil before it
 	flights map[int64][]flight
-	pending map[int64]bool   // pending refreshes, true if allowed during a draft
-	last    map[int64]string // the text each thread's pin shows
+	early   map[int64]struct{} // mids answered before their flight landed
+	pending map[int64]bool     // pending refreshes, true if allowed during a draft
+	last    map[int64]string   // the text each thread's pin shows
 }
+
+// earlyCap is how many answers to messages with no flight yet are
+// remembered; beyond it old ones give way. Telegram message ids never
+// recur, so a forgotten answer only costs a second tap.
+const earlyCap = 1024
 
 // EnableStatusPin turns the status pin on, pinning through pin. Call it
 // before Run.
@@ -64,12 +70,20 @@ func (r *Relay) EnableStatusPin(pin PinFunc) { r.status.pin = pin }
 // live drafts, which need the yard.
 func (sp *StatusPin) tracking() bool { return sp.pin != nil || sp.yard != nil }
 
-// landed records a user message of thread the yard accepted as seq.
+// landed records a user message of thread the yard accepted as seq. One
+// answered before it landed (a reaction in the hook gap) settles the read
+// row accepted just wrote instead: no flight, and no draft starts.
 func (sp *StatusPin) landed(rt Route, thread, mid int64, seq uint64, text string) {
 	if !sp.tracking() {
 		return
 	}
 	sp.mu.Lock()
+	if _, ok := sp.early[mid]; ok {
+		delete(sp.early, mid)
+		sp.mu.Unlock()
+		sp.r.reads.settleSent(rt.Conversation, mid)
+		return
+	}
 	sp.flights[thread] = append(sp.flights[thread], flight{seq: int64(seq), mid: mid, conv: rt.Conversation, crew: rt.Crew,
 		snippet: snippet(text)})
 	sp.mu.Unlock()
@@ -126,7 +140,10 @@ func (sp *StatusPin) settle(kind string, e yard.Event, d event) {
 
 // answered drops the one message a send of conv replies to; the others
 // stay pending.
-// A send with no reply_to answers all of conv, as it ends its typing.
+// A send with no reply_to answers all of conv, as it ends its typing. An
+// unknown conv (a reaction by explicit id, past the message log's trim)
+// settles mid wherever it flies. An answer with no matching flight is
+// remembered for its landing, so one tap in the hook gap suffices.
 func (sp *StatusPin) answered(conv string, mid int64) {
 	if !sp.tracking() {
 		return
@@ -134,7 +151,32 @@ func (sp *StatusPin) answered(conv string, mid int64) {
 	if mid > 0 {
 		sp.r.reads.settleSent(conv, mid)
 	}
-	sp.drop(func(f flight) bool { return f.conv == conv && (mid == 0 || f.mid == mid) })
+	sp.mu.Lock()
+	touched := sp.dropLocked(func(f flight) bool {
+		if mid == 0 {
+			return conv != "" && f.conv == conv
+		}
+		return f.mid == mid && (conv == "" || f.conv == conv)
+	})
+	if len(touched) == 0 && mid > 0 {
+		sp.rememberLocked(mid)
+	}
+	sp.mu.Unlock()
+	sp.settled(touched)
+}
+
+// rememberLocked keeps an answer with no flight yet; sp.mu is held.
+func (sp *StatusPin) rememberLocked(mid int64) {
+	if sp.early == nil {
+		sp.early = map[int64]struct{}{}
+	}
+	for len(sp.early) >= earlyCap {
+		for m := range sp.early {
+			delete(sp.early, m)
+			break
+		}
+	}
+	sp.early[mid] = struct{}{}
 }
 
 // oldest is thread's oldest message, the turn a stop cancels.
@@ -153,8 +195,15 @@ func (sp *StatusPin) interrupted(first flight) {
 }
 
 func (sp *StatusPin) drop(match func(flight) bool) {
-	var touched []int64
 	sp.mu.Lock()
+	touched := sp.dropLocked(match)
+	sp.mu.Unlock()
+	sp.settled(touched)
+}
+
+// dropLocked removes the matching flights; sp.mu is held.
+func (sp *StatusPin) dropLocked(match func(flight) bool) []int64 {
+	var touched []int64
 	for th, fs := range sp.flights {
 		kept := fs[:0:0]
 		for _, f := range fs {
@@ -167,7 +216,10 @@ func (sp *StatusPin) drop(match func(flight) bool) {
 			sp.flights[th] = kept
 		}
 	}
-	sp.mu.Unlock()
+	return touched
+}
+
+func (sp *StatusPin) settled(touched []int64) {
 	for _, th := range touched {
 		sp.schedule(th, false)
 		sp.mu.Lock()

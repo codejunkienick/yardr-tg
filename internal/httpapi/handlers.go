@@ -501,6 +501,14 @@ func (s *Server) apiReact(ctx context.Context, req request, keyHeader string) (a
 	}
 	r := ledgerReceipt(d, err)
 	r.MessageID = strconv.FormatInt(mid, 10)
+	if err == nil && r.Delivered && emoji != "" {
+		// A reaction answers the message like a reply: its draft stops
+		// and the status pin clears. Clearing (none) is no answer. An
+		// explicit id carries no conversation: Answered settles mid
+		// against the pending flights, and remembers the answer when
+		// its flight has not landed yet.
+		s.relay.Answered(conv, mid)
+	}
 	return r, nil
 }
 

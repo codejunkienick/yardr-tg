@@ -427,14 +427,16 @@ func (rs *ReadStates) endOffer(ctx context.Context, row store.ReadState, notice 
 }
 
 // settleSent makes the message a send of conv replied to done in the store,
-// so a restart does not bring it back as pending.
+// so a restart does not bring it back as pending. An unknown conv (a
+// reaction by explicit id) settles mid on its own: Telegram ids are unique
+// per chat.
 func (rs *ReadStates) settleSent(conv string, mid int64) {
 	if !rs.records() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if row, ok, err := rs.r.st.ReadStateOf(ctx, mid); err == nil && ok && row.ConversationID == conv {
+	if row, ok, err := rs.r.st.ReadStateOf(ctx, mid); err == nil && ok && (conv == "" || row.ConversationID == conv) {
 		rs.step(ctx, row, store.ReadDone, "readstates.offer.done")
 	}
 }

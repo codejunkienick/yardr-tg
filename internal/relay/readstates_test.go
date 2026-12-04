@@ -89,3 +89,52 @@ func TestStatusPinRestartUntracked(t *testing.T) {
 		t.Fatalf("restored %+v", fs)
 	}
 }
+
+// An answer with no conversation (a reaction by explicit id, past the
+// message log's trim) settles mid's flight only; the queued turn stays.
+func TestAnsweredUnknownConvSettlesFlight(t *testing.T) {
+	ctx := t.Context()
+	st, _ := store.Open(ctx, t.TempDir()+"/s.db")
+	defer st.Close()
+	r := &Relay{st: st, cfg: &config.Config{}, now: time.Now}
+	r.status = &StatusPin{r: r, flights: map[int64][]flight{}, pending: map[int64]bool{}, debounce: time.Hour,
+		pin: func(context.Context, string, int64, string) error { return nil }}
+	r.reads = &ReadStates{r: r}
+	r.status.landed(Route{Conversation: "1", Crew: "c"}, 0, 60, 1, "old")
+	r.status.landed(Route{Conversation: "1", Crew: "c"}, 0, 61, 2, "new")
+	r.status.answered("", 60)
+	if fs := r.status.flights[0]; len(fs) != 1 || fs[0].mid != 61 {
+		t.Fatalf("flights %+v", fs)
+	}
+	r.status.answered("", 62) // unknown: the queued turn stays
+	if fs := r.status.flights[0]; len(fs) != 1 || fs[0].mid != 61 {
+		t.Fatalf("flights %+v", fs)
+	}
+}
+
+// An answer arriving before its flight lands (a reaction in the hook gap)
+// settles the landing: no flight starts, the read row ends done, and the
+// spent answer lets later messages land normally.
+func TestAnsweredBeforeLanded(t *testing.T) {
+	ctx := t.Context()
+	st, _ := store.Open(ctx, t.TempDir()+"/s.db")
+	defer st.Close()
+	r := &Relay{st: st, cfg: &config.Config{}, now: time.Now}
+	r.status = &StatusPin{r: r, flights: map[int64][]flight{}, pending: map[int64]bool{}, debounce: time.Hour,
+		pin: func(context.Context, string, int64, string) error { return nil }}
+	r.reads = &ReadStates{r: r}
+	rt := Route{Conversation: "1", Crew: "c"}
+	r.status.answered("1", 60)
+	r.reads.accepted(ctx, 60, rt, 0, 3)
+	r.status.landed(rt, 0, 60, 3, "hi")
+	if fs := r.status.flights[0]; len(fs) != 0 {
+		t.Fatalf("answered flight landed: %+v", fs)
+	}
+	if row, ok, _ := st.ReadStateOf(ctx, 60); !ok || row.State != store.ReadDone {
+		t.Fatalf("read row %+v %v", row, ok)
+	}
+	r.status.landed(rt, 0, 61, 4, "next")
+	if fs := r.status.flights[0]; len(fs) != 1 || fs[0].mid != 61 {
+		t.Fatalf("flights %+v", fs)
+	}
+}

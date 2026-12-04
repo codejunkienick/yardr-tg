@@ -94,6 +94,28 @@ func TestExplicitReact(t *testing.T) {
 	}
 }
 
+// A /v1/react answer settles the message's in-flight draft like a reply;
+// clearing the reaction (none) leaves it ticking.
+func TestReactSettlesDraft(t *testing.T) {
+	b := start(t)
+	b.tg.Updates <- []map[string]any{message(50, 60, "please fix it", nil)}
+	testutil.Wait(t, "draft", func() bool { return len(b.called("sendMessageDraft")) > 0 })
+	if code, ans := b.post(t, "/v1/react", secret, map[string]any{"reaction": "none", "message_id": 60, "key": "rx0"}); code != 200 || ans["delivered"] != true {
+		t.Fatalf("react none: %d %v", code, ans)
+	}
+	n := len(b.called("sendMessageDraft"))
+	testutil.Wait(t, "draft continues", func() bool { return len(b.called("sendMessageDraft")) > n+1 })
+	if code, ans := b.post(t, "/v1/react", secret, map[string]any{"reaction": "done", "key": "rx1"}); code != 200 || ans["delivered"] != true || ans["message_id"] != "60" {
+		t.Fatalf("react done: %d %v", code, ans)
+	}
+	time.Sleep(150 * time.Millisecond)
+	n = len(b.called("sendMessageDraft"))
+	time.Sleep(150 * time.Millisecond)
+	if got := len(b.called("sendMessageDraft")); got != n {
+		t.Fatalf("drafts continued after the react: %d -> %d", n, got)
+	}
+}
+
 // The hub commands run over yard.sock and answer in the chat, their taps
 // redraw in place; a forwarded command reaches the yard as text.
 func TestOperatorHubsRelayed(t *testing.T) {
