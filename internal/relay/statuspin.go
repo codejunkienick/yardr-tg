@@ -380,9 +380,10 @@ func (sp *StatusPin) openAsks(ctx context.Context) []string {
 	return out
 }
 
-// crewLabel is the bound model and effort as <model>-<effort>, else the
-// model, else <crew>-<effort>, else the crew name. The running session's
-// model wins over the crew's configured one. Return its context reading too.
+// crewLabel is the bound model with effort as its own segment
+// (<model> · <effort>), else the model, else the crew name with effort,
+// else the crew name. The running session's model wins over the crew's
+// configured one. Return its context reading too.
 func (sp *StatusPin) crewLabel(ctx context.Context, crew string) (string, int) {
 	if sp.yard == nil || crew == "" {
 		return crew, 0
@@ -404,10 +405,63 @@ func (sp *StatusPin) crewLabel(ctx context.Context, crew string) (string, int) {
 	if model == "" {
 		model = crew
 	}
-	if v, _ := m.Config["effort"].(string); v != "" {
-		model += "-" + v
+	if e := crewEffort(m); e != "" && !strings.HasSuffix(model, "-"+e) {
+		model += " · " + e
 	}
 	return model, m.ContextPct
+}
+
+// crewEffort is m's effort: Config["effort"], the launch's, then the
+// effort flags in Config["args"].
+func crewEffort(m *yard.CrewMember) string {
+	if v, _ := m.Config["effort"].(string); v != "" {
+		return v
+	}
+	if m.Launch != nil && m.Launch.Effort != "" {
+		return m.Launch.Effort
+	}
+	return effortFromArgs(m.Config["args"])
+}
+
+// effortFromArgs reads --effort/--reasoning-effort (space or =) and
+// model_reasoning_effort= from a crew config's args.
+func effortFromArgs(v any) string {
+	var args []string
+	switch t := v.(type) {
+	case []string:
+		args = t
+	case string:
+		args = strings.Fields(t)
+	case []any:
+		for _, e := range t {
+			if s, ok := e.(string); ok {
+				args = append(args, s)
+			}
+		}
+	default:
+		return ""
+	}
+	for i, a := range args {
+		switch {
+		case a == "--effort" || a == "--reasoning-effort":
+			if i+1 < len(args) && args[i+1] != "" && !strings.HasPrefix(args[i+1], "-") {
+				return args[i+1]
+			}
+		case strings.HasPrefix(a, "--effort="):
+			if v := strings.TrimSpace(strings.TrimPrefix(a, "--effort=")); v != "" {
+				return v
+			}
+		case strings.HasPrefix(a, "--reasoning-effort="):
+			if v := strings.TrimSpace(strings.TrimPrefix(a, "--reasoning-effort=")); v != "" {
+				return v
+			}
+		case strings.HasPrefix(a, "model_reasoning_effort="):
+			if v := strings.Trim(strings.TrimPrefix(a, "model_reasoning_effort="), `"' `); v != "" {
+				return v
+			}
+		}
+	}
+	return ""
 }
 
 // render is the pin's text: line 1 within statusLineMax runes, then, with

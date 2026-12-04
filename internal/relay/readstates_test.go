@@ -9,6 +9,7 @@ import (
 	"yardr-tg/internal/i18n"
 
 	"yardr-tg/internal/store"
+	"yardr-tg/internal/testutil"
 )
 
 // A step that moved a message on after offer listed it stops the offer.
@@ -49,6 +50,29 @@ func TestStatusPinRender(t *testing.T) {
 	}
 	if got := sp.render("neon", 0, many, nil); !strings.Contains(got, "+") || !strings.HasPrefix(got, "On (4): ") {
 		t.Fatalf("overflow %q", got)
+	}
+}
+
+// Effort is its own segment before ctx: from config, the launch, or the
+// args flags, and never doubled when the model already ends with it.
+func TestCrewLabelEffort(t *testing.T) {
+	y := testutil.NewYard(t)
+	sp := &StatusPin{yard: y.Client(t, "nick")}
+	for _, c := range []struct{ crew, want string }{
+		{`{"launch":{"model":"neon"},"config":{"effort":"high"},"context_pct":48}`, "neon · high"},
+		{`{"launch":{"model":"neon","effort":"low"}}`, "neon · low"},
+		{`{"launch":{"model":"neon"},"config":{"args":["--effort","high"]}}`, "neon · high"},
+		{`{"launch":{"model":"neon"},"config":{"args":["--reasoning-effort=low"]}}`, "neon · low"},
+		{`{"launch":{"model":"neon"},"config":{"args":["-c","model_reasoning_effort=\"medium\""]}}`, "neon · medium"},
+		{`{"launch":{"model":"neon"},"config":{"effort":"high","args":["--effort","low"]}}`, "neon · high"},
+		{`{"launch":{"model":"gemini-4-neon-medium"},"config":{"effort":"medium"}}`, "gemini-4-neon-medium"},
+		{`{"launch":{"model":"neon"}}`, "neon"},
+		{`{"config":{"effort":"high"}}`, "yardmaster · high"},
+	} {
+		y.Result("GetCrew", c.crew)
+		if got, _ := sp.crewLabel(t.Context(), "yardmaster"); got != c.want {
+			t.Fatalf("crewLabel %s = %q, want %q", c.crew, got, c.want)
+		}
 	}
 }
 

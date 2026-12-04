@@ -458,8 +458,9 @@ type Depot struct {
 
 // CrewLaunch is what a crew member's running session was launched with.
 type CrewLaunch struct {
-	Kind  string `json:"kind,omitempty"`
-	Model string `json:"model,omitempty"`
+	Kind   string `json:"kind,omitempty"`
+	Model  string `json:"model,omitempty"`
+	Effort string `json:"effort,omitempty"`
 }
 
 // CrewSwitchTarget is the pick a crew switch saves: EnvFile nil keeps the

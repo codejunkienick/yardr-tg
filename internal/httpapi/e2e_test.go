@@ -294,7 +294,7 @@ func TestStatusPin(t *testing.T) {
 		f.y.Result("GetCrew", `{"name":"yardmaster","config":{"effort":"high"},"launch":{"model":"neon"},"context_pct":48,"context_window":524288,"future":true}`)
 	})
 	testutil.Wait(t, "idle pin", func() bool { return len(b.called("pinChatMessage")) == 1 })
-	if m := b.called("sendMessage")[0].Body; m["text"] != "neon-high · ctx 48% · 1 ask\n• Ship it?\n/decide" || m["disable_notification"] != true {
+	if m := b.called("sendMessage")[0].Body; m["text"] != "neon · high · ctx 48% · 1 ask\n• Ship it?\n/decide" || m["disable_notification"] != true {
 		t.Fatalf("idle pin %v", m)
 	}
 	_, op := b.post(t, "/v1/pin", secret, map[string]any{"slot": "status", "text": "Deploying"})
@@ -311,7 +311,7 @@ func TestStatusPin(t *testing.T) {
 	b.y.Events <- event(8, "crew_usage", `{"member":"yardmaster","kind":"codex","usage":{"input_tokens":123}}`)
 	b.y.Events <- event(9, "crew_usage", `{"member":"yardmaster","kind":"codex","usage":{"input_tokens":456}}`)
 	testutil.Wait(t, "usage edit", func() bool { return len(b.called("editMessageText")) > 0 })
-	if m := b.called("editMessageText")[0].Body; m["message_id"] != float64(1) || m["text"] != "neon-high · 1 ask\n• Ship it?\n/decide" {
+	if m := b.called("editMessageText")[0].Body; m["message_id"] != float64(1) || m["text"] != "neon · high · 1 ask\n• Ship it?\n/decide" {
 		t.Fatalf("zero context pin %v", m)
 	}
 	b.post(t, "/v1/send", secret, map[string]any{"text": "done", "key": "s1", "reply_to": 60})
