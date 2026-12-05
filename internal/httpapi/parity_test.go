@@ -1,6 +1,7 @@
 package httpapi_test
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -85,6 +86,46 @@ func TestAgentKeyboards(t *testing.T) {
 	testutil.Wait(t, "already answered", func() bool { return len(b.called("answerCallbackQuery")) == 3 })
 	if b.called("answerCallbackQuery")[2].Body["text"] != "Already answered" || len(b.called("hook")) != 1 {
 		t.Fatalf("second tap %v", b.called("answerCallbackQuery")[2].Body)
+	}
+}
+
+// A /v1/send keyboard may carry tap-to-copy buttons: they ride to Telegram
+// as copy_text with no callback and no ask row, and bad ones refuse as
+// invalid_keyboard.
+func TestSendCopyTextButtons(t *testing.T) {
+	b := start(t)
+	id := relay.AskID("kc")
+	for name, kb := range map[string]string{
+		"empty":          `[[{"text":"Copy","copy_text":""}]]`,
+		"empty object":   `[[{"text":"Copy","copy_text":{"text":""}}]]`,
+		"long":           `[[{"text":"Copy","copy_text":{"text":"` + strings.Repeat("x", 257) + `"}}]]`,
+		"long shorthand": `[[{"text":"Copy","copy_text":"` + strings.Repeat("y", 257) + `"}]]`,
+		"with callback":  `[[{"text":"Copy","copy_text":"x","callback_data":"ask:` + id + `:y"}]]`,
+		"with url":       `[[{"text":"Copy","copy_text":"x","url":"https://example.com"}]]`,
+	} {
+		if code, ans := b.post(t, "/v1/send", secret, map[string]any{"text": "Run?", "key": "kc", "keyboard": kb}); code != 200 || ans["reason"] != "invalid_keyboard" {
+			t.Fatalf("%s: %d %v", name, code, ans)
+		}
+	}
+	if len(b.called("sendMessage")) != 0 {
+		t.Fatal("a refused keyboard was sent")
+	}
+	code, ans := b.post(t, "/v1/send", secret, map[string]any{"text": "Run?", "key": "kc",
+		"keyboard": `[[{"text":"Copy SHA","copy_text":{"text":"abc123"}},{"text":"Copy cmd","copy_text":"make test"}],` +
+			`[{"text":"Yes","callback_data":"ask:` + id + `:y"}]]`})
+	if code != 200 || ans["delivered"] != true {
+		t.Fatalf("copy send %d %v", code, ans)
+	}
+	row := b.called("sendMessage")[0].Body["reply_markup"].(map[string]any)["inline_keyboard"].([]any)[0].([]any)
+	if first := row[0].(map[string]any); first["copy_text"].(map[string]any)["text"] != "abc123" {
+		t.Fatalf("copy button %v", first)
+	}
+	if _, ok := row[1].(map[string]any)["callback_data"]; ok {
+		t.Fatalf("copy button carries callback_data: %v", row[1])
+	}
+	ask, ok, err := b.st.AgentAskByID(context.Background(), "ask:"+id)
+	if err != nil || !ok || len(ask.Options) != 1 || ask.Options[0].Data != "ask:"+id+":y" {
+		t.Fatalf("ask rows %v %v %v", ask, ok, err)
 	}
 }
 

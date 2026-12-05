@@ -255,6 +255,9 @@ func Parse(cfg *config.Config, raw []byte, kind string) ([]Action, error) {
 			}
 			for _, row := range rows {
 				for _, b := range row {
+					if b.CopyText != nil {
+						continue // tap-to-copy: no callback to own
+					}
 					if ForCallback(cfg, b.CallbackData) == nil {
 						return nil, fail("foreign_callback_data")
 					}
@@ -313,8 +316,9 @@ func actionText(it map[string]json.RawMessage, a *Action) error {
 
 // Rows checks an inline keyboard's shape as JSON decoded it: rows of 1-8
 // buttons, at most 100 in all, each exactly {text, callback_data} with
-// non-blank text of at most 256 characters and data of 1-64 bytes. The
-// reason is "" for a keyboard that holds, else invalid_keyboard.
+// non-blank text of at most 256 characters and data of 1-64 bytes, or
+// exactly {text, copy_text} for a tap-to-copy button. The reason is ""
+// for a keyboard that holds, else invalid_keyboard.
 func Rows(v any) ([][]tg.InlineKeyboardButton, string) {
 	rows, ok := v.([]any)
 	if !ok || len(rows) == 0 {
@@ -332,14 +336,46 @@ func Rows(v any) ([][]tg.InlineKeyboardButton, string) {
 			n++
 			m, ok := b.(map[string]any)
 			text, tok := m["text"].(string)
-			data, dok := m["callback_data"].(string)
-			if !ok || len(m) != 2 || !tok || !dok || n > MaxButtons || strings.TrimSpace(text) == "" ||
-				utf8.RuneCountInString(text) > ButtonTextMax || data == "" || len(data) > tg.MaxCallbackDataBytes {
+			if !ok || len(m) != 2 || !tok || n > MaxButtons || strings.TrimSpace(text) == "" ||
+				utf8.RuneCountInString(text) > ButtonTextMax {
 				return nil, "invalid_keyboard"
 			}
-			bs = append(bs, tg.InlineKeyboardButton{Text: text, CallbackData: data})
+			btn := tg.InlineKeyboardButton{Text: text}
+			data, hasData := m["callback_data"].(string)
+			switch _, hasCopy := m["copy_text"]; {
+			case hasData && !hasCopy:
+				if data == "" || len(data) > tg.MaxCallbackDataBytes {
+					return nil, "invalid_keyboard"
+				}
+				btn.CallbackData = data
+			case !hasData && hasCopy:
+				ctext, ok := copyText(m["copy_text"])
+				if !ok {
+					return nil, "invalid_keyboard"
+				}
+				btn.CopyText = &tg.CopyTextButton{Text: ctext}
+			default:
+				return nil, "invalid_keyboard"
+			}
+			bs = append(bs, btn)
 		}
 		out = append(out, bs)
 	}
 	return out, ""
+}
+
+// copyText reads a copy_text payload: Telegram's {"text": ...} or a string
+// shorthand. The text holds 1-256 characters.
+func copyText(v any) (string, bool) {
+	if s, ok := v.(string); ok {
+		n := utf8.RuneCountInString(s)
+		return s, n >= 1 && n <= tg.MaxCopyTextRunes
+	}
+	m, ok := v.(map[string]any)
+	text, tok := m["text"].(string)
+	if !ok || len(m) != 1 || !tok {
+		return "", false
+	}
+	n := utf8.RuneCountInString(text)
+	return text, n >= 1 && n <= tg.MaxCopyTextRunes
 }

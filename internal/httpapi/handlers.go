@@ -154,7 +154,8 @@ func (s *Server) apiSend(ctx context.Context, req request, keyHeader string) (an
 // agentKeyboard reads an agent's keyboard into o: its buttons are ask: or
 // act: buttons of this very send (relay.AskID of its key) or a [[command]]'s
 // callback prefix; any other data, the bridge's own prefixes among it, is
-// foreign_callback_data. A keyboard goes on text, one photo or one
+// foreign_callback_data. Tap-to-copy buttons ride along with no callback
+// and no ask row. A keyboard goes on text, one photo or one
 // document, never on an album, a video, a voice note or a video note.
 func (s *Server) agentKeyboard(o *outbound, v any) string {
 	if text, ok := v.(string); ok && json.Unmarshal([]byte(text), &v) != nil {
@@ -170,6 +171,9 @@ func (s *Server) agentKeyboard(o *outbound, v any) string {
 	seen, id := map[string]bool{}, relay.AskID(o.key)
 	for _, row := range rows {
 		for _, b := range row {
+			if b.CopyText != nil {
+				continue
+			}
 			if seen[b.CallbackData] {
 				return "invalid_keyboard"
 			}

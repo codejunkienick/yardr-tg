@@ -170,11 +170,18 @@ type ForumTopic struct {
 	IconCustomEmojiID string `json:"icon_custom_emoji_id,omitempty"`
 }
 
-// InlineKeyboardButton is one inline button: exactly one of CallbackData and URL.
+// InlineKeyboardButton is one inline button: exactly one of CallbackData,
+// URL and CopyText.
 type InlineKeyboardButton struct {
-	Text         string `json:"text"`
-	CallbackData string `json:"callback_data,omitempty"`
-	URL          string `json:"url,omitempty"`
+	Text         string          `json:"text"`
+	CallbackData string          `json:"callback_data,omitempty"`
+	URL          string          `json:"url,omitempty"`
+	CopyText     *CopyTextButton `json:"copy_text,omitempty"`
+}
+
+// CopyTextButton is a tap-to-copy button's payload (Bot API 7.11+).
+type CopyTextButton struct {
+	Text string `json:"text"`
 }
 
 // InlineKeyboardMarkup is an inline keyboard, row by row.

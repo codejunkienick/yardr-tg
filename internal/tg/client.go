@@ -21,6 +21,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // DefaultBaseURL is the public Bot API.
@@ -301,8 +302,12 @@ func IsParseEntities(err error) bool { return hasDescription(err, 400, "can't pa
 // IsNotModified reports an edit to the content the message already has.
 func IsNotModified(err error) bool { return hasDescription(err, 400, "message is not modified") }
 
-// MaxCallbackDataBytes is Telegram's callback_data cap.
-const MaxCallbackDataBytes = 64
+// MaxCallbackDataBytes is Telegram's callback_data cap; MaxCopyTextRunes is
+// its copy_text cap.
+const (
+	MaxCallbackDataBytes = 64
+	MaxCopyTextRunes     = 256
+)
 
 // checkKeyboard refuses a keyboard Telegram would reject or truncate, naming
 // the button by position, never its data.
@@ -313,14 +318,23 @@ func checkKeyboard(method string, m *InlineKeyboardMarkup) error {
 	for r, row := range m.InlineKeyboard {
 		for col, b := range row {
 			where := fmt.Sprintf("button row %d column %d", r+1, col+1)
+			set := 0
+			for _, has := range []bool{b.CallbackData != "", b.URL != "", b.CopyText != nil} {
+				if has {
+					set++
+				}
+			}
 			switch {
 			case b.Text == "":
 				return &ValidationError{Method: method, Reason: where + " has no text"}
-			case (b.CallbackData == "") == (b.URL == ""):
-				return &ValidationError{Method: method, Reason: where + " needs exactly one of callback_data and url"}
+			case set != 1:
+				return &ValidationError{Method: method, Reason: where + " needs exactly one of callback_data, url and copy_text"}
 			case len(b.CallbackData) > MaxCallbackDataBytes:
 				return &ValidationError{Method: method,
 					Reason: fmt.Sprintf("%s callback_data is %d bytes, over %d", where, len(b.CallbackData), MaxCallbackDataBytes)}
+			case b.CopyText != nil && (utf8.RuneCountInString(b.CopyText.Text) < 1 || utf8.RuneCountInString(b.CopyText.Text) > MaxCopyTextRunes):
+				return &ValidationError{Method: method,
+					Reason: fmt.Sprintf("%s copy_text is %d characters, want 1 to %d", where, utf8.RuneCountInString(b.CopyText.Text), MaxCopyTextRunes)}
 			}
 		}
 	}
