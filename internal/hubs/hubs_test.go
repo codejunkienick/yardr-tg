@@ -3,6 +3,7 @@ package hubs
 import (
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"yardr-tg/internal/config"
 	"yardr-tg/internal/testutil"
 	"yardr-tg/internal/tg"
+	"yardr-tg/internal/yard"
 )
 
 func TestTapIsTheOperatorsOnTheMessageDrawn(t *testing.T) {
@@ -264,6 +266,58 @@ func TestQuotaRendersTheYardsLimitsInTheTimezone(t *testing.T) {
 	}
 	if got := h.tapAs(userID, msg, data); got != "Up to date" {
 		t.Fatalf("refresh after not modified: %q", got)
+	}
+}
+
+func TestLimitRowsSplitsGroupedWindowsIntoSections(t *testing.T) {
+	if providerRank("agy") != providerRank("antigravity") {
+		t.Fatal("agy lost its rank")
+	}
+	h := newHarness(t, nil)
+	pct := func(v float64) *float64 { return &v }
+	grouped := []yard.LimitWindow{ // Weekly first: 5h must still come first
+		{Label: "Gemini Models - Weekly", UsedPercent: pct(0)},
+		{Label: "Gemini Models - 5h", UsedPercent: pct(1)},
+		{Label: "Claude and GPT models - Weekly", UsedPercent: pct(0)},
+		{Label: "Claude and GPT models - 5h", UsedPercent: pct(0)},
+	}
+	plain := []yard.LimitWindow{
+		{Label: "5h", UsedPercent: pct(24)},
+		{Label: "Weekly", UsedPercent: pct(95)},
+	}
+	for _, c := range []struct {
+		name, rowName, provider, plan string
+		windows                      []yard.LimitWindow
+		heads, labels                []string
+	}{
+		{"antigravity", "agy", "Antigravity", "Google AI Ultra", grouped,
+			[]string{"Antigravity · Gemini (Google AI Ultra)", "Antigravity · Claude & GPT"},
+			[]string{"5h", "Weekly", "5h", "Weekly"}},
+		{"group read", "agy · night", "Antigravity", "Google AI Ultra", grouped,
+			[]string{"agy · night · Gemini (Google AI Ultra)", "agy · night · Claude & GPT"},
+			[]string{"5h", "Weekly", "5h", "Weekly"}},
+		{"plain provider", "claude", "", "max", plain,
+			[]string{"claude (max)"},
+			[]string{"5h", "Weekly"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := yard.ProviderLimits{Limits: &yard.LimitsReport{Provider: c.provider, Plan: c.plan, Windows: c.windows}}
+			rows := h.s.limitRows(c.rowName, p, false)
+			if strings.Contains(strings.Join(rows, "\n"), "…") {
+				t.Fatalf("truncated:\n%s", strings.Join(rows, "\n"))
+			}
+			var heads, labels []string
+			for _, r := range rows { // every window row carries a percent; headings do not
+				if strings.Contains(r, "%") {
+					labels = append(labels, strings.TrimSpace(string([]rune(r)[2:12])))
+				} else {
+					heads = append(heads, r)
+				}
+			}
+			if !slices.Equal(heads, c.heads) || !slices.Equal(labels, c.labels) {
+				t.Fatalf("heads %q labels %q", heads, labels)
+			}
+		})
 	}
 }
 

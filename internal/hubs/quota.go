@@ -24,6 +24,9 @@ const quotaUnits = 3500
 var providerOrder = []string{"claude", "codex", "muse", "antigravity", "grok"}
 
 func providerRank(name string) int {
+	if strings.EqualFold(name, "agy") {
+		name = "antigravity"
+	}
 	for i, p := range providerOrder {
 		if strings.EqualFold(name, p) {
 			return i
@@ -141,9 +144,88 @@ func (s *Service) limitRows(name string, p yard.ProviderLimits, figureOnly bool)
 	if p.Limits.Plan != "" {
 		head += " (" + p.Limits.Plan + ")"
 	}
+	if groups, rest := splitWindowGroups(p.Limits.Windows); len(groups) > 0 {
+		return s.groupedRows(name, p, figureOnly, head, groups, rest)
+	}
 	rows := []string{head}
 	for _, w := range p.Limits.Windows {
 		rows = append(rows, s.windowRow(w, figureOnly))
+	}
+	return rows
+}
+
+// splitWindowGroups clusters windows whose labels carry a "<group> -
+// <window>" prefix, preserving first-seen group order; the rest keep their
+// original order.
+func splitWindowGroups(ws []yard.LimitWindow) (groups []windowGroup, rest []yard.LimitWindow) {
+	byGroup := map[string]int{}
+	for _, w := range ws {
+		g, label, ok := strings.Cut(w.Label, " - ")
+		if !ok || strings.TrimSpace(g) == "" || strings.TrimSpace(label) == "" {
+			rest = append(rest, w)
+			continue
+		}
+		w.Label = label
+		if i, seen := byGroup[g]; seen {
+			groups[i].windows = append(groups[i].windows, w)
+			continue
+		}
+		byGroup[g] = len(groups)
+		groups = append(groups, windowGroup{name: g, windows: []yard.LimitWindow{w}})
+	}
+	return groups, rest
+}
+
+// windowGroup is one "<group>" prefix's windows, with stripped labels.
+type windowGroup struct {
+	name    string
+	windows []yard.LimitWindow
+}
+
+// windowOrder puts the 5h window before Weekly; anything else follows in
+// its original order.
+func windowOrder(label string) int {
+	switch label {
+	case "5h":
+		return 0
+	case "Weekly":
+		return 1
+	}
+	return 2
+}
+
+// compactGroup shortens a window group for a sub-section heading:
+// "Gemini Models" to "Gemini", "Claude and GPT models" to "Claude & GPT".
+func compactGroup(g string) string {
+	g = strings.TrimSuffix(g, " Models")
+	g = strings.TrimSuffix(g, " models")
+	return strings.ReplaceAll(g, " and ", " & ")
+}
+
+// groupedRows renders each window group under its own sub-section heading,
+// with the plan on the first heading drawn.
+func (s *Service) groupedRows(name string, p yard.ProviderLimits, figureOnly bool, head string, groups []windowGroup, rest []yard.LimitWindow) []string {
+	base := cmp.Or(p.Limits.Provider, name)
+	if strings.Contains(name, " · ") { // a group read already names provider and group
+		base = name
+	}
+	var rows []string
+	if len(rest) > 0 {
+		rows = append(rows, base+strings.TrimPrefix(head, name))
+		for _, w := range rest {
+			rows = append(rows, s.windowRow(w, figureOnly))
+		}
+	}
+	for _, g := range groups {
+		sort.SliceStable(g.windows, func(i, j int) bool { return windowOrder(g.windows[i].Label) < windowOrder(g.windows[j].Label) })
+		h := base + " · " + compactGroup(g.name)
+		if len(rows) == 0 && p.Limits.Plan != "" {
+			h += " (" + p.Limits.Plan + ")"
+		}
+		rows = append(rows, h)
+		for _, w := range g.windows {
+			rows = append(rows, s.windowRow(w, figureOnly))
+		}
 	}
 	return rows
 }
