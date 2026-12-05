@@ -242,6 +242,81 @@ func TestNudgeByButtonAndReply(t *testing.T) {
 	}
 }
 
+func TestNudgeConfirmationShowsPaneTail(t *testing.T) {
+	var many []string
+	for i := 1; i <= 13; i++ {
+		many = append(many, "line"+string(rune('0'+i/10))+string(rune('0'+i%10)))
+	}
+	many[12] = "\x1b[32mline13 <b>done</b>\x07"
+	for _, c := range []struct {
+		name       string
+		screen     string
+		refuse     bool
+		want, miss []string
+		wantPres   int
+	}{
+		{"tail", "\n" + strings.Join(many, "\n\n") + "\n",
+			false, []string{"line04", "line13 &lt;b&gt;done&lt;/b&gt;"}, []string{"line01\n", "line02\n", "line03\n", "[32m", "\x07", "<b>done"}, 2},
+		{"error", "", true, nil, []string{"line"}, 1},
+		{"blank", " \n\t\n", false, nil, []string{"line"}, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.y.Result("Crew", []any{crewMember("r", "g", nil)})
+			h.y.Result("GetCrew", crewMember("r", "g", nil))
+			h.y.Result("ListSessions", []any{map[string]any{"id": "s1", "bead": "yt-1", "stage": "new", "kind": "claude",
+				"state": "running", "started_at": "2026-12-03T09:00:00Z"}})
+			h.y.Result("NudgeSession", map[string]any{"id": "n1", "state": "asked"})
+			if c.refuse {
+				h.y.Refuse("SessionScreen", "unavailable")
+			} else {
+				h.y.Result("SessionScreen", map[string]string{"screen": c.screen})
+			}
+			msg := h.command("nudge", "")
+			h.tap(msg, "yt-1 · new · claude")
+			if got := h.tap(msg, "Send default"); got != "Nudge requested; waiting for the daemon." {
+				t.Fatalf("send: %q", got)
+			}
+			text := h.text()
+			h.contains(text, c.want...)
+			for _, m := range c.miss {
+				if strings.Contains(text, m) {
+					t.Errorf("shows %q in:\n%s", m, text)
+				}
+			}
+			if got := strings.Count(text, "<pre>"); got != c.wantPres {
+				t.Errorf("%d <pre> blocks, want %d:\n%s", got, c.wantPres, text)
+			}
+		})
+	}
+}
+
+// A nudge whose card fits Telegram's visible limit keeps its pane tail:
+// escaped markup weighs what it shows, not what it sources.
+func TestNudgeKeepsPaneTailWhenVisibleFits(t *testing.T) {
+	row := strings.Repeat("<a&b>", 25) // 125 shown, 375 sourced
+	h := newHarness(t, nil)
+	h.y.Result("Crew", []any{crewMember("r", "g", nil)})
+	h.y.Result("GetCrew", crewMember("r", "g", nil))
+	h.y.Result("ListSessions", []any{map[string]any{"id": "s1", "bead": "yt-1", "stage": "new", "kind": "claude",
+		"state": "running", "started_at": "2026-12-03T09:00:00Z"}})
+	h.y.Result("NudgeSession", map[string]any{"id": "n1", "state": "asked"})
+	h.y.Result("SessionScreen", map[string]string{"screen": strings.Repeat(row+"\n", 10)})
+	msg := h.command("nudge", "")
+	h.tap(msg, "yt-1 · new · claude")
+	words := strings.Repeat("w", 783)
+	m := &tg.Message{MessageID: 50, From: &tg.User{ID: userID}, Chat: tg.Chat{ID: chatID, Type: "private"}, Text: words,
+		ReplyToMessage: &tg.Message{MessageID: msg}}
+	if handled, err := h.s.HandleReply(h.ctx(), m); err != nil || !handled {
+		t.Fatalf("handled %v err %v", handled, err)
+	}
+	text := h.text()
+	if got := strings.Count(text, "<pre>"); got != 2 {
+		t.Fatalf("%d <pre> blocks, want 2:\n%s", got, text)
+	}
+	h.contains(text, "&lt;a&amp;b&gt;", words)
+}
+
 func TestQuotaRendersTheYardsLimitsInTheTimezone(t *testing.T) {
 	h := newHarness(t, func(c *config.Config) {
 		c.Yardr.Quota = &config.Quota{Timeout: 5, Groups: []string{"night", "day"}, MachineLogin: true}
@@ -306,8 +381,8 @@ func TestLimitRowsSplitsGroupedWindowsIntoSections(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name, rowName, provider, plan string
-		windows                      []yard.LimitWindow
-		heads, labels                []string
+		windows                       []yard.LimitWindow
+		heads, labels                 []string
 	}{
 		{"antigravity", "agy", "Antigravity", "Google AI Ultra", grouped,
 			[]string{"Antigravity · Gemini (Google AI Ultra)", "Antigravity · Claude & GPT"},
@@ -345,8 +420,10 @@ func TestViewTextFitsOneMessage(t *testing.T) {
 	for range 300 {
 		v.lines = append(v.lines, "• <code>"+strings.Repeat("я", 30)+"</code> 🟢")
 	}
-	if got := v.text(); tg.UTF16Len(got) > tg.MaxTextUnits || !strings.HasSuffix(got, "\n…") {
-		t.Fatalf("%d units", tg.UTF16Len(got))
+	got := v.text()
+	vis, err := tg.VisibleText(got)
+	if err != nil || tg.UTF16Len(vis) > tg.MaxTextUnits || !strings.HasSuffix(got, "\n…") {
+		t.Fatalf("%d visible units, err %v", tg.UTF16Len(vis), err)
 	}
 	if got := span(26*time.Hour + 30*time.Minute); got != "1d2h" {
 		t.Fatalf("span %q", got)

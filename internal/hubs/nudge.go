@@ -3,6 +3,7 @@ package hubs
 import (
 	"context"
 	"errors"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode"
@@ -198,10 +199,59 @@ func (s *Service) nudge(ctx context.Context, card *tg.Message, t target, words s
 	}
 	v := view{lines: []string{bold(s.t("nudge.card.heading", map[string]any{"title": t.title})),
 		"<pre>" + esc(words) + "</pre>", esc(notice)}}
+	if tail := s.paneTail(ctx, t.id); tail != "" {
+		v.lines = append(v.lines, "<pre>"+tail+"</pre>")
+	}
 	if _, err := s.show(ctx, card, v); err != nil {
 		s.log.Warn("hubs: nudge card redraw", "err", err)
 	}
 	return notice, true
+}
+
+// The pane tail's bounds: lines kept, and its display length in UTF-16
+// units.
+const (
+	maxPaneLines = 10
+	maxPaneUnits = 1500
+)
+
+// paneANSI is the styling a session screen carries; relay keeps its own
+// copy, as it cannot be imported here.
+var paneANSI = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
+
+// paneTail is the last maxPaneLines non-empty lines of session's screen,
+// HTML-escaped, "" when the screen is unreadable or blank. It never fails
+// the nudge it reports on.
+func (s *Service) paneTail(ctx context.Context, session string) string {
+	screen, err := s.yard.SessionScreen(ctx, session)
+	if err != nil {
+		return ""
+	}
+	var lines []string
+	for _, ln := range strings.Split(paneANSI.ReplaceAllString(screen, ""), "\n") {
+		if ln = strings.Map(keepPaneRune, strings.TrimSuffix(ln, "\r")); strings.TrimSpace(ln) != "" {
+			lines = append(lines, ln)
+		}
+	}
+	if len(lines) > maxPaneLines {
+		lines = lines[len(lines)-maxPaneLines:]
+	}
+	for len(lines) > 1 && tg.UTF16Len(strings.Join(lines, "\n")) > maxPaneUnits {
+		lines = lines[1:]
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return esc(clamp(strings.Join(lines, "\n"), maxPaneUnits))
+}
+
+// keepPaneRune drops the control characters Telegram would 400 on,
+// keeping tab.
+func keepPaneRune(r rune) rune {
+	if r == '\t' || !unicode.IsControl(r) {
+		return r
+	}
+	return -1
 }
 
 // checkWords is why words cannot be a nudge, "" when they can.

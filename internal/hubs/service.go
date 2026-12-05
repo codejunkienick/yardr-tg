@@ -261,13 +261,24 @@ const buttonUnits = 40
 // units, so a message never needs splitting.
 const textUnits = tg.MaxTextUnits - 96
 
-// text joins v's lines, dropping whole lines from the end past textUnits.
+// text joins v's lines, dropping whole lines from the end past textUnits
+// of visible text, as Telegram counts it: tags weigh nothing, an entity
+// weighs what it shows.
 func (v view) text() string {
 	out := strings.Join(v.lines, "\n")
-	for n := len(v.lines); tg.UTF16Len(out) > textUnits && n > 1; n-- {
+	for n := len(v.lines); visibleLen(out) > textUnits && n > 1; n-- {
 		out = strings.Join(v.lines[:n-1], "\n") + "\n…"
 	}
 	return out
+}
+
+// visibleLen is out as Telegram counts it. Unparsable markup falls back
+// to the raw length, so a broken line truncates rather than sends.
+func visibleLen(out string) int {
+	if v, err := tg.VisibleText(out); err == nil {
+		return tg.UTF16Len(v)
+	}
+	return tg.UTF16Len(out)
 }
 
 func newToken() string {
