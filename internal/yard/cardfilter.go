@@ -9,8 +9,8 @@ import (
 // Matches reports whether this card belongs to a bridge with filter f.
 func (c Card) Matches(f config.CardFilter) bool {
 	topic := c.Topic
-	if topic == "" && c.Kind == CardKindMove {
-		topic = c.Depot // yardr's move cards carry their depot here
+	if topic == "" {
+		topic = c.Depot // move and preview cards carry their depot here
 	}
 	if f.CardsDepots != nil || f.CardsAskers != nil {
 		return slices.Contains(f.CardsDepots, topic) || slices.Contains(f.CardsAskers, c.Asker)
