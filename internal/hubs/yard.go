@@ -190,7 +190,7 @@ func (s *Service) activeTab(ctx context.Context, v *view) []string {
 			if ss.Model != "" {
 				row += " · " + esc(ss.Model)
 			}
-			rows = append(rows, row+" · "+span(s.now().Sub(ss.StartedAt)))
+			rows = append(rows, row+" · "+esc(span(s.now().Sub(ss.StartedAt))))
 			if ss.Bead != "" && !contains(beads, ss.Bead) {
 				beads = append(beads, ss.Bead)
 			}
@@ -248,7 +248,7 @@ func (s *Service) waitingTab(ctx context.Context, v *view) []string {
 		if b.Hold {
 			badge = s.t("yard.waiting.reason_held", nil)
 		}
-		rows = append(rows, "• "+code(b.ID)+" ["+esc(badge)+"] "+esc(clamp(b.Title, 56))+" ("+span(s.now().Sub(since(b)))+")")
+		rows = append(rows, "• "+code(b.ID)+" ["+esc(badge)+"] "+esc(clamp(b.Title, 56))+" ("+esc(span(s.now().Sub(since(b))))+")")
 		beads = append(beads, b.ID)
 	}
 	s.section(v, s.t("yard.waiting.beads_heading", nil), rows, s.t("yard.waiting.no_beads", nil))

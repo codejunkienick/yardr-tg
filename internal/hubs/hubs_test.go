@@ -115,6 +115,25 @@ func TestYardBeadControlsAreRevisionGuarded(t *testing.T) {
 	}
 }
 
+// A session or bead under a minute old spans "<1m": it must be escaped,
+// or Telegram 400s the whole /yard card on the bogus tag.
+func TestYardRowsEscapeFreshSpan(t *testing.T) {
+	h := newHarness(t, nil)
+	h.y.Result("Depots", []any{})
+	h.y.Result("Crew", []any{})
+	h.y.Result("Cards", []any{})
+	h.y.Result("ListSessions", []any{map[string]any{"id": "s1", "bead": "yt-1", "stage": "new",
+		"state": "running", "started_at": "2026-12-03T09:59:30Z"}})
+	h.y.Result("ListBeads", []any{map[string]any{"id": "yt-2", "title": "Fresh", "stage": "new",
+		"status": "open", "hold": true, "updated_at": "2026-12-03T09:59:30Z"}})
+	for _, tab := range []string{"", "waiting"} {
+		h.command("yard", tab)
+		if text := h.text(); !strings.Contains(text, "&lt;1m") || strings.Contains(text, "<1m") {
+			t.Fatalf("/yard %q: %s", tab, text)
+		}
+	}
+}
+
 // crewMember is the yardmaster as GetCrew answers it.
 func crewMember(rev, gen string, sw map[string]any) map[string]any {
 	m := map[string]any{"name": "yardmaster", "enabled": true, "state": "running", "status": "idle", "revision": rev,
