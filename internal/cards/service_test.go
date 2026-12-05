@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"yardr-tg/internal/config"
 	"yardr-tg/internal/store"
 	"yardr-tg/internal/testutil"
 	"yardr-tg/internal/tg"
@@ -303,6 +304,63 @@ func TestPublishOncePerConversationAndClose(t *testing.T) {
 	}
 }
 
+func TestCardOwnershipFilters(t *testing.T) {
+	byDepot, byAsker, both, neither := moveCard(), stageAskCard(), askCard(), routineRunCard()
+	byDepot.Topic, byDepot.Depot = "", "render" // the yard's move card shape
+	byAsker.Topic, byAsker.Asker = "odyssey", "secretary"
+	both.Topic, both.Asker = "render", "secretary"
+	names, askers := []string{"render"}, []string{"secretary"}
+	for _, tc := range []struct {
+		name   string
+		filter config.CardFilter
+		want   []yard.Card
+	}{
+		{"all", config.CardFilter{}, []yard.Card{byDepot, byAsker, both, neither}},
+		{"include", config.CardFilter{CardsDepots: names, CardsAskers: askers}, []yard.Card{byDepot, byAsker, both}},
+		{"exclude", config.CardFilter{CardsExcludeDepots: names, CardsExcludeAskers: askers}, []yard.Card{neither}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, func(o *Options) { o.Push, o.Filter = true, tc.filter })
+			for _, c := range []yard.Card{byDepot, byAsker, both, neither} {
+				h.y.put(c)
+			}
+			var err error
+			h.s.armedAt, err = h.s.arm(h.ctx())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := h.s.Reconcile(h.ctx()); err != nil {
+				t.Fatal(err)
+			}
+			pushes := h.tgf.Called("sendMessage")
+			if len(pushes) != len(tc.want) {
+				t.Errorf("pushed %d cards, want %d", len(pushes), len(tc.want))
+			}
+			if err := h.s.HandleDecide(h.ctx(), operatorMessage(3)); err != nil {
+				t.Fatal(err)
+			}
+			list := h.tgf.Last()
+			if got := len(list.Keyboard); got != len(tc.want)+1 {
+				t.Errorf("/decide has %d button rows, want %d", got, len(tc.want)+1)
+			}
+			for i, c := range tc.want {
+				if i < len(pushes) && !strings.Contains(fmt.Sprint(pushes[i].Body["text"]), c.Title) {
+					t.Errorf("push %d should show %q", i, c.Title)
+				}
+				if !strings.Contains(list.Text, c.Title) {
+					t.Errorf("/decide omitted %q", c.Title)
+				}
+			}
+			if tc.name == "include" {
+				h.y.edit(byAsker.ID, func(c *yard.Card) { c.Asker = "yardmaster" })
+				if h.tap(list.ID, "2. "+byAsker.Title) == "Card sent" || len(h.tgf.Called("sendMessage")) != len(pushes)+1 {
+					t.Error("a stale list button sent a card outside the filter")
+				}
+			}
+		})
+	}
+}
+
 func TestDecidePagesAndOpensCards(t *testing.T) {
 	h := newHarness(t)
 	for i := 1; i <= 8; i++ {
@@ -424,6 +482,36 @@ func TestDecideResurfacesOpenCard(t *testing.T) {
 
 func operatorMessage(thread int64) *tg.Message {
 	return &tg.Message{MessageID: 1, MessageThreadID: thread, From: &tg.User{ID: opUser}, Chat: tg.Chat{ID: opChat, Type: "private"}, Text: "/decide"}
+}
+
+func TestFilteredRunSharesCardsLock(t *testing.T) {
+	h := newHarness(t, func(o *Options) { o.Filter.CardsDepots = []string{"render"} })
+	stream, err := h.y.Client(t, "operator").NewStream(yard.StreamOptions{Cursor: h.st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, locks := t.TempDir(), t.TempDir()
+	peer, err := yard.LockFilteredCards(locks, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	ctx, cancel := context.WithCancel(h.ctx())
+	done := make(chan error, 1)
+	go func() { done <- h.s.Run(ctx, stream, locks, home) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("filtered run: %v", err)
+		}
+	}()
+	testutil.Wait(t, "filtered service reconciles under a shared lock", func() bool { return len(h.y.Called("Cards")) > 0 })
+	if lock, err := yard.LockCards(locks, home); !errors.Is(err, yard.ErrLocked) {
+		if lock != nil {
+			lock.Close()
+		}
+		t.Fatalf("unfiltered owner was not refused: %v", err)
+	}
 }
 
 func TestRunFollowsTheStreamUnderTheCardsLock(t *testing.T) {

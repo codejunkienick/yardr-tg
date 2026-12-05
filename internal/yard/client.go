@@ -2,7 +2,7 @@
 // calls of docs/api.md (POST /call/<Method>), the one event stream (GET
 // /events?after=<seq>) the bridge's parts share, the hook the bridge relays
 // inbound Telegram messages to, and the locks that keep one bridge per bot
-// and one card owner per yard.
+// and coordinate native card ownership per yard.
 //
 // Every reply is decoded forward-compatibly: a field a later yardr adds is
 // passed over, never refused.

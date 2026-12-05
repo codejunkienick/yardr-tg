@@ -141,6 +141,8 @@ type Yardr struct {
 	Mail           *struct{}    `toml:"mail"`
 	PeerMail       *PeerMail    `toml:"peer_mail"`
 	Socket         string       `toml:"-"`
+
+	CardFilter
 }
 
 // OperatorActs reports whether the bridge acts as the yard's operator.
@@ -148,6 +150,19 @@ func (y Yardr) OperatorActs() bool { return y.Home != "" && y.Operator != "" }
 
 // OwnsCards reports whether this bridge owns the yard's native cards.
 func (y Yardr) OwnsCards() bool { return y.Cards != nil && *y.Cards }
+
+// CardFilter selects native cards by depot or asker. A nil list is unset.
+type CardFilter struct {
+	CardsDepots        []string `toml:"cards_depots"`
+	CardsAskers        []string `toml:"cards_askers"`
+	CardsExcludeDepots []string `toml:"cards_exclude_depots"`
+	CardsExcludeAskers []string `toml:"cards_exclude_askers"`
+}
+
+// Active reports whether the bridge has a card ownership filter.
+func (f CardFilter) Active() bool {
+	return f.CardsDepots != nil || f.CardsAskers != nil || f.CardsExcludeDepots != nil || f.CardsExcludeAskers != nil
+}
 
 // Quota is [yardr.quota].
 type Quota struct {

@@ -205,7 +205,7 @@ func build(ctx context.Context, cfg *config.Config, token, secret, hookSecret st
 	if cfg.Yardr.OwnsCards() {
 		opts := cards.Options{ChatID: cfg.Bot.ChatID, UserID: cfg.Bot.UserID, Lang: cfg.Language,
 			TZ: cfg.TimezoneName, Push: cfg.Yardr.CardsPush, PushKinds: cfg.Yardr.CardsPushKinds,
-			SystemPrefix: cfg.Telegram.SystemPrefix, Log: log}
+			Filter: cfg.Yardr.CardFilter, SystemPrefix: cfg.Telegram.SystemPrefix, Log: log}
 		if name := cfg.Yardr.CardsPushTopic; name != "" {
 			t, ok, err := st.ConfiguredTopic(ctx, name)
 			if err != nil {

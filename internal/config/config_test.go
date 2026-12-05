@@ -208,6 +208,26 @@ func TestSystemPrefix(t *testing.T) {
 	}
 }
 
+func TestCardFilterSettings(t *testing.T) {
+	yardr := "[yardr]\nhome = '/y'\noperator = 'op'\n"
+	for _, key := range []string{"cards_depots", "cards_askers", "cards_exclude_depots", "cards_exclude_askers"} {
+		valid := key + " = ['render-pack']\n"
+		c := mustParse(t, set(yardr+"cards = true\n"+valid))
+		if !c.Yardr.CardFilter.Active() || len(c.Unknown) != 0 {
+			t.Fatalf("%s was not decoded", key)
+		}
+		for _, cards := range []string{"", "cards = false\n"} {
+			refuse(t, set(yardr+cards+valid), key+" needs cards = true")
+		}
+		for _, list := range []string{"[]", "['']", "['bad name']", "['same', 'same']"} {
+			refuse(t, set(yardr+"cards = true\n"+key+" = "+list), key+" must be a non-empty list")
+		}
+	}
+	refuse(t, set(yardr+"cards = true\ncards_depots = ['render']\ncards_exclude_askers = ['secretary']"), "cannot be combined")
+	refuse(t, set(yardr+"cards = true\ncards_depots = ['peer/render']"), "cards_depots must be")
+	mustParse(t, set(yardr+"cards = true\ncards_askers = ['peer/Secretary']"))
+}
+
 func TestCardsPushDefaultsToCards(t *testing.T) {
 	for _, tc := range []struct {
 		tbl  string

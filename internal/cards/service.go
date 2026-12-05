@@ -51,10 +51,10 @@ type Published struct {
 func (s *Service) Publish(ctx context.Context, r PublishRequest) (Published, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.publish(ctx, r)
+	return s.publish(ctx, r, false)
 }
 
-func (s *Service) publish(ctx context.Context, r PublishRequest) (Published, error) {
+func (s *Service) publish(ctx context.Context, r PublishRequest, matchFilter bool) (Published, error) {
 	if r.CardID == "" || r.ThreadID < 0 {
 		return Published{}, errors.New("cards: publish needs a card id and a thread of 0 or more")
 	}
@@ -79,6 +79,8 @@ func (s *Service) publish(ctx context.Context, r PublishRequest) (Published, err
 		return Published{}, ErrNoCard
 	case err != nil:
 		return Published{}, err
+	case matchFilter && !c.Matches(s.opts.Filter):
+		return Published{}, ErrNoCard
 	case !live(c):
 		return Published{}, ErrNotOpen
 	}
@@ -252,17 +254,16 @@ func opening(c *yard.Card) string {
 }
 
 // push sends a card nobody has been shown when Push is armed, it opened
-// since, and its kind is pushed; each opening goes once under its own key.
-// A closed message of the card shows an earlier opening, so it does not
-// hold the push back.
+// since, matches the filter, and its kind is pushed. Each opening goes
+// once under its own key. A closed message belongs to an earlier opening.
 func (s *Service) push(ctx context.Context, c *yard.Card) error {
-	if s.armedAt.IsZero() || !c.Since.After(s.armedAt) || !s.pushes(c.Kind) {
+	if s.armedAt.IsZero() || !c.Since.After(s.armedAt) || !s.pushes(c.Kind) || !c.Matches(s.opts.Filter) {
 		return nil
 	}
 	if rows, err := s.openRows(ctx, c.ID); err != nil || len(rows) > 0 {
 		return err // shown already, by /decide or an earlier push
 	}
-	_, err := s.publish(ctx, PublishRequest{CardID: c.ID, ThreadID: s.opts.PushThread, Key: "cards:push:" + opening(c)})
+	_, err := s.publish(ctx, PublishRequest{CardID: c.ID, ThreadID: s.opts.PushThread, Key: "cards:push:" + opening(c)}, true)
 	if errors.Is(err, ErrUnconfirmed) || errors.Is(err, ErrNotOpen) || errors.Is(err, ErrNoCard) {
 		return nil
 	}
@@ -298,13 +299,15 @@ func (s *Service) expire(ctx context.Context) {
 	}
 }
 
-// Run owns the yard's native cards until ctx ends: it takes the cards lock
-// of the yard at home (one owner per yard, by its (st_dev, st_ino)) in
-// lockDir, arms or disarms Push, reconciles, and reconciles again after
-// each event of stream; the caller runs stream. Second steps expire on
-// time.
+// Run holds the yard's cards lock, shared for filtered bridges, until ctx
+// ends. It arms or disarms Push, reconciles after each event of stream and
+// expires second steps. The caller runs stream.
 func (s *Service) Run(ctx context.Context, stream *yard.Stream, lockDir, home string) error {
-	lock, err := yard.LockCards(lockDir, home)
+	lockCards := yard.LockCards
+	if s.opts.Filter.Active() {
+		lockCards = yard.LockFilteredCards
+	}
+	lock, err := lockCards(lockDir, home)
 	if err != nil {
 		return err
 	}

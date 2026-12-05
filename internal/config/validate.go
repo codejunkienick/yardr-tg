@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -39,8 +40,11 @@ func (c *Config) validateYardr(home string) error {
 		return err
 	}
 	acts := y.OperatorActs()
+	if err := y.validateCardFilter(); err != nil {
+		return err
+	}
 	if acts && y.Cards == nil {
-		return fail("[yardr] cards is required with home and operator: cards = true on the one bridge that owns this yard's native cards, cards = false on every other")
+		return fail("[yardr] cards is required with home and operator: enable it on bridges that own native cards")
 	}
 	if y.OwnsCards() && !acts {
 		return fail("[yardr] cards = true needs home and operator")
@@ -147,6 +151,36 @@ func (c *Config) validateYardr(home string) error {
 		if len(p.Crew) == 0 || !distinctNames(p.Crew, nameRE) {
 			return fail("[yardr.peer_mail] crew needs a non-empty list of unique crew names")
 		}
+	}
+	return nil
+}
+
+// Yard actors include imported names such as peer/member.
+var cardAskerRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$`)
+
+func (y Yardr) validateCardFilter() error {
+	for _, field := range []struct {
+		key   string
+		names []string
+		re    *regexp.Regexp
+	}{
+		{"cards_depots", y.CardsDepots, operatorRE},
+		{"cards_askers", y.CardsAskers, cardAskerRE},
+		{"cards_exclude_depots", y.CardsExcludeDepots, operatorRE},
+		{"cards_exclude_askers", y.CardsExcludeAskers, cardAskerRE},
+	} {
+		if field.names == nil {
+			continue
+		}
+		if !y.OwnsCards() {
+			return fail("[yardr] %s needs cards = true", field.key)
+		}
+		if len(field.names) == 0 || !distinctNames(field.names, field.re) {
+			return fail("[yardr] %s must be a non-empty list of distinct valid names", field.key)
+		}
+	}
+	if (y.CardsDepots != nil || y.CardsAskers != nil) && (y.CardsExcludeDepots != nil || y.CardsExcludeAskers != nil) {
+		return fail("[yardr] cards_depots or cards_askers cannot be combined with cards_exclude_depots or cards_exclude_askers")
 	}
 	return nil
 }

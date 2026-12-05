@@ -3,6 +3,7 @@ package cards
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -48,6 +49,7 @@ func (s *Service) decideList(ctx context.Context, page int) (string, [][]button,
 	if err != nil {
 		return "", nil, err
 	}
+	open = slices.DeleteFunc(open, func(c yard.Card) bool { return !c.Matches(s.opts.Filter) })
 	if len(open) == 0 {
 		return esc(t("decide.list.empty", nil)), [][]button{{{text: t("decide.button.refresh", nil), verb: verbPage}}}, nil
 	}
@@ -102,7 +104,7 @@ func (s *Service) decidePage(ctx context.Context, m *tg.Message, page int) strin
 // decideOpen shows a fresh copy of a listed card in the list's topic.
 func (s *Service) decideOpen(ctx context.Context, m *tg.Message, id string) string {
 	t := s.cat.T
-	_, err := s.publish(ctx, PublishRequest{CardID: id, ThreadID: m.MessageThreadID, resurface: true})
+	_, err := s.publish(ctx, PublishRequest{CardID: id, ThreadID: m.MessageThreadID, resurface: true}, true)
 	switch {
 	case errors.Is(err, ErrNoCard), errors.Is(err, ErrNotOpen):
 		return t("cards.notice.closed", nil)

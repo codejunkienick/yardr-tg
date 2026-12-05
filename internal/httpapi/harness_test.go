@@ -38,7 +38,8 @@ type fakes struct {
 	// noCards leaves native cards unowned: relay and API get nil Cards.
 	noCards bool
 	// status turns the always-on status pin on, as serve does.
-	status bool
+	status       bool
+	yardSettings string
 	// log, when set, is the API server's logger (nil: discarded, as before).
 	log *slog.Logger
 }
@@ -135,12 +136,13 @@ hook_secret_file = "%[1]s/hook"
 home = %[5]q
 operator = "nick"
 cards = true
+%[7]s
 [reactions]
 %[6]s
 [[topic]]
 name = "Ops"
 crew = "clerk"
-`, state, botID, chatID, hook.URL, home, reactions)
+`, state, botID, chatID, hook.URL, home, reactions, f.yardSettings)
 	cfg, err := config.Parse([]byte(raw), filepath.Join(state, "settings.toml"), state)
 	if err != nil {
 		t.Fatal(err)
@@ -155,7 +157,7 @@ crew = "clerk"
 	stream, _ := yc.NewStream(yard.StreamOptions{Cursor: st})
 	var svc *cards.Service
 	if !f.noCards {
-		svc, err = cards.New(yc, bot, st, cards.Options{ChatID: chatID, UserID: chatID, Lang: "en"})
+		svc, err = cards.New(yc, bot, st, cards.Options{ChatID: chatID, UserID: chatID, Lang: "en", Filter: cfg.Yardr.CardFilter})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"yardr-tg/internal/config"
 	"yardr-tg/internal/i18n"
 	"yardr-tg/internal/store"
 	"yardr-tg/internal/tg"
@@ -68,6 +69,7 @@ type Options struct {
 	Push       bool
 	PushThread int64
 	PushKinds  []string
+	Filter     config.CardFilter
 	ConfirmFor time.Duration
 	// SystemPrefix leads the bridge's plain notices ([telegram]
 	// system_prefix).

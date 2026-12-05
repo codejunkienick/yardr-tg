@@ -362,20 +362,29 @@ func (sp *StatusPin) live(thread int64) []string {
 	return out
 }
 
-// openAsks is the titles of the person's open asks; none when the yard
-// cannot be read.
+// openAsks is the titles of the person's open asks that match the filter.
 func (sp *StatusPin) openAsks(ctx context.Context) []string {
 	if sp.yard == nil {
 		return nil
 	}
-	cs, err := sp.yard.Cards(ctx, yard.CardsQuery{User: sp.yard.Actor(), State: yard.CardOpen,
-		Kinds: []string{yard.CardKindAsk}, Limit: statusAskLimit})
+	filter := sp.r.cfg.Yardr.CardFilter
+	q := yard.CardsQuery{User: sp.yard.Actor(), State: yard.CardOpen,
+		Kinds: []string{yard.CardKindAsk}, Limit: statusAskLimit}
+	if filter.Active() {
+		q.Limit = 0 // count matching asks up to the cap after filtering
+	}
+	cs, err := sp.yard.Cards(ctx, q)
 	if err != nil {
 		return nil
 	}
-	out := make([]string, len(cs))
-	for i, c := range cs {
-		out[i] = c.Title
+	out := make([]string, 0, min(len(cs), statusAskLimit))
+	for _, c := range cs {
+		if c.Matches(filter) {
+			out = append(out, c.Title)
+			if len(out) == statusAskLimit {
+				break
+			}
+		}
 	}
 	return out
 }

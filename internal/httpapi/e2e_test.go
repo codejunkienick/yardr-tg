@@ -334,6 +334,25 @@ func TestStatusPin(t *testing.T) {
 	}
 }
 
+func TestStatusPinFiltersOpenAsks(t *testing.T) {
+	b := startWith(t, "", func(f *fakes) {
+		f.status = true
+		f.yardSettings = "cards_depots = ['render']\ncards_askers = ['secretary']"
+		f.y.Result("Cards", `[
+			{"title":"Other bridge", "topic":"odyssey", "asker":"yardmaster"},
+			{"title":"By depot", "topic":"render"},
+			{"title":"By asker", "topic":"odyssey", "asker":"secretary"}
+		]`)
+	})
+	testutil.Wait(t, "filtered pin", func() bool { return len(b.called("pinChatMessage")) == 1 })
+	if got := b.called("sendMessage")[0].Body["text"]; got != "yardmaster · 2 ask\n• By depot\n• By asker\n/decide" {
+		t.Fatalf("filtered pin %q", got)
+	}
+	if got := b.called("yard.Cards")[0].Body["limit"]; got != float64(0) {
+		t.Fatalf("yard limited the results before filtering: %v", got)
+	}
+}
+
 func TestCrewHandoffNotices(t *testing.T) {
 	b := startWith(t, "[telegram]\nsystem_prefix = 'Bridge<'")
 	if err := b.relay.Topics().EnsureConfigured(t.Context()); err != nil {

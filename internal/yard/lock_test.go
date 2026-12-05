@@ -87,6 +87,9 @@ func TestLockCardsOneOwnerPerYard(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(locks, name)); err != nil {
 		t.Fatalf("lock is named by (st_dev, st_ino): %v", err)
 	}
+	if _, err := LockFilteredCards(locks, alias); !errors.Is(err, ErrLocked) {
+		t.Fatalf("filtered lock alongside an unfiltered owner: %v", err)
+	}
 
 	otherHome := filepath.Join(base, "other")
 	os.Mkdir(otherHome, 0o700)
