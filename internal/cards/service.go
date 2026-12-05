@@ -270,15 +270,20 @@ func (s *Service) push(ctx context.Context, c *yard.Card) error {
 	return err
 }
 
-// pushes reports whether a kind is among PushKinds: "run" is a card that
-// approves a command (run, depot_push), "decision" any other.
+// pushes reports whether a kind is pushed: "move" is a bead move, "run" a
+// card that approves a command (run, depot_push), "decision" any other.
+// With no PushKinds, decision and run cards are pushed; "move" only goes
+// when PushKinds names it.
 func (s *Service) pushes(kind string) bool {
-	if len(s.opts.PushKinds) == 0 {
-		return true
-	}
 	word := "decision"
-	if kind == "run" || kind == "depot_push" {
+	switch kind {
+	case "move":
+		word = "move"
+	case "run", "depot_push":
 		word = "run"
+	}
+	if len(s.opts.PushKinds) == 0 {
+		return word != "move"
 	}
 	return slices.Contains(s.opts.PushKinds, word)
 }

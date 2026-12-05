@@ -58,13 +58,13 @@ func (c *Config) validateYardr(home string) error {
 	if y.CardsPushKinds != nil {
 		seen := map[string]bool{}
 		for _, k := range y.CardsPushKinds {
-			if (k != "decision" && k != "run") || seen[k] {
-				return fail(`[yardr] cards_push_kinds must be a non-empty list of distinct "decision", "run"`)
+			if (k != "decision" && k != "run" && k != "move") || seen[k] {
+				return fail(`[yardr] cards_push_kinds must be a non-empty list of distinct "decision", "run", "move"`)
 			}
 			seen[k] = true
 		}
 		if len(seen) == 0 {
-			return fail(`[yardr] cards_push_kinds must be a non-empty list of distinct "decision", "run"`)
+			return fail(`[yardr] cards_push_kinds must be a non-empty list of distinct "decision", "run", "move"`)
 		}
 	}
 	needsOperator := func(table string) error {

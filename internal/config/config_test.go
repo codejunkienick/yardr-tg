@@ -245,6 +245,17 @@ func TestCardsPushDefaultsToCards(t *testing.T) {
 	}
 }
 
+func TestCardsPushKinds(t *testing.T) {
+	yardr := "[yardr]\nhome = '/y'\noperator = 'op'\ncards = true\n"
+	c := mustParse(t, set(yardr+`cards_push_kinds = ["move", "decision", "run"]`))
+	if strings.Join(c.Yardr.CardsPushKinds, ",") != "move,decision,run" {
+		t.Fatalf("kinds %v", c.Yardr.CardsPushKinds)
+	}
+	for _, list := range []string{`["move", "move"]`, `["bogus"]`, `[]`} {
+		refuse(t, set(yardr+"cards_push_kinds = "+list), "cards_push_kinds")
+	}
+}
+
 func TestUnknownKeysAreListedNotFatal(t *testing.T) {
 	c := mustParse(t, set("future_key = 1")+`
 [bot2]

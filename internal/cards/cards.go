@@ -64,8 +64,8 @@ type Options struct {
 	Lang string
 	TZ   string
 	// Push sends each card opened after it was armed to PushThread (0 for
-	// the chat's General), of the PushKinds config words (decision, run;
-	// none for all). It is cards_push, beside cards = true.
+	// the chat's General), of the PushKinds config words (decision, run,
+	// move; none for decision and run). It is cards_push, beside cards = true.
 	Push       bool
 	PushThread int64
 	PushKinds  []string

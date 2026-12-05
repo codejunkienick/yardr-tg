@@ -156,6 +156,34 @@ func TestPushSendsCardsOpenedSinceArmedOnce(t *testing.T) {
 	}
 }
 
+// Move cards are strictly opt-in: the default push sends decision and run
+// cards only; with PushKinds ["move"], the move goes and the ask stays.
+func TestPushSkipsMoveByDefault(t *testing.T) {
+	h := newHarness(t, func(o *Options) { o.Push = true })
+	h.s.armedAt = t0
+	h.y.put(askCard())
+	h.y.put(routineRunCard())
+	h.y.put(moveCard())
+	if err := h.s.Reconcile(h.ctx()); err != nil {
+		t.Fatal(err)
+	}
+	sent := h.tgf.Called("sendMessage")
+	if len(sent) != 2 || !strings.Contains(sent[0].Params.Text, "Which database?") ||
+		!strings.Contains(sent[1].Params.Text, "Nudge the builder") {
+		t.Fatalf("default push sent %+v", sent)
+	}
+	m := newHarness(t, func(o *Options) { o.Push, o.PushKinds = true, []string{"move"} })
+	m.s.armedAt = t0
+	m.y.put(askCard())
+	m.y.put(moveCard())
+	if err := m.s.Reconcile(m.ctx()); err != nil {
+		t.Fatal(err)
+	}
+	if sent := m.tgf.Called("sendMessage"); len(sent) != 1 || !strings.Contains(sent[0].Params.Text, "Fix it") {
+		t.Fatalf("move-only push sent %+v", sent)
+	}
+}
+
 func TestPushNeverResendsAnUnconfirmedCard(t *testing.T) {
 	h := newHarness(t, func(o *Options) { o.Push = true })
 	h.s.armedAt = t0
@@ -204,7 +232,7 @@ func TestPushNeverResendsAnUnconfirmedCard(t *testing.T) {
 // A move card comes back under its id each time its bead parks again: the
 // new opening is shown again, by /decide and by the push alike.
 func TestReopenedCardIsShownAgain(t *testing.T) {
-	h := newHarness(t, func(o *Options) { o.Push = true })
+	h := newHarness(t, func(o *Options) { o.Push, o.PushKinds = true, []string{"move"} })
 	h.s.armedAt = t0
 	h.y.put(moveCard())
 	if err := h.s.Reconcile(h.ctx()); err != nil {
@@ -320,7 +348,9 @@ func TestCardOwnershipFilters(t *testing.T) {
 		{"exclude", config.CardFilter{CardsExcludeDepots: names, CardsExcludeAskers: askers}, []yard.Card{neither}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, func(o *Options) { o.Push, o.Filter = true, tc.filter })
+			h := newHarness(t, func(o *Options) {
+				o.Push, o.Filter, o.PushKinds = true, tc.filter, []string{"decision", "run", "move"}
+			})
 			for _, c := range []yard.Card{byDepot, byAsker, both, neither} {
 				h.y.put(c)
 			}
