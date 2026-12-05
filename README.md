@@ -291,6 +291,10 @@ Statuses: `200` answered, `400` refused before anything was sent, `403` bad cred
 
 `/v1/checklist` accepts a `title` and an ordered `tasks` list of `{id, text, done?}` objects. Task IDs are unique strings or positive integers. Set `interactive: true` to let the paired operator toggle tasks. Use `topic` or `conversation` for a topic, `silent` to suppress notifications, and an optional `key` or `Idempotency-Key` header to retry a send. Use the returned `message_id` with `/v1/checklist-edit` to change the title, replace the task list or set `interactive`. Operator taps edit the message immediately. The bridge sends one webhook with the net changes after the configured quiet window.
 
+## Skills
+
+`skills/` bundles agent skills for working through this bridge: message formatting, attachments, voice transcripts, and native run-ask approvals. Install them into a yard with `yardr skill add skills/telegram-*`.
+
 ## Security & reliability invariants
 
 - **`NotSent` vs `Unconfirmed`.** An `httptrace` `WroteRequest` hook splits Bot API failures: a request that never fully left the process is safe to retry; one that was written but got no usable answer is reported as unconfirmed, never blindly re-sent.
