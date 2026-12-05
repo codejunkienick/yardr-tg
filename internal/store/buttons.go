@@ -31,10 +31,15 @@ func scanButton(row interface{ Scan(...any) error }) (CardButton, error) {
 	return b, err
 }
 
-// BindCard records, in one transaction, the card a message shows (as
-// PutCard) and the buttons it carries now, replacing any it carried.
-func (s *Store) BindCard(ctx context.Context, c Card, buttons []CardButton, now time.Time) error {
+// BindCard records the card and its buttons and optionally closes retired
+// messages and drops their buttons in the same transaction.
+func (s *Store) BindCard(ctx context.Context, c Card, buttons []CardButton, now time.Time, retired ...int64) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
+		for _, id := range retired {
+			if _, err := closeCardMessage(ctx, tx, id, nil, now); err != nil {
+				return err
+			}
+		}
 		if err := putCard(ctx, tx, c, now); err != nil {
 			return err
 		}
@@ -111,17 +116,21 @@ func (s *Store) OpenCards(ctx context.Context) ([]Card, error) {
 // was closed already or is unknown.
 func (s *Store) CloseCardMessage(ctx context.Context, messageID int64, keep []CardButton, now time.Time) (closed bool, err error) {
 	err = s.tx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE cards SET state = 'closed', closed_at = ?, updated_at = ?
-			WHERE message_id = ? AND state = 'open'`, ms(now), ms(now), messageID)
-		if err != nil {
-			return err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		closed = n > 0
-		return putButtons(ctx, tx, messageID, keep, now)
+		closed, err = closeCardMessage(ctx, tx, messageID, keep, now)
+		return err
 	})
 	return closed, err
+}
+
+func closeCardMessage(ctx context.Context, tx *sql.Tx, messageID int64, keep []CardButton, now time.Time) (bool, error) {
+	res, err := tx.ExecContext(ctx, `UPDATE cards SET state = 'closed', closed_at = ?, updated_at = ?
+		WHERE message_id = ? AND state = 'open'`, ms(now), ms(now), messageID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, putButtons(ctx, tx, messageID, keep, now)
 }

@@ -51,8 +51,8 @@ func (s *Service) read(ctx context.Context, id string) (*yard.Card, error) {
 	return s.yard.GetCard(ctx, id, true, s.opts.TZ)
 }
 
-// send draws c as a new message in the chat's thread and binds it.
-func (s *Service) send(ctx context.Context, c *yard.Card, thread int64, silent bool) (int64, error) {
+// send draws and binds c in the chat's thread, optionally retiring older copies.
+func (s *Service) send(ctx context.Context, c *yard.Card, thread int64, silent bool, retired ...int64) (int64, error) {
 	d := s.draw(c, nil)
 	guard := guardOf(c)
 	kb, bs := markup(d.rows, s.opts.ChatID, 0, c.ID, guard, nil)
@@ -65,8 +65,15 @@ func (s *Service) send(ctx context.Context, c *yard.Card, thread int64, silent b
 	}
 	bindTo(bs, m.MessageID)
 	row := store.Card{MessageID: m.MessageID, CardID: c.ID, Kind: c.Kind, ConversationID: conversation(s.opts.ChatID, thread), Guard: guard}
-	if err := s.st.BindCard(ctx, row, bs, s.opts.Now()); err != nil {
+	if err := s.st.BindCard(ctx, row, bs, s.opts.Now(), retired...); err != nil {
 		return m.MessageID, fmt.Errorf("cards: bind sent card: %w", err)
+	}
+	for _, id := range retired {
+		delete(s.pending, id)
+		_, err := s.bot.EditMessageReplyMarkup(ctx, tg.EditMessageReplyMarkupParams{ChatID: s.opts.ChatID, MessageID: id})
+		if err != nil && !refused(err) {
+			s.opts.Log.Warn("cards: remove retired card keyboard", "err", err)
+		}
 	}
 	return m.MessageID, nil
 }

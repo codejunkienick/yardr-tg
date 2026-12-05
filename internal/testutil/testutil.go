@@ -355,8 +355,11 @@ func (f *Telegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.msgs[m.ID] = m
 		JSON(w, 200, sent(m.ID))
-	case "editMessageText":
+	case "editMessageText", "editMessageReplyMarkup":
 		m := f.msgs[p.MessageID]
+		if m != nil && method == "editMessageReplyMarkup" {
+			p.Text = m.Text
+		}
 		switch {
 		case m == nil:
 			JSON(w, 400, failure(400, "Bad Request: message to edit not found"))
@@ -378,6 +381,13 @@ func (f *Telegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		JSON(w, 200, map[string]any{"ok": true, "result": true})
 	}
+}
+
+// Forget simulates a message deleted in Telegram.
+func (f *Telegram) Forget(id int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.msgs, id)
 }
 
 // Find is message id as it stands, if it was sent.

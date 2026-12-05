@@ -35,6 +35,8 @@ type PublishRequest struct {
 	// Key is the caller's idempotency key; "" keys the send by the card's
 	// opening and conversation, so an opening is shown once in each.
 	Key string
+	// resurface is set by /decide to replace an open copy in this conversation.
+	resurface bool
 }
 
 // Published is where a card stands shown: Already says it was shown
@@ -61,10 +63,15 @@ func (s *Service) publish(ctx context.Context, r PublishRequest) (Published, err
 	if err != nil {
 		return Published{}, err
 	}
+	var retired []int64
 	for _, row := range rows {
-		if row.ConversationID == conv {
+		if row.ConversationID != conv {
+			continue
+		}
+		if !r.resurface {
 			return Published{MessageID: row.MessageID, Already: true}, nil
 		}
+		retired = append(retired, row.MessageID)
 	}
 	c, err := s.read(ctx, r.CardID)
 	switch {
@@ -74,6 +81,11 @@ func (s *Service) publish(ctx context.Context, r PublishRequest) (Published, err
 		return Published{}, err
 	case !live(c):
 		return Published{}, ErrNotOpen
+	}
+	if len(retired) > 0 {
+		// An explicit re-send replaces the binding without reusing its delivery key.
+		id, err := s.send(ctx, c, r.ThreadID, r.Silent, retired...)
+		return Published{MessageID: id}, err
 	}
 	key := r.Key
 	if key == "" {

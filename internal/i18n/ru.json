@@ -45,7 +45,6 @@
  "cards.kind.stage_ask": "Решение этапа",
  "cards.local_only": "Ответьте на эту карточку в терминале или Footplate.",
  "cards.local_some": "Часть ответов на эту карточку даётся только в терминале или Footplate.",
- "cards.notice.already_open": "Эта карточка уже открыта в этом чате.",
  "cards.notice.cancelled": "Отменено; ничего не сделано.",
  "cards.notice.closed": "Эта карточка больше не открыта.",
  "cards.notice.confirm": "Весомое решение: подтвердите в течение {s} с.",

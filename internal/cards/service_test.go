@@ -247,12 +247,13 @@ func TestReopenedCardIsShownAgain(t *testing.T) {
 	if got := h.tap(list.ID, "1. Fix it"); got != "Card sent" {
 		t.Fatalf("open reopened %q", got)
 	}
-	if again := h.tgf.Last(); again.ID == opened.ID || again.Thread != 3 || h.row(again.ID).State != store.CardOpen {
-		t.Fatalf("opened again %+v", again)
+	fresh := h.tgf.Last()
+	if fresh.ID == opened.ID || fresh.Thread != 3 || h.row(fresh.ID).State != store.CardOpen {
+		t.Fatalf("opened again %+v", fresh)
 	}
-	// One opening is still shown once in each conversation.
-	if got := h.tap(list.ID, "1. Fix it"); got != "This card is already open in this chat." {
-		t.Fatalf("open twice %q", got)
+	// Ordinary publish and reconcile still deduplicate the reopened card.
+	if again, err := h.s.Publish(h.ctx(), PublishRequest{CardID: back.ID, ThreadID: 3}); err != nil || !again.Already || again.MessageID != fresh.ID {
+		t.Fatalf("publish reopened %+v %v", again, err)
 	}
 	sends = len(h.tgf.Called("sendMessage"))
 	h.s.Reconcile(h.ctx())
@@ -346,9 +347,6 @@ func TestDecidePagesAndOpensCards(t *testing.T) {
 	if card.Thread != 3 || !strings.Contains(card.Text, "Question 8") || h.row(card.ID).CardID != "ask:yt-8:1" {
 		t.Fatalf("card %+v", card)
 	}
-	if got := h.tap(list.ID, "2. Question 8"); got != "This card is already open in this chat." {
-		t.Fatalf("open again %q", got)
-	}
 	// Answer it from the opened card; the list reads the yard again.
 	h.tap(card.ID, "1. SQLite")
 	h.tap(list.ID, "Refresh")
@@ -362,6 +360,65 @@ func TestDecidePagesAndOpensCards(t *testing.T) {
 	h.tap(list.ID, "Refresh")
 	if page := h.tgf.Message(list.ID); page.Text != "You're all caught up." {
 		t.Fatalf("empty:\n%s", page.Text)
+	}
+}
+
+func TestDecideResurfacesOpenCard(t *testing.T) {
+	for _, oldMessage := range []string{"present", "no keyboard", "deleted"} {
+		t.Run(oldMessage, func(t *testing.T) {
+			h := newHarness(t)
+			c := runCard()
+			h.y.put(c)
+			req := PublishRequest{CardID: c.ID, ThreadID: 3, Key: "caller-1"}
+			old, err := h.s.Publish(h.ctx(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			other := h.publish(c.ID)
+			h.tap(old.MessageID, "Approve")
+			confirm := h.button(old.MessageID, "Confirm")
+			switch oldMessage {
+			case "no keyboard":
+				if _, err := h.s.bot.EditMessageReplyMarkup(h.ctx(), tg.EditMessageReplyMarkupParams{ChatID: opChat, MessageID: old.MessageID}); err != nil {
+					t.Fatal(err)
+				}
+			case "deleted":
+				h.tgf.Forget(old.MessageID)
+			}
+			if err := h.s.HandleDecide(h.ctx(), operatorMessage(3)); err != nil {
+				t.Fatal(err)
+			}
+			list := h.tgf.Last()
+			h.y.edit(c.ID, func(c *yard.Card) { c.Turn, c.Title = 5, "Run the updated depot test" })
+			if got := h.tap(list.ID, c.Title); got != "Card sent" {
+				t.Fatalf("resurface %q", got)
+			}
+			fresh := h.tgf.Last()
+			if fresh.ID <= list.ID || fresh.Thread != 3 || !strings.Contains(fresh.Text, "Run the updated depot test") {
+				t.Fatal("updated card was not sent to the list's thread")
+			}
+			if row := h.row(fresh.ID); row.State != store.CardOpen || row.Guard != "open/t5" {
+				t.Fatalf("fresh binding %+v", row)
+			}
+			if m, ok := h.tgf.Find(old.MessageID); ok && len(m.Keyboard) != 0 {
+				t.Fatal("retired message kept its keyboard")
+			}
+			if h.row(old.MessageID).State != store.CardClosed || h.s.pending[old.MessageID] != nil || h.row(other).State != store.CardOpen {
+				t.Fatal("replacement did not retire only the old binding in this thread")
+			}
+			if got := h.tapAs(opUser, opChat, old.MessageID, confirm); got != h.s.cat.T("run.hook.button_changed", nil) {
+				t.Fatalf("retired confirmation %q", got)
+			}
+			again, err := h.s.Publish(h.ctx(), req)
+			if err != nil || !again.Already || again.MessageID != fresh.ID || h.tgf.Last().ID != fresh.ID {
+				t.Fatalf("publish retry %+v %v", again, err)
+			}
+			h.tap(fresh.ID, "Approve")
+			h.tap(fresh.ID, "Confirm")
+			if acts := h.y.acts(); len(acts) != 1 || acts[0].Turn == nil || *acts[0].Turn != 5 {
+				t.Fatal("only the fresh confirmation should act on the current turn")
+			}
+		})
 	}
 }
 

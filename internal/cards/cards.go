@@ -44,6 +44,7 @@ type Yard interface {
 type Bot interface {
 	SendMessage(ctx context.Context, p tg.SendMessageParams) (*tg.Message, error)
 	EditMessageText(ctx context.Context, p tg.EditMessageTextParams) (*tg.Edited, error)
+	EditMessageReplyMarkup(ctx context.Context, p tg.EditMessageReplyMarkupParams) (*tg.Edited, error)
 	AnswerCallbackQuery(ctx context.Context, p tg.AnswerCallbackQueryParams) error
 	SendDocument(ctx context.Context, p tg.SendMediaParams) (*tg.Message, error)
 }

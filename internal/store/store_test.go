@@ -621,8 +621,13 @@ func TestCardButtons(t *testing.T) {
 			t.Fatalf("accepted %+v", bad)
 		}
 	}
-	if got, _ := s.CardButtons(ctx, 10); len(got) != 1 {
-		t.Fatalf("a refused put changed the buttons: %+v", got)
+	replacement := card
+	replacement.MessageID = 11
+	if err := s.BindCard(ctx, replacement, bs, t0, card.MessageID); err == nil {
+		t.Fatal("replacement accepted buttons bound to the old message")
+	}
+	if got, _ := s.CardButtons(ctx, 10); len(got) != 1 || got[0].Token != tok('c') {
+		t.Fatalf("a failed write changed the buttons: %+v", got)
 	}
 	open, _ := s.OpenCards(ctx)
 	if len(open) != 1 || open[0].MessageID != 10 {

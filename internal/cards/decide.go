@@ -99,11 +99,10 @@ func (s *Service) decidePage(ctx context.Context, m *tg.Message, page int) strin
 	return ""
 }
 
-// decideOpen opens a listed card in the list's topic, or says where it
-// stands open already.
+// decideOpen shows a fresh copy of a listed card in the list's topic.
 func (s *Service) decideOpen(ctx context.Context, m *tg.Message, id string) string {
 	t := s.cat.T
-	pub, err := s.publish(ctx, PublishRequest{CardID: id, ThreadID: m.MessageThreadID})
+	_, err := s.publish(ctx, PublishRequest{CardID: id, ThreadID: m.MessageThreadID, resurface: true})
 	switch {
 	case errors.Is(err, ErrNoCard), errors.Is(err, ErrNotOpen):
 		return t("cards.notice.closed", nil)
@@ -111,8 +110,6 @@ func (s *Service) decideOpen(ctx context.Context, m *tg.Message, id string) stri
 		return t("cards.notice.unconfirmed", nil)
 	case err != nil:
 		return s.failed(err)
-	case pub.Already:
-		return t("cards.notice.already_open", nil)
 	}
 	return t("decide.notice.card_sent", nil)
 }

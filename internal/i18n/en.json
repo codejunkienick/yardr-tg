@@ -45,7 +45,6 @@
  "cards.kind.stage_ask": "Stage decision",
  "cards.local_only": "Answer this card in the terminal or Footplate.",
  "cards.local_some": "Some answers to this card are given only in the terminal or Footplate.",
- "cards.notice.already_open": "This card is already open in this chat.",
  "cards.notice.cancelled": "Cancelled; nothing was done.",
  "cards.notice.closed": "This card is no longer open.",
  "cards.notice.confirm": "Weighty: confirm within {s} s.",
