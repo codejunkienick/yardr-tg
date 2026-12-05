@@ -137,6 +137,7 @@ func (e *unavailable) Error() string { return "tell unfinished; retry" }
 func (s *Server) Handler() http.Handler {
 	routes := map[string]handler{
 		"/v1/send": s.apiSend, "/v1/tell": s.apiTell, "/v1/posted": s.apiPosted, "/v1/read": s.apiRead,
+		"/v1/checklist": s.apiChecklist, "/v1/checklist-edit": s.apiChecklistEdit,
 		"/v1/react": s.apiReact, "/v1/pin": s.apiPin, "/v1/unpin": s.apiUnpin, "/v1/ask-close": s.apiAskClose,
 		"/v1/card": s.apiCard, "/v1/run-ask": s.apiAskCard, "/v1/ask-card": s.apiAskCard,
 		"/v1/siding-card": s.apiSidingCard, "/v1/widget": s.apiWidget, "/v1/widget/data": s.apiWidgetData,

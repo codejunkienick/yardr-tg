@@ -86,6 +86,8 @@ type Relay struct {
 	status *StatusPin
 	drafts *drafts
 
+	checklists checklists
+
 	lastPoll atomic.Int64 // unix ms of the last good getUpdates
 }
 
@@ -121,6 +123,12 @@ func New(o Options) (*Relay, error) {
 	r.status = &StatusPin{r: r, yard: o.Yard, cat: cat, debounce: statusDebounce,
 		flights: map[int64][]flight{}, pending: map[int64]bool{}, last: map[int64]string{}}
 	r.drafts = &drafts{r: r, every: draftEvery, live: map[int64]draftRun{}}
+	seconds := o.Config.Telegram.ChecklistDebounceSeconds
+	if seconds <= 0 {
+		seconds = config.DefaultChecklistDebounceSeconds
+	}
+	r.checklists.wake = make(chan struct{}, 1)
+	r.checklists.debounce = time.Duration(seconds) * time.Second
 	if o.Tick > 0 {
 		r.drafts.every = o.Tick
 		r.status.debounce = o.Tick
@@ -174,6 +182,12 @@ func (r *Relay) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("relay: read cursor: %w", err)
 	}
+	checklistsDone := make(chan struct{})
+	go func() {
+		defer close(checklistsDone)
+		r.runChecklists(ctx)
+	}()
+	defer func() { cancel(); <-checklistsDone }()
 	failures := 0
 	for ctx.Err() == nil {
 		ups, err := r.bot.GetUpdates(ctx, tg.GetUpdatesParams{Offset: offset, Timeout: r.poll, AllowedUpdates: AllowedUpdates})
@@ -312,6 +326,8 @@ func (r *Relay) callback(ctx context.Context, update int64, q *tg.CallbackQuery)
 		err = r.hubs.HandleCallback(ctx, q)
 	case isOffer(q.Data):
 		err = r.reads.tap(ctx, q)
+	case strings.HasPrefix(q.Data, config.ChecklistCallbackPrefix):
+		return r.checklistTap(ctx, q)
 	case strings.HasPrefix(q.Data, AskPrefix) || strings.HasPrefix(q.Data, ActPrefix):
 		if err := r.agentTap(ctx, update, q); err != nil {
 			return fmt.Errorf("agent tap not relayed: %w", err) // held: the tap is taken again

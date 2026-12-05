@@ -190,7 +190,8 @@ func TestParseDefaults(t *testing.T) {
 	if c.Timezone != time.UTC || c.Language != "en" || c.Crew != "yardmaster" || c.UserDisplayName != "User" {
 		t.Fatalf("defaults: %+v", c)
 	}
-	if c.PairingUpdateID != -1 || c.Python != "/usr/bin/python3" || *c.Topics.Auto || c.Yardr.OperatorActs() {
+	if c.PairingUpdateID != -1 || c.Python != "/usr/bin/python3" || *c.Topics.Auto || c.Yardr.OperatorActs() ||
+		c.Telegram.ChecklistDebounceSeconds != 20 {
 		t.Fatalf("defaults: %+v", c)
 	}
 }
@@ -316,6 +317,7 @@ func TestRefusals(t *testing.T) {
 		{set(`pairing_update_id = -2`), "pairing_update_id"},
 		{set("[telegram]\nsystem_prefix = \"a\\nb\""), "telegram.system_prefix"},
 		{set("[telegram]\nsystem_prefix = \" pad\""), "telegram.system_prefix"},
+		{set("[telegram]\nchecklist_debounce_seconds = 0"), "telegram.checklist_debounce_seconds"},
 		{set("[telegram]\nsystem_prefix = \"" + strings.Repeat("x", 33) + "\""), "telegram.system_prefix"},
 		{set(`[http]
 listen = "0.0.0.0:8941"`), "http.listen must be <loopback"},
@@ -399,6 +401,11 @@ name = "go"
 description = "x"
 url = "http://127.0.0.1:1/x"
 callback_prefix = "cb1:"`), "overlaps the bridge-owned cb1: prefix"},
+		{set(`[[command]]
+name = "go"
+description = "x"
+url = "http://127.0.0.1:1/x"
+callback_prefix = "cl1:"`), "overlaps the bridge-owned cl1: prefix"},
 		{set(`[yardr]
 home = "/y"
 operator = "op"

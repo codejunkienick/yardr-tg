@@ -141,6 +141,7 @@ listen = "127.0.0.1:8765"                    # loopback only
 
 [telegram]
 system_prefix = "⚙️ Yard:"                   # leads the bridge's own notices; "" for none
+checklist_debounce_seconds = 20             # quiet window after the last checklist tap
 
 [yardr]
 hook_url         = "http://127.0.0.1:8700/hooks/telegram"   # the yard's inbound hook
@@ -281,11 +282,14 @@ yardr-tg react --settings "$S" --reaction done
 | --- | --- |
 | `/v1/health` | `GET` — `{"ok", "bot", "last_poll_ok"}`, no auth |
 | `/v1/send`, `/v1/tell` | `POST` |
+| `/v1/checklist`, `/v1/checklist-edit` | `POST` |
 | `/v1/posted`, `/v1/read` | `GET` or `POST` |
 | `/v1/react`, `/v1/pin`, `/v1/unpin` | `POST` |
 | `/v1/ask-close`, `/v1/card`, `/v1/run-ask`, `/v1/ask-card`, `/v1/siding-card` | `POST` |
 
 Statuses: `200` answered, `400` refused before anything was sent, `403` bad credential, `503` with `Retry-After` for a tell safe to retry, `500` "delivery unconfirmed".
+
+`/v1/checklist` accepts a `title` and an ordered `tasks` list of `{id, text, done?}` objects. Task IDs are unique strings or positive integers. Set `interactive: true` to let the paired operator toggle tasks. Use `topic` or `conversation` for a topic, `silent` to suppress notifications, and an optional `key` or `Idempotency-Key` header to retry a send. Use the returned `message_id` with `/v1/checklist-edit` to change the title, replace the task list or set `interactive`. Operator taps edit the message immediately. The bridge sends one webhook with the net changes after the configured quiet window.
 
 ## Security & reliability invariants
 

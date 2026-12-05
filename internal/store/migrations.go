@@ -199,6 +199,31 @@ var migrations = []migration{{
 			PRIMARY KEY (peer, wire_id)
 		) STRICT`,
 	},
+}, {
+	version: 6,
+	name:    "inline checklists",
+	stmts: []string{
+		`CREATE TABLE checklists (
+			message_id INTEGER PRIMARY KEY CHECK (message_id > 0),
+			conversation_id TEXT NOT NULL,
+			thread_id INTEGER NOT NULL,
+			title TEXT NOT NULL,
+			tasks TEXT NOT NULL,
+			interactive INTEGER NOT NULL CHECK (interactive IN (0, 1)),
+			button_token TEXT NOT NULL,
+			last_tap TEXT NOT NULL DEFAULT ''
+		) STRICT`,
+		`CREATE TABLE checklist_batches (
+			id TEXT PRIMARY KEY,
+			message_id INTEGER NOT NULL REFERENCES checklists ON DELETE CASCADE,
+			title TEXT NOT NULL,
+			changes TEXT NOT NULL,
+			due_at INTEGER NOT NULL,
+			sealed INTEGER NOT NULL DEFAULT 0 CHECK (sealed IN (0, 1))
+		) STRICT`,
+		`CREATE INDEX checklist_batches_due ON checklist_batches (due_at)`,
+		`CREATE UNIQUE INDEX checklist_batches_pending ON checklist_batches (message_id) WHERE sealed = 0`,
+	},
 }}
 
 // foldTopic is the key configured topic names match and conflict by.

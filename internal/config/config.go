@@ -51,9 +51,11 @@ var (
 	englishOnlyRE = regexp.MustCompile(`\.en(?:-|$)`)
 )
 
-// Callback prefixes the bridge always owns, native cards' (cb1:) and read
-// state offers' (rs1:) among them; a [[command]] prefix may not overlap one.
-var reservedPrefixes = []string{"ask:", "act:", "runask:", "askcard:", "siding:", "cb1:", "rs1:"}
+// ChecklistCallbackPrefix marks bridge-owned checklist buttons.
+const ChecklistCallbackPrefix = "cl1:"
+
+// A [[command]] prefix may not overlap a bridge-owned prefix.
+var reservedPrefixes = []string{"ask:", "act:", "runask:", "askcard:", "siding:", "cb1:", "rs1:", ChecklistCallbackPrefix}
 
 // Config is one yard's validated settings. Paths are absolute with ~ expanded.
 type Config struct {
@@ -110,10 +112,15 @@ type Telegram struct {
 	// SystemPrefix leads the bridge's own plain notices, setting them apart
 	// from agents' messages; "" sends them bare.
 	SystemPrefix string `toml:"system_prefix"`
+	// ChecklistDebounceSeconds is the quiet window after the latest tap.
+	ChecklistDebounceSeconds int `toml:"checklist_debounce_seconds"`
 }
 
 // DefaultSystemPrefix is [telegram] system_prefix when the file gives none.
 const DefaultSystemPrefix = "\u2699\ufe0f Yard:"
+
+// DefaultChecklistDebounceSeconds applies when the file gives no quiet window.
+const DefaultChecklistDebounceSeconds = 20
 
 // Notice is a bridge notice in plain text, led by prefix where one is set.
 func Notice(prefix, text string) string {
@@ -367,7 +374,7 @@ func defaults(path string) *Config {
 		Crew:            "yardmaster",
 		PairingUpdateID: -1,
 		Yardr:           Yardr{Source: "tgbridge"},
-		Telegram:        Telegram{SystemPrefix: DefaultSystemPrefix},
+		Telegram:        Telegram{SystemPrefix: DefaultSystemPrefix, ChecklistDebounceSeconds: DefaultChecklistDebounceSeconds},
 		Transcribe: Transcribe{
 			WhisperCLI: "~/work/whisper.cpp/build/bin/whisper-cli", ModelsDir: "~/work/whisper.cpp/models",
 			Model: "large-v3-turbo-q5_0", VADModel: "silero-v6.2.0", Threads: 4, Timeout: 120,
@@ -458,6 +465,9 @@ func (c *Config) validate(home string) error {
 	}
 	if p := c.Telegram.SystemPrefix; p != "" && (!textOK(p, 32) || p != strings.TrimSpace(p)) {
 		return fail("telegram.system_prefix must be at most 32 characters on one line, without control characters or surrounding space")
+	}
+	if n := c.Telegram.ChecklistDebounceSeconds; n <= 0 || int64(n) > math.MaxInt64/int64(time.Second) {
+		return fail("telegram.checklist_debounce_seconds must be a positive duration in seconds")
 	}
 	if c.PairingUpdateID < -1 {
 		return fail("pairing_update_id must be an integer from -1 to %d", int64(math.MaxInt64))

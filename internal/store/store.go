@@ -225,10 +225,16 @@ func (s *Store) ReserveDelivery(ctx context.Context, key, fingerprint string, no
 
 // FinishDelivery records the outcome of a reserved delivery.
 func (s *Store) FinishDelivery(ctx context.Context, key string, status DeliveryStatus, receipt string, now time.Time) error {
+	return finishDelivery(ctx, s.db, key, status, receipt, now)
+}
+
+func finishDelivery(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, key string, status DeliveryStatus, receipt string, now time.Time) error {
 	if status != DeliverySent && status != DeliveryFailed && status != DeliveryAmbiguous {
 		return fmt.Errorf("store: delivery outcome %q is not sent, failed or ambiguous", status)
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE deliveries SET status = ?, receipt = ?, updated_at = ? WHERE key = ?`,
+	res, err := db.ExecContext(ctx, `UPDATE deliveries SET status = ?, receipt = ?, updated_at = ? WHERE key = ?`,
 		status, nullString(receipt), ms(now), key)
 	if err != nil {
 		return err

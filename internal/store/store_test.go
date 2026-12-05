@@ -53,7 +53,7 @@ func TestOpenWALPragmasAndSchema(t *testing.T) {
 		tables = append(tables, n)
 	}
 	rows.Close()
-	want := "agent_asks,card_buttons,cards,cursor,deliveries,messages,peer_mail,peer_mail_out,pins,read_states,schema_migrations,topics"
+	want := "agent_asks,card_buttons,cards,checklist_batches,checklists,cursor,deliveries,messages,peer_mail,peer_mail_out,pins,read_states,schema_migrations,topics"
 	if strings.Join(tables, ",") != want {
 		t.Fatalf("tables %v, want %s", tables, want)
 	}
@@ -70,7 +70,7 @@ func TestOpenWALPragmasAndSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	s2.db.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&versions)
-	if versions != SchemaVersion() || SchemaVersion() != 5 {
+	if versions != SchemaVersion() || SchemaVersion() != 6 {
 		t.Fatalf("schema_migrations rows after reopen %d", versions)
 	}
 	// A newer schema than this binary knows is refused.

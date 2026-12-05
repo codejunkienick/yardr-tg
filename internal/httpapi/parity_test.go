@@ -50,6 +50,7 @@ func TestAgentKeyboards(t *testing.T) {
 		"voice":       {map[string]any{"attachment": "/tmp/a.ogg", "attachment_kind": "voice"}, "invalid_keyboard"},
 		"hub token":   {map[string]any{"keyboard": kb("hb1:x")}, "foreign_callback_data"},
 		"card token":  {map[string]any{"keyboard": kb("cb1:x")}, "foreign_callback_data"},
+		"checklist":   {map[string]any{"keyboard": kb("cl1:x:0")}, "foreign_callback_data"},
 		"siding":      {map[string]any{"keyboard": kb("siding:x")}, "foreign_callback_data"},
 		"other ask":   {map[string]any{"keyboard": kb("ask:0123456789abcdef:y")}, "invalid_keyboard"},
 		"long data":   {map[string]any{"keyboard": kb("deploy:" + strings.Repeat("x", 60))}, "invalid_keyboard"},
