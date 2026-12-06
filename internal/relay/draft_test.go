@@ -94,7 +94,7 @@ func TestDraftStreamStopsAndInterrupts(t *testing.T) {
 	tr.yard.Result("SessionScreen", map[string]string{"screen": "• Reading draft.go\n• Working (3s • esc to interrupt)\n› ask\n"})
 	// the stopped turn's reply lands while the interrupt is in flight
 	tr.yard.Handle("InterruptSession", func(w http.ResponseWriter, _ *http.Request) {
-		tr.r.Answered("c", 100)
+		tr.r.TurnSent("c", 100)
 		testutil.JSON(w, 200, map[string]any{"result": map[string]any{"sent": true}})
 	})
 
@@ -135,7 +135,7 @@ func TestDraftStreamStopsAndInterrupts(t *testing.T) {
 		id2, _ := lastDraft(tr.tg)["draft_id"].(float64)
 		return id2 != cur && id2 >= 1 && id2 <= maxDraftID
 	})
-	tr.r.Answered("c", 0) // a send without reply_to ends the stream
+	tr.r.TurnSent("c", 0) // a send without reply_to ends the stream
 	assertNoMoreDrafts(t, tr.tg)
 }
 
@@ -149,7 +149,7 @@ func TestDraftRotatesOnReplyWithQueuedTurn(t *testing.T) {
 	tr.r.aware.Landed(ctx, rt, 9, 101, 2, "again")
 	testutil.Wait(t, "first draft", func() bool { return len(tr.tg.Called("sendMessageDraft")) >= 1 })
 	id := lastDraft(tr.tg)["draft_id"]
-	tr.r.Answered("c", 100)
+	tr.r.TurnSent("c", 100)
 	testutil.Wait(t, "draft id rotates", func() bool {
 		for _, c := range tr.tg.Called("sendMessageDraft") {
 			if c.Body["draft_id"] != id {
@@ -158,7 +158,7 @@ func TestDraftRotatesOnReplyWithQueuedTurn(t *testing.T) {
 		}
 		return false
 	})
-	tr.r.Answered("c", 101)
+	tr.r.TurnSent("c", 101)
 	assertNoMoreDrafts(t, tr.tg)
 }
 
@@ -185,7 +185,7 @@ func TestAwarenessConcurrentLandedAndSettleNoOrphanDraft(t *testing.T) {
 			if i%2 == 0 {
 				tr.r.aware.OnReact(i)
 			} else {
-				tr.r.Answered("c", i)
+				tr.r.TurnSent("c", i)
 			}
 		}()
 		wg.Wait()
@@ -196,7 +196,7 @@ func TestAwarenessConcurrentLandedAndSettleNoOrphanDraft(t *testing.T) {
 				t.Fatalf("send race mid=%d row=%+v %v busy=%v", i, row, ok, busy)
 			}
 			if row.State != store.ReadDone {
-				tr.r.Answered("c", i)
+				tr.r.TurnSent("c", i)
 			}
 		} else if !ok || row.State != store.ReadDone || busy {
 			t.Fatalf("react race mid=%d row=%+v %v busy=%v, want ReadDone and idle", i, row, ok, busy)
@@ -204,17 +204,17 @@ func TestAwarenessConcurrentLandedAndSettleNoOrphanDraft(t *testing.T) {
 	}
 	// Already-ReadDone row never starts a draft, while a nonexistent reply_to does not pre-settle.
 	tr.st.Land(ctx, store.ReadState{MessageID: 200, ConversationID: "c", ThreadID: 9, Seq: 200, Crew: "neon"}, tr.now)
-	tr.r.Answered("c", 200)
+	tr.r.TurnSent("c", 200)
 	tr.r.aware.Landed(ctx, rt, 9, 200, 200, "already answered")
 	if busy, _ := tr.r.aware.ThreadState(9); busy {
 		t.Fatal("Landed started draft for ReadDone row")
 	}
-	tr.r.Answered("c", 201)
+	tr.r.TurnSent("c", 201)
 	tr.r.aware.Landed(ctx, rt, 9, 201, 201, "future")
 	if busy, _ := tr.r.aware.ThreadState(9); !busy {
-		t.Fatal("Answered with nonexistent id pre-settled future turn")
+		t.Fatal("TurnSent with nonexistent id pre-settled future turn")
 	}
-	tr.r.Answered("c", 201)
+	tr.r.TurnSent("c", 201)
 	if active := tr.r.aware.ActiveThreads(); len(active) != 0 {
 		t.Fatalf("threads left active: %v", active)
 	}
@@ -234,7 +234,7 @@ func TestDraftStopCancelsRotatedStreamOnEmptyQueue(t *testing.T) {
 	testutil.Wait(t, "first draft", func() bool { return len(tr.tg.Called("sendMessageDraft")) >= 1 })
 	id1, _ := lastDraft(tr.tg)["draft_id"].(float64)
 	tr.yard.Handle("InterruptSession", func(w http.ResponseWriter, _ *http.Request) {
-		tr.r.Answered("c", 101)
+		tr.r.TurnSent("c", 101)
 		testutil.Wait(t, "rotated draft", func() bool { return lastDraft(tr.tg)["draft_id"] != id1 })
 		testutil.JSON(w, 200, map[string]any{"result": map[string]any{"sent": true}})
 	})
@@ -250,9 +250,9 @@ func TestDraftStopCancelsRotatedStreamOnEmptyQueue(t *testing.T) {
 	assertNoMoreDrafts(t, tr.tg)
 }
 
-// Restore serialized with concurrent Answered never reinstalls an answered
+// Restore serialized with concurrent TurnSent never reinstalls an answered
 // turn, so a subsequent Landed + Stop settles the new message cleanly.
-func TestRestoreSerializedWithConcurrentAnswered(t *testing.T) {
+func TestRestoreSerializedWithConcurrentTurnSent(t *testing.T) {
 	tr, ctx := newTestRelay(t, true), t.Context()
 	tr.r.aware.draftEvery = 20 * time.Millisecond
 	tr.yard.Result("SessionScreen", map[string]string{"screen": "Working\n"})
@@ -266,13 +266,13 @@ func TestRestoreSerializedWithConcurrentAnswered(t *testing.T) {
 		var wg sync.WaitGroup
 		wg.Add(2)
 		go func() { defer wg.Done(); fresh.Restore(ctx) }()
-		go func() { defer wg.Done(); tr.r.Answered("c", i) }()
+		go func() { defer wg.Done(); tr.r.TurnSent("c", i) }()
 		wg.Wait()
 		if row, ok, _ := tr.st.ReadStateOf(ctx, i); !ok || row.State != store.ReadDone {
 			t.Fatalf("mid=%d row=%+v %v, want ReadDone", i, row, ok)
 		}
 		if active := fresh.ActiveThreads(); len(active) != 0 {
-			t.Fatalf("mid=%d reinstalled after Answered: %v", i, active)
+			t.Fatalf("mid=%d reinstalled after TurnSent: %v", i, active)
 		}
 	}
 	tr.r.aware.Landed(ctx, rt, 9, 400, 400, "fresh")

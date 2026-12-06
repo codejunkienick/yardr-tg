@@ -147,9 +147,20 @@ func (r *Relay) notice(text string) string { return config.Notice(r.cfg.Telegram
 // Topics is the relay's topic map, shared with the HTTP API.
 func (r *Relay) Topics() *Topics { return r.topics }
 
-// Reads is the relay's read-state tracker, told of outbound sends and
-// agent reactions by the HTTP API.
-func (r *Relay) Reads() *ReadStates { return r.reads }
+// React sets or clears an agent's reaction through the delivery ledger.
+func (r *Relay) React(ctx context.Context, mid int64, emoji, key string) (store.Delivery, error) {
+	return r.reads.React(ctx, mid, emoji, key)
+}
+
+// TurnSent ends typing on conv and settles replyTo, or all turns on conv
+// when there is no reply target.
+func (r *Relay) TurnSent(conv string, replyTo int64) { r.aware.OnSend(conv, replyTo) }
+
+// OutboundPosted ends initial typing and rotates a live draft after a post
+// that leaves the crew's turns active.
+func (r *Relay) OutboundPosted(thread int64, conv string) {
+	r.aware.OnOutboundPosted(thread, conv)
+}
 
 // LastPollOK is when getUpdates last answered, zero before the first.
 func (r *Relay) LastPollOK() time.Time {
@@ -158,9 +169,6 @@ func (r *Relay) LastPollOK() time.Time {
 	}
 	return time.Time{}
 }
-
-// Answered tells Awareness that a send of conv replied to message mid.
-func (r *Relay) Answered(conv string, mid int64) { r.aware.OnSend(conv, mid) }
 
 // Run polls until ctx ends (nil) or Telegram answers 409 Conflict (an
 // error matching tg.ErrConflict409, for exit code 2), or PollFailures polls

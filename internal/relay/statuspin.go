@@ -188,27 +188,12 @@ func (sp *StatusPin) openAsks(ctx context.Context) []string {
 	if sp.r == nil || sp.r.cards == nil || sp.yard == nil {
 		return nil
 	}
-	filter := sp.r.cfg.Yardr.CardFilter
-	q := yard.CardsQuery{User: sp.yard.Actor(), State: yard.CardOpen,
-		Kinds: []string{yard.CardKindAsk}, Limit: statusAskLimit}
-	if filter.Active() {
-		q.Limit = 0 // count matching asks up to the cap after filtering
-	}
-	cs, err := sp.yard.Cards(ctx, q)
+	titles, err := sp.r.cards.OpenAskTitles(ctx, statusAskLimit)
 	if err != nil {
 		return sp.lastAsks
 	}
-	out := make([]string, 0, min(len(cs), statusAskLimit))
-	for _, c := range cs {
-		if c.Matches(filter) {
-			out = append(out, c.Title)
-			if len(out) == statusAskLimit {
-				break
-			}
-		}
-	}
-	sp.lastAsks = out
-	return out
+	sp.lastAsks = titles
+	return titles
 }
 
 // crewLabel is the bound model with effort as its own segment

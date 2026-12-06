@@ -64,7 +64,7 @@ func (s *Service) send(ctx context.Context, c *yard.Card, thread int64, silent b
 		return 0, err
 	}
 	bindTo(bs, m.MessageID)
-	row := store.Card{MessageID: m.MessageID, CardID: c.ID, Kind: c.Kind, ConversationID: conversation(s.opts.ChatID, thread), Guard: guard}
+	row := store.Card{MessageID: m.MessageID, CardID: c.ID, Kind: c.Kind, ConversationID: yard.Conversation(s.opts.ChatID, thread), Guard: guard}
 	if err := s.st.BindCard(ctx, row, bs, s.opts.Now(), retired...); err != nil {
 		return m.MessageID, fmt.Errorf("cards: bind sent card: %w", err)
 	}

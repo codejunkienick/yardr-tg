@@ -116,9 +116,6 @@ func Outcome(err error) store.DeliveryStatus {
 	return store.DeliveryFailed
 }
 
-// Sent ends the typing window of the conversation a send went to.
-func (rs *ReadStates) Sent(conv string) { rs.r.aware.OnTypingEnd(conv) }
-
 // handleEvent advances durable read_states rows on yard stream events.
 func (rs *ReadStates) handleEvent(ctx context.Context, e yard.Event, d event) {
 	if rs.r.st == nil || !rs.records() {

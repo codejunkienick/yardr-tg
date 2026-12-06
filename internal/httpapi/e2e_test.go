@@ -63,6 +63,30 @@ func TestEndToEnd(t *testing.T) {
 	}
 }
 
+func TestTellRotatesDraftUntilSend(t *testing.T) {
+	b := start(t)
+	b.tg.Updates <- []map[string]any{message(50, 60, "please fix it", nil)}
+	drafts := func() []testutil.Call { return b.called("sendMessageDraft") }
+	testutil.Wait(t, "draft", func() bool { return len(drafts()) > 0 })
+	first := drafts()[0].Body["draft_id"]
+	if code, ans := b.post(t, "/v1/tell", secret, map[string]any{"text": "background notice", "key": "tell"}); code != 200 || ans["delivered"] != true {
+		t.Fatalf("tell: %d %v", code, ans)
+	}
+	testutil.Wait(t, "rotated draft", func() bool {
+		ds := drafts()
+		return len(ds) >= 3 && ds[len(ds)-2].Body["draft_id"] != first
+	})
+	if code, ans := b.post(t, "/v1/send", secret, map[string]any{"text": "fixed", "key": "send", "reply_to": 60}); code != 200 || ans["delivered"] != true {
+		t.Fatalf("send: %d %v", code, ans)
+	}
+	time.Sleep(150 * time.Millisecond)
+	n := len(drafts())
+	time.Sleep(150 * time.Millisecond)
+	if got := len(drafts()); got != n {
+		t.Fatalf("drafts continued after the send: %d -> %d", n, got)
+	}
+}
+
 // Explicit /v1/react still sets and clears reactions: the automatic ones
 // are gone, the agent's own stay. seen/done alias the configured emoji;
 // without a message_id the last accepted message is targeted.

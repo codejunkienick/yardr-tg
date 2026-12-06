@@ -473,16 +473,14 @@ func (s *Server) apiReact(ctx context.Context, req request, keyHeader string) (a
 	if err != nil {
 		return nil, err
 	}
-	conv := ""
 	if mid == 0 {
+		conv := ""
 		if req["topic"] != nil && req["topic"] != "" || req["conversation"] != nil && req["conversation"] != "" {
 			rt, err := s.route(ctx, req)
 			if err != nil {
 				return nil, err
 			}
 			conv = rt.Conversation
-		} else {
-			conv = ""
 		}
 		var ok bool
 		if mid, ok, err = s.st.LastInbound(ctx, conv); err != nil {
@@ -499,20 +497,12 @@ func (s *Server) apiReact(ctx context.Context, req request, keyHeader string) (a
 		given = strconv.FormatInt(s.now().UnixNano(), 10) + "-" + randomHex(4)
 	}
 	key := "reaction:" + strconv.FormatInt(mid, 10) + ":yard-" + given
-	d, err := s.relay.Reads().React(ctx, mid, emoji, key)
+	d, err := s.relay.React(ctx, mid, emoji, key)
 	if errors.Is(err, store.ErrFingerprintMismatch) {
 		return receipt{Reason: "idempotency_key_conflict", FailureKind: permanent, MessageID: strconv.FormatInt(mid, 10)}, nil
 	}
 	r := ledgerReceipt(d, err)
 	r.MessageID = strconv.FormatInt(mid, 10)
-	if err == nil && r.Delivered && emoji != "" {
-		// A reaction answers the message like a reply: its draft stops
-		// and the status pin clears. Clearing (none) is no answer. An
-		// explicit id carries no conversation: Answered settles mid
-		// against the pending flights, and remembers the answer when
-		// its flight has not landed yet.
-		s.relay.Answered(conv, mid)
-	}
 	return r, nil
 }
 
@@ -669,7 +659,9 @@ func (s *Server) apiSidingCard(ctx context.Context, req request, keyHeader strin
 	switch {
 	case err == nil:
 		r = receipt{Delivered: true, MessageID: strconv.FormatInt(mid, 10), Already: already}
-		s.relay.Reads().Sent(rt.Conversation)
+		if mid > 0 && !already {
+			s.relay.OutboundPosted(rt.Thread, rt.Conversation)
+		}
 	case errors.Is(err, hubs.ErrAmbiguous):
 		r = receipt{Reason: reasonAmbiguous, FailureKind: permanent}
 	case errors.Is(err, store.ErrFingerprintMismatch):
@@ -706,11 +698,13 @@ func (s *Server) publish(ctx context.Context, req request, keyHeader, what, id s
 		return receipt{Conversation: rt.Conversation, Reason: "cards_not_owned", FailureKind: permanent}, nil
 	}
 	p, err := s.cards.Publish(ctx, cards.PublishRequest{CardID: id, ThreadID: rt.Thread, Silent: silent, Key: key})
+	if p.MessageID > 0 && !p.Already {
+		s.relay.OutboundPosted(rt.Thread, rt.Conversation)
+	}
 	r := cardReceipt(err)
 	r.Conversation = rt.Conversation
 	if err == nil {
 		r.MessageID, r.Already = strconv.FormatInt(p.MessageID, 10), p.Already
-		s.relay.Reads().Sent(rt.Conversation)
 	}
 	return r, nil
 }

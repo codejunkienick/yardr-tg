@@ -108,7 +108,7 @@ func (s *Server) sendParts(ctx context.Context, rt relay.Route, prefix string, p
 	var first int64
 	for i, p := range parts {
 		key := prefix + strconv.FormatUint(seq, 10) + ":" + strconv.Itoa(i)
-		r := s.send(ctx, outbound{route: rt, key: key, text: p, format: "html", textOptions: true, silent: i > 0})
+		r := s.send(ctx, outbound{route: rt, key: key, text: p, format: "html", textOptions: true, silent: i > 0, mirror: true})
 		if !r.Delivered {
 			s.log.Warn("httpapi: mail part not sent", "key", key, "reason", r.Reason)
 			return first, r

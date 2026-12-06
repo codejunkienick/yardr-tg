@@ -58,7 +58,7 @@ func (s *Service) publish(ctx context.Context, r PublishRequest, matchFilter boo
 	if r.CardID == "" || r.ThreadID < 0 {
 		return Published{}, errors.New("cards: publish needs a card id and a thread of 0 or more")
 	}
-	conv := conversation(s.opts.ChatID, r.ThreadID)
+	conv := yard.Conversation(s.opts.ChatID, r.ThreadID)
 	rows, err := s.openRows(ctx, r.CardID)
 	if err != nil {
 		return Published{}, err
@@ -158,6 +158,30 @@ func (s *Service) close(ctx context.Context, id string) error {
 		return ErrStillOpen
 	}
 	return s.refresh(ctx, id, false)
+}
+
+// OpenAskTitles returns the actor's open ask titles in yard order after
+// applying the service's filter. A limit of zero means no cap.
+func (s *Service) OpenAskTitles(ctx context.Context, limit int) ([]string, error) {
+	q := yard.CardsQuery{User: s.yard.Actor(), State: yard.CardOpen,
+		Kinds: []string{yard.CardKindAsk}, Limit: limit}
+	if s.opts.Filter.Active() {
+		q.Limit = 0
+	}
+	cs, err := s.yard.Cards(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	var titles []string
+	for _, c := range cs {
+		if c.Matches(s.opts.Filter) {
+			titles = append(titles, c.Title)
+			if len(titles) == limit {
+				break
+			}
+		}
+	}
+	return titles, nil
 }
 
 // Reconcile brings the chat to the yard: each card message is redrawn

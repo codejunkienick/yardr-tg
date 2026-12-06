@@ -79,11 +79,11 @@ func (s *Server) apiChecklist(ctx context.Context, req request, keyHeader string
 		return r, nil
 	}
 	c.MessageID = msg.MessageID
+	s.relay.OutboundPosted(c.ThreadID, c.ConversationID)
 	if err := s.st.AddChecklist(save, c, key, s.now()); err != nil {
 		return nil, err
 	}
 	mid := strconv.FormatInt(c.MessageID, 10)
-	s.relay.Reads().Sent(c.ConversationID)
 	s.logSent(save, c.ConversationID, mid, visible, nil)
 	return receipt{Delivered: true, MessageID: mid, Conversation: c.ConversationID}, nil
 }

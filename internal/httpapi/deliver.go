@@ -51,7 +51,7 @@ type file struct {
 	Kind string `json:"kind"`
 }
 
-// outbound is one checked /v1/send or /v1/tell request.
+// outbound is one checked /v1/send, /v1/tell or mail mirror.
 type outbound struct {
 	route       relay.Route
 	key         string
@@ -60,6 +60,7 @@ type outbound struct {
 	fallback    string // auto format's reason the text went plain
 	silent      bool
 	notice      bool // a plain /v1/tell, whose prefix is presentation only
+	mirror      bool // a yardmail or peermail part
 	textOptions bool
 	replyTo     int64
 	files       []file
@@ -207,8 +208,11 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 	if r.FormatFallbackReason != "" {
 		r.DeliveredFormat = "plain"
 	}
-	s.relay.Reads().Sent(conv)
-	s.relay.Answered(conv, o.replyTo)
+	if o.notice || o.mirror {
+		s.relay.OutboundPosted(o.route.Thread, conv)
+	} else {
+		s.relay.TurnSent(conv, o.replyTo)
+	}
 	s.logSent(ctx, conv, ids[0], visible, o.files)
 	return r
 }

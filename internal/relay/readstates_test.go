@@ -129,7 +129,7 @@ func TestAwarenessRestoreAndDedup(t *testing.T) {
 	if got := tr.r.aware.threads[7].turns[0].landedAt.UnixMilli(); got != old.UnixMilli() {
 		t.Fatalf("restored arrival %d, want %d", got, old.UnixMilli())
 	}
-	tr.r.Answered("1", 60)
+	tr.r.TurnSent("1", 60)
 	fresh := newAwareness(tr.r, nil)
 	fresh.Restore(ctx)
 	if ts := fresh.threads[7]; ts == nil || len(ts.turns) != 1 || ts.turns[0].mid != 62 {
@@ -156,7 +156,7 @@ func TestStatusPinResumesRefresh(t *testing.T) {
 				if got := tr.r.aware.threads[0].turns[0].mid; got != 61 {
 					t.Fatalf("oldest after idle = %d, want 61", got)
 				}
-				tr.r.Answered("", 61)
+				tr.r.TurnSent("", 61)
 				if got := tr.r.aware.threads[0].turns[0].mid; got != 62 {
 					t.Fatalf("oldest after answer = %d, want 62", got)
 				}
@@ -166,7 +166,7 @@ func TestStatusPinResumesRefresh(t *testing.T) {
 			if ts := tr.r.aware.threads[0]; ts == nil || len(ts.turns) != 1 || ts.turns[0].mid != 63 || pinned != "" {
 				t.Fatalf("turns=%+v pin=%q, want only 63 blocking refresh", ts, pinned)
 			}
-			tr.r.Answered("", 63)
+			tr.r.TurnSent("", 63)
 			tr.r.status.refreshAll(ctx)
 			if pinned != "test-model" {
 				t.Fatalf("pin = %q, want test-model", pinned)
@@ -186,7 +186,11 @@ func TestStatusPinSerializationAndAsks(t *testing.T) {
 	if got := tr.r.status.openAsks(ctx); got != nil || len(tr.yard.Called("Cards")) != 0 {
 		t.Fatalf("cards=nil openAsks=%v calls=%d", got, len(tr.yard.Called("Cards")))
 	}
-	tr.r.cards = &cards.Service{}
+	svc, err := cards.New(tr.r.status.yard, tr.r.bot, tr.st, cards.Options{ChatID: 5, UserID: 5, Lang: "en"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.r.cards = svc
 	tr.yard.Result("Cards", `[{"title":"Ship it?"}]`)
 	got1 := tr.r.status.openAsks(ctx)
 	tr.yard.Handle("Cards", func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "boom", 500) })
@@ -233,7 +237,7 @@ func TestAwarenessSendVsReactHookGap(t *testing.T) {
 	tr.r.EnableStatusPin(func(context.Context, string, int64, string) error { return nil })
 	rt := Route{Conversation: "1", Crew: "c"}
 
-	tr.r.Answered("1", 60)
+	tr.r.TurnSent("1", 60)
 	tr.r.aware.Landed(ctx, rt, 0, 60, 3, "hi")
 	if _, snips := tr.r.aware.ThreadState(0); len(snips) != 1 {
 		t.Fatalf("OnSend pre-settled future turn: %q", snips)
@@ -242,8 +246,8 @@ func TestAwarenessSendVsReactHookGap(t *testing.T) {
 		t.Fatalf("OnSend before Landed row = %+v %v", row, ok)
 	}
 	tr.r.aware.Landed(ctx, rt, 0, 61, 4, "next")
-	tr.r.Answered("", 60)
-	tr.r.Answered("", 62)
+	tr.r.TurnSent("", 60)
+	tr.r.TurnSent("", 62)
 	if d, err := tr.r.reads.React(ctx, 70, "👌", "rk-70"); err != nil || d.Status != store.DeliverySent {
 		t.Fatalf("React = %+v %v", d, err)
 	}

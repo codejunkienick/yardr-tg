@@ -282,15 +282,6 @@ func cardAction(c *yard.Card, a yard.CardActionSpec, choice int, words, key stri
 
 // ---- conversations and tokens -------------------------------------------
 
-// conversation names a chat or one of its topics as the bridge's store
-// does: <chat_id>, or <chat_id>:topic:<thread_id>.
-func conversation(chat, thread int64) string {
-	if thread > 0 {
-		return strconv.FormatInt(chat, 10) + ":topic:" + strconv.FormatInt(thread, 10)
-	}
-	return strconv.FormatInt(chat, 10)
-}
-
 // parseConversation reads a conversation id back; ok is false for any id
 // not in that form.
 func parseConversation(id string) (chat, thread int64, ok bool) {

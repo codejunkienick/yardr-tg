@@ -225,14 +225,17 @@ func (a *Awareness) OnReact(mid int64) {
 	a.notify(touched)
 }
 
-// OnTypingEnd clears any open typing window on conv.
-func (a *Awareness) OnTypingEnd(conv string) {
-	if conv == "" {
-		return
-	}
+// OnOutboundPosted clears typing and replaces the draft retired by Telegram,
+// keeping the turn queue intact.
+func (a *Awareness) OnOutboundPosted(thread int64, conv string) {
 	a.mu.Lock()
-	a.clearTypingLocked(conv)
-	a.mu.Unlock()
+	defer a.mu.Unlock()
+	if conv != "" {
+		a.clearTypingLocked(conv)
+	}
+	if ts := a.threads[thread]; ts != nil && ts.draftCancel != nil {
+		a.syncDraftLocked(thread, true)
+	}
 }
 
 // OnStreamEvent applies crew status, reply, and non-delivered hook events.
