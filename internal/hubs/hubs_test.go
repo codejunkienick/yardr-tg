@@ -132,6 +132,14 @@ func TestYardRowsEscapeFreshSpan(t *testing.T) {
 			t.Fatalf("/yard %q: %s", tab, text)
 		}
 	}
+	for _, tt := range []struct{ title, want string }{
+		{"Fix poll", "Fix poll"},
+		{"<fix>\n& " + strings.Repeat("🚀", 30), "&lt;fix&gt; &amp; " + strings.Repeat("🚀", 17) + "…"},
+	} {
+		h.y.Result("GetBead", map[string]any{"id": "yt-1", "title": tt.title})
+		h.command("yard", "")
+		h.contains(h.text(), "<code>yt-1</code> "+tt.want+" · new · &lt;1m")
+	}
 }
 
 // crewMember is the yardmaster as GetCrew answers it.

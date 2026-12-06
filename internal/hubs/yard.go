@@ -51,10 +51,11 @@ const (
 
 // Listing bounds: rows per list, bead buttons per tab, landed reach.
 const (
-	maxRows      = 12
-	maxBeadKeys  = 6
-	landedWithin = 24 * time.Hour
-	cancelFor    = 60 * time.Second
+	maxRows           = 12
+	maxBeadKeys       = 6
+	sessionTitleUnits = 44
+	landedWithin      = 24 * time.Hour
+	cancelFor         = 60 * time.Second
 )
 
 // refreshGuard marks a tab's Refresh button, which says it refreshed.
@@ -185,8 +186,22 @@ func (s *Service) activeTab(ctx context.Context, v *view) []string {
 	} else {
 		sort.SliceStable(sessions, func(i, j int) bool { return sessions[i].StartedAt.Before(sessions[j].StartedAt) })
 		var rows []string
-		for _, ss := range sessions {
-			row := "• " + code(ss.Bead) + " · " + esc(ss.Stage)
+		titles := make(map[string]string)
+		for i, ss := range sessions {
+			row := "• " + code(ss.Bead)
+			if i < maxRows && ss.Bead != "" {
+				if _, seen := titles[ss.Bead]; !seen {
+					title := ""
+					if b, err := s.yard.GetBead(ctx, ss.Bead); err == nil {
+						title = clamp(strings.Join(strings.Fields(b.Title), " "), sessionTitleUnits)
+					}
+					titles[ss.Bead] = title
+				}
+				if title := titles[ss.Bead]; title != "" {
+					row += " " + esc(title)
+				}
+			}
+			row += " · " + esc(ss.Stage)
 			if ss.Model != "" {
 				row += " · " + esc(ss.Model)
 			}
