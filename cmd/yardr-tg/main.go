@@ -306,13 +306,13 @@ func (d *daemon) menu() []tg.BotCommand {
 	return out[:min(len(out), maxMenu)]
 }
 
-// setMenu sets the "/" menu where the bridge acts for the operator; a
-// bridge without the hubs leaves the menu as it stands.
+// setMenu publishes the "/" commands this bridge serves, if any.
 func (d *daemon) setMenu(ctx context.Context, log *slog.Logger) {
-	if d.hubs == nil {
+	cmds := d.menu()
+	if len(cmds) == 0 {
 		return
 	}
-	if err := d.bot.SetMyCommands(ctx, tg.SetMyCommandsParams{Commands: d.menu()}); err != nil {
+	if err := d.bot.SetMyCommands(ctx, tg.SetMyCommandsParams{Commands: cmds}); err != nil {
 		log.Warn("yardr-tg: menu not set", "err", err)
 	}
 }

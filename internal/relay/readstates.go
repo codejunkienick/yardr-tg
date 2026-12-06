@@ -202,6 +202,9 @@ func (rs *ReadStates) handle(ctx context.Context, e yard.Event) {
 		rs.tmu.Lock()
 		rs.working[d.Crew] = e.Kind == "crew_status" && d.Status == "working"
 		rs.tmu.Unlock()
+		if e.Kind == "crew_status" && d.Status == "idle" {
+			rs.r.status.crewIdle(d.Crew, e.Seq)
+		}
 		rs.kick()
 		return
 	}

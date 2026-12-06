@@ -94,7 +94,7 @@ func TestDraftStreamStopsAndInterrupts(t *testing.T) {
 	fake, bot := testutil.NewTelegram(t)
 	y := testutil.NewYard(t)
 	y.Result("SessionScreen", map[string]string{"screen": "• Reading draft.go\n• Working (3s • esc to interrupt)\n› ask\n"})
-	r := &Relay{cfg: &config.Config{Bot: config.Bot{ChatID: 5, UserID: 5}}, bot: bot, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	r := &Relay{cfg: &config.Config{Bot: config.Bot{ChatID: 5, UserID: 5}}, bot: bot, log: slog.New(slog.NewTextHandler(io.Discard, nil)), now: time.Now}
 	r.reads = &ReadStates{r: r}
 	r.status = &StatusPin{r: r, yard: y.Client(t, "nick"), flights: map[int64][]flight{}, last: map[int64]string{}}
 	r.drafts = &drafts{r: r, every: 10 * time.Millisecond, ctx: ctx, live: map[int64]draftRun{}}
@@ -154,7 +154,7 @@ func TestDraftRotatesOnReplyWithQueuedTurn(t *testing.T) {
 	fake, bot := testutil.NewTelegram(t)
 	y := testutil.NewYard(t)
 	y.Result("SessionScreen", map[string]string{"screen": "• Working (3s • esc to interrupt)\n› ask\n"})
-	r := &Relay{cfg: &config.Config{Bot: config.Bot{ChatID: 5, UserID: 5}}, bot: bot, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	r := &Relay{cfg: &config.Config{Bot: config.Bot{ChatID: 5, UserID: 5}}, bot: bot, log: slog.New(slog.NewTextHandler(io.Discard, nil)), now: time.Now}
 	r.reads = &ReadStates{r: r}
 	r.status = &StatusPin{r: r, yard: y.Client(t, "nick"), flights: map[int64][]flight{}, last: map[int64]string{}}
 	r.drafts = &drafts{r: r, every: 10 * time.Millisecond, ctx: ctx, live: map[int64]draftRun{}}

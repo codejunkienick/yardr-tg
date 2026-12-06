@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,9 +13,11 @@ import (
 	"strings"
 	"testing"
 
+	"yardr-tg/internal/cards"
 	"yardr-tg/internal/config"
 	"yardr-tg/internal/hubs"
 	"yardr-tg/internal/store"
+	"yardr-tg/internal/testutil"
 	"yardr-tg/internal/tg"
 	"yardr-tg/internal/yard"
 )
@@ -90,5 +93,29 @@ func TestMenu(t *testing.T) {
 	}
 	if strings.Join(got, " ") != "yard nudge help go" {
 		t.Fatalf("menu %v", got)
+	}
+}
+
+func TestSetMenuWithoutHubs(t *testing.T) {
+	fake, bot := testutil.NewTelegram(t)
+	d := &daemon{cfg: &config.Config{Language: "en"}, bot: bot}
+	log := slog.New(slog.DiscardHandler)
+	d.setMenu(t.Context(), log)
+	if fake.Len() != 0 {
+		t.Fatal("empty menu called Telegram")
+	}
+
+	d.cards = &cards.Service{}
+	d.setMenu(t.Context(), log)
+	calls := fake.Called("setMyCommands")
+	if len(calls) != 1 {
+		t.Fatalf("got %d setMyCommands calls, want 1", len(calls))
+	}
+	var params tg.SetMyCommandsParams
+	if err := json.Unmarshal([]byte(calls[0].Raw), &params); err != nil {
+		t.Fatal(err)
+	}
+	if len(params.Commands) != 1 || params.Commands[0].Command != "decide" {
+		t.Fatalf("registered commands %+v, want /decide", params.Commands)
 	}
 }

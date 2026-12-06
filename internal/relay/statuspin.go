@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,11 +34,12 @@ const (
 type PinFunc func(ctx context.Context, slot string, thread int64, text string) error
 
 type flight struct {
-	seq     int64
-	mid     int64 // the Telegram message
-	conv    string
-	crew    string
-	snippet string
+	seq      int64
+	mid      int64 // the Telegram message
+	conv     string
+	crew     string
+	snippet  string
+	landedAt time.Time
 }
 
 // StatusPin keeps every topic's status pin; inactive until EnableStatusPin.
@@ -85,7 +87,7 @@ func (sp *StatusPin) landed(rt Route, thread, mid int64, seq uint64, text string
 		return
 	}
 	sp.flights[thread] = append(sp.flights[thread], flight{seq: int64(seq), mid: mid, conv: rt.Conversation, crew: rt.Crew,
-		snippet: snippet(text)})
+		snippet: snippet(text), landedAt: sp.r.now()})
 	sp.mu.Unlock()
 	sp.schedule(thread, false)
 	if sp.yard != nil {
@@ -117,7 +119,7 @@ func (sp *StatusPin) restore(ctx context.Context) {
 			snip = snippet(t)
 		}
 		sp.flights[row.ThreadID] = append(sp.flights[row.ThreadID], flight{seq: row.Seq, mid: row.MessageID,
-			conv: row.ConversationID, crew: row.Crew, snippet: snip})
+			conv: row.ConversationID, crew: row.Crew, snippet: snip, landedAt: row.LandedAt})
 	}
 }
 
@@ -136,6 +138,12 @@ func (sp *StatusPin) settle(kind string, e yard.Event, d event) {
 		}
 		return false
 	})
+}
+
+// crewIdle clears flights that predate this idle event. The stream can
+// replay older events after a newer message has landed.
+func (sp *StatusPin) crewIdle(crew string, seq uint64) {
+	sp.drop(func(f flight) bool { return f.crew == crew && f.seq < int64(seq) })
 }
 
 // answered drops the one message a send of conv replies to; the others
@@ -205,15 +213,14 @@ func (sp *StatusPin) drop(match func(flight) bool) {
 func (sp *StatusPin) dropLocked(match func(flight) bool) []int64 {
 	var touched []int64
 	for th, fs := range sp.flights {
-		kept := fs[:0:0]
-		for _, f := range fs {
-			if !match(f) {
-				kept = append(kept, f)
-			}
-		}
+		kept := slices.DeleteFunc(fs, match)
 		if len(kept) != len(fs) {
 			touched = append(touched, th)
-			sp.flights[th] = kept
+			if len(kept) == 0 {
+				delete(sp.flights, th)
+			} else {
+				sp.flights[th] = kept
+			}
 		}
 	}
 	return touched
@@ -305,11 +312,14 @@ func (sp *StatusPin) refreshAll(ctx context.Context) {
 			threads[rt.Thread] = true
 		}
 	}
+	cutoff := sp.r.now().Add(-typingMax)
 	sp.mu.Lock()
 	for th := range sp.flights {
 		threads[th] = true
 	}
+	expired := sp.dropLocked(func(f flight) bool { return !f.landedAt.After(cutoff) })
 	sp.mu.Unlock()
+	sp.settled(expired)
 	asks := sp.openAsks(ctx)
 	for th := range threads {
 		sp.refresh(ctx, th, asks, false)

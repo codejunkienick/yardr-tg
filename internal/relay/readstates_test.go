@@ -5,11 +5,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+
 	"yardr-tg/internal/config"
 	"yardr-tg/internal/i18n"
-
 	"yardr-tg/internal/store"
 	"yardr-tg/internal/testutil"
+	"yardr-tg/internal/yard"
 )
 
 // A step that moved a message on after offer listed it stops the offer.
@@ -76,8 +77,7 @@ func TestCrewLabelEffort(t *testing.T) {
 	}
 }
 
-// Messages the store still has open stay in flight across a restart, with
-// their text, however old; answered ones do not return.
+// Restore preserves the text and original arrival time of open flights.
 func TestStatusPinRestore(t *testing.T) {
 	ctx, old := t.Context(), time.Now().Add(-2*time.Hour)
 	st, _ := store.Open(ctx, t.TempDir()+"/s.db")
@@ -90,6 +90,9 @@ func TestStatusPinRestore(t *testing.T) {
 	sp.restore(ctx)
 	if got := sp.live(7); len(got) != 1 || got[0] != `"still working on…"` {
 		t.Fatalf("restored %q", got)
+	}
+	if f, _ := sp.oldest(7); f.landedAt.UnixMilli() != old.UnixMilli() {
+		t.Fatalf("restored arrival %v, want %v", f.landedAt, old)
 	}
 }
 
@@ -111,6 +114,61 @@ func TestStatusPinRestartUntracked(t *testing.T) {
 	fresh.restore(ctx)
 	if fs := fresh.flights[0]; len(fs) != 1 || fs[0].mid != 61 {
 		t.Fatalf("restored %+v", fs)
+	}
+}
+
+func TestStatusPinResumesRefresh(t *testing.T) {
+	for _, reason := range []string{"expiry", "crew idle"} {
+		t.Run(reason, func(t *testing.T) {
+			ctx, now := t.Context(), time.Now()
+			st, err := store.Open(ctx, t.TempDir()+"/s.db")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			y := testutil.NewYard(t)
+			y.Result("Cards", `[]`)
+			y.Result("GetCrew", `{"model":"test-model"}`)
+			r := &Relay{st: st, cfg: &config.Config{Crew: "c"}, now: func() time.Time { return now }}
+			r.topics = NewTopics(r.cfg, nil, st, nil)
+			r.drafts = &drafts{r: r}
+			r.reads = &ReadStates{r: r, working: map[string]bool{}}
+			sp := &StatusPin{r: r, yard: y.Client(t, "nick"), cat: i18n.MustFor("en"),
+				flights: map[int64][]flight{}, last: map[int64]string{}, pending: map[int64]bool{}, debounce: time.Hour}
+			r.status = sp
+			sp.landed(Route{Crew: "c"}, 0, 60, 10, "pending")
+			sp.landed(Route{Crew: "other"}, 0, 61, 11, "pending")
+			sp.landed(Route{Crew: "c"}, 0, 62, 13, "pending")
+			if reason == "expiry" {
+				now = now.Add(typingMax)
+			}
+			sp.landed(Route{Crew: "other"}, 0, 63, 14, "fresh")
+			var pinned string
+			sp.pin = func(_ context.Context, _ string, _ int64, text string) error {
+				pinned = text
+				return nil
+			}
+			if reason == "crew idle" {
+				r.reads.handle(ctx, yard.Event{Seq: 12, Kind: "crew_status", Data: []byte(`{"crew":"c","status":"idle"}`)})
+				if f, ok := sp.oldest(0); !ok || f.mid != 61 {
+					t.Fatalf("oldest flight after idle = %+v, want message 61", f)
+				}
+				sp.answered("", 61)
+				if f, ok := sp.oldest(0); !ok || f.mid != 62 {
+					t.Fatalf("oldest flight after answer = %+v, want message 62", f)
+				}
+				r.reads.handle(ctx, yard.Event{Seq: 15, Kind: "crew_status", Data: []byte(`{"crew":"c","status":"idle"}`)})
+			}
+			sp.refreshAll(ctx)
+			if f, ok := sp.oldest(0); !ok || f.mid != 63 || pinned != "" {
+				t.Fatalf("oldest flight = %+v, pin = %q, want only fresh message 63 blocking refresh", f, pinned)
+			}
+			sp.answered("", 63)
+			sp.refreshAll(ctx)
+			if pinned != "test-model" {
+				t.Fatalf("pin = %q, want test-model", pinned)
+			}
+		})
 	}
 }
 
