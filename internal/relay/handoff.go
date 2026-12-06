@@ -15,6 +15,19 @@ import (
 // CrewHandoffKeyPrefix reserves the handoff ledger's keys from caller sends.
 const CrewHandoffKeyPrefix = "crew-handoff:"
 
+// event is one stream event's data, every field any handled kind reads.
+type event struct {
+	Source     string            `json:"source"`
+	Deliveries map[string]string `json:"deliveries"`
+	Reader     string            `json:"reader"`
+	Through    *int64            `json:"through"`
+	Session    string            `json:"session"`
+	Crew       string            `json:"crew"`
+	Seq        *int64            `json:"seq"`
+	Status     string            `json:"status"`
+	User       string            `json:"user"`
+}
+
 type crewEvent struct {
 	Crew      string `json:"crew"`
 	User      string `json:"user"`
@@ -24,10 +37,40 @@ type crewEvent struct {
 	Operation string `json:"operation"`
 }
 
-func (rs *ReadStates) handleCrew(ctx context.Context, e yard.Event) {
+// handleEvent routes one yard stream event to Awareness, ReadStates,
+// StatusPin, and crew handoff notices. Malformed events are logged by kind
+// and skipped.
+func (r *Relay) handleEvent(ctx context.Context, e yard.Event) {
+	switch e.Kind {
+	case "hook", "inbox_read", "inbox_shown", "replied", "crew_status", "crew_stopped":
+	case "crew_usage", "crew_started", "crew_rotation_asked", "crew_context_asked", "crew_restart_requested", "crew_switch_requested", "handoff":
+		r.handleCrew(ctx, e)
+		return
+	default:
+		return
+	}
+	var d event
+	if len(e.Data) > 0 {
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			r.log.Warn("relay: stream event refused", "kind", e.Kind, "seq", e.Seq)
+			return
+		}
+	}
+	if r.aware != nil {
+		r.aware.OnStreamEvent(e.Kind, e.Seq, d)
+	}
+	if r.reads != nil {
+		switch e.Kind {
+		case "hook", "inbox_read", "inbox_shown", "replied":
+			r.reads.handleEvent(ctx, e, d)
+		}
+	}
+}
+
+func (r *Relay) handleCrew(ctx context.Context, e yard.Event) {
 	var d crewEvent
 	if err := json.Unmarshal(e.Data, &d); err != nil {
-		rs.r.log.Warn("relay: stream event refused", "kind", e.Kind, "seq", e.Seq)
+		r.log.Warn("relay: stream event refused", "kind", e.Kind, "seq", e.Seq)
 		return
 	}
 	if d.User != "" {
@@ -35,7 +78,7 @@ func (rs *ReadStates) handleCrew(ctx context.Context, e yard.Event) {
 	}
 	if e.Kind == "crew_usage" {
 		if d.Member != "" {
-			rs.r.status.crewUsage(ctx, d.Member)
+			r.status.crewUsage(ctx, d.Member)
 		}
 		return
 	}
@@ -48,19 +91,18 @@ func (rs *ReadStates) handleCrew(ctx context.Context, e yard.Event) {
 	}
 	if crew != "" {
 		d.Crew = crew
-		if err := rs.handoff(ctx, e, d); err != nil && ctx.Err() == nil {
-			rs.r.log.Warn("relay: crew handoff notice", "seq", e.Seq, "err", err)
+		if err := r.handoff(ctx, e, d); err != nil && ctx.Err() == nil {
+			r.log.Warn("relay: crew handoff notice", "seq", e.Seq, "err", err)
 		}
 	}
 }
 
 // handoff uses the ordered stream's crew_started seq as the session boundary.
 // Reading the current generation over RPC could bind a replay to its successor.
-func (rs *ReadStates) handoff(ctx context.Context, e yard.Event, d crewEvent) error {
+func (r *Relay) handoff(ctx context.Context, e yard.Event, d crewEvent) error {
 	if e.Seq > math.MaxInt64 {
 		return errors.New("crew event seq exceeds cursor range")
 	}
-	r := rs.r
 	boundary := CrewHandoffKeyPrefix + d.Crew
 	switch e.Kind {
 	case "crew_started":
@@ -89,7 +131,7 @@ func (rs *ReadStates) handoff(ctx context.Context, e yard.Event, d crewEvent) er
 	return r.once(ctx, key, "handoff", func() (string, error) {
 		m, err := r.bot.SendMessage(ctx, tg.SendMessageParams{
 			ChatID: r.cfg.Bot.ChatID, MessageThreadID: routes[0].Thread, DisableNotification: true,
-			Text: r.notice(rs.cat.T("bridge.handoff_started", map[string]any{"crew": d.Crew})),
+			Text: r.notice(r.cat.T("bridge.handoff_started", map[string]any{"crew": d.Crew})),
 		})
 		if err != nil {
 			return "", err

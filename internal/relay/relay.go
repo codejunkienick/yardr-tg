@@ -1,9 +1,10 @@
 // Package relay is the bridge's inbound half: one getUpdates long poll
 // whose cursor lives in the store, the paired chat/user allowlist applied
 // before anything an update names is read, forum topic routing, inbound
-// files through internal/media, and delivery to the yard's hook. Read
-// states, typing and nudge offers follow the yard's event stream
-// (readstates.go).
+// files through internal/media, and delivery to the yard's hook. Live turn,
+// typing, and draft state live in Awareness (awareness.go); durable read
+// states and nudge offers live in ReadStates (readstates.go); per-topic
+// pins consume Awareness in StatusPin (statuspin.go).
 package relay
 
 import (
@@ -81,10 +82,12 @@ type Relay struct {
 	now    func() time.Time
 	poll   int
 	wait   time.Duration
+	cat    *i18n.Catalog
+	sub    *yard.Subscription
 	topics *Topics
 	reads  *ReadStates
+	aware  *Awareness
 	status *StatusPin
-	drafts *drafts
 
 	checklists checklists
 
@@ -112,17 +115,14 @@ func New(o Options) (*Relay, error) {
 	}
 	r.topics = NewTopics(o.Config, o.Bot, o.Store, o.Log)
 	r.topics.now = o.Now
-	var err error
-	if r.reads, err = newReadStates(r, o.Yard); err != nil {
-		return nil, err
-	}
 	cat, err := i18n.For(o.Config.Language)
 	if err != nil {
 		return nil, fmt.Errorf("relay: %w", err)
 	}
-	r.status = &StatusPin{r: r, yard: o.Yard, cat: cat, debounce: statusDebounce,
-		flights: map[int64][]flight{}, pending: map[int64]bool{}, last: map[int64]string{}}
-	r.drafts = &drafts{r: r, every: draftEvery, live: map[int64]draftRun{}}
+	r.cat = cat
+	r.reads = &ReadStates{r: r, yard: o.Yard, cat: cat, offerEvery: offerEvery}
+	r.aware = newAwareness(r, o.Yard)
+	r.status = newStatusPin(r, o.Yard, cat)
 	seconds := o.Config.Telegram.ChecklistDebounceSeconds
 	if seconds <= 0 {
 		seconds = config.DefaultChecklistDebounceSeconds
@@ -130,13 +130,14 @@ func New(o Options) (*Relay, error) {
 	r.checklists.wake = make(chan struct{}, 1)
 	r.checklists.debounce = time.Duration(seconds) * time.Second
 	if o.Tick > 0 {
-		r.drafts.every = o.Tick
+		r.aware.typingEvery = o.Tick
+		r.aware.draftEvery = o.Tick
 		r.status.debounce = o.Tick
-		r.reads.typingEvery, r.reads.offerEvery = o.Tick, o.Tick
+		r.reads.offerEvery = o.Tick
 	}
 	// Register before the yard stream can start replaying its backlog.
 	if o.Stream != nil {
-		r.reads.sub = o.Stream.Subscribe("read-states", r.reads.handle)
+		r.sub = o.Stream.Subscribe("read-states", r.handleEvent)
 	}
 	return r, nil
 }
@@ -158,25 +159,24 @@ func (r *Relay) LastPollOK() time.Time {
 	return time.Time{}
 }
 
-// Answered tells the status pin that a send of conv replied to message mid.
-func (r *Relay) Answered(conv string, mid int64) { r.status.answered(conv, mid) }
+// Answered tells Awareness that a send of conv replied to message mid.
+func (r *Relay) Answered(conv string, mid int64) { r.aware.OnSend(conv, mid) }
 
 // Run polls until ctx ends (nil) or Telegram answers 409 Conflict (an
 // error matching tg.ErrConflict409, for exit code 2), or PollFailures polls
 // in a row failed. An update whose relay fails keeps the cursor: it is
-// fetched and relayed again. Read states, typing, offers and the daily GC
-// run beside it.
+// fetched and relayed again. Awareness, read states, status pins and the
+// daily GC run beside it.
 func (r *Relay) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if r.reads.sub != nil {
-		defer r.reads.sub.Close()
+	if r.sub != nil {
+		defer r.sub.Close()
 	}
+	r.aware.Start(ctx)
+	go r.aware.runTyping(ctx)
 	go r.reads.run(ctx)
 	go r.status.run(ctx)
-	r.drafts.mu.Lock()
-	r.drafts.ctx = ctx
-	r.drafts.mu.Unlock()
 	go r.gcLoop(ctx)
 	offset, err := r.startOffset(ctx)
 	if err != nil {
@@ -297,8 +297,8 @@ func (r *Relay) handle(ctx context.Context, u *tg.Update) error {
 		}
 		return nil
 	case u.GenerationStopped != nil:
-		if g := u.GenerationStopped; r.status.yard != nil && g.Chat.Type == "private" && g.Chat.ID == r.cfg.Bot.ChatID {
-			r.drafts.stopped(ctx, g)
+		if g := u.GenerationStopped; g.Chat.Type == "private" && g.Chat.ID == r.cfg.Bot.ChatID {
+			r.aware.OnDraftStopped(ctx, g)
 		}
 		return nil
 	case u.Message != nil:
@@ -486,8 +486,7 @@ func (r *Relay) message(ctx context.Context, update int64, m *tg.Message) error 
 	if err != nil {
 		return err
 	}
-	r.reads.accepted(ctx, m.MessageID, route, thread, seq)
-	r.status.landed(route, thread, m.MessageID, seq, text)
+	r.aware.Landed(ctx, route, thread, m.MessageID, seq, text)
 	if job != nil {
 		return r.media.Confirm(job)
 	}

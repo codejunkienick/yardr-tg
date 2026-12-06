@@ -1,0 +1,473 @@
+package relay
+
+import (
+	"context"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	"yardr-tg/internal/store"
+	"yardr-tg/internal/tg"
+	"yardr-tg/internal/yard"
+)
+
+const (
+	typingEvery   = 4 * time.Second  // Telegram shows typing for about 5 s
+	typingMax     = 15 * time.Minute // a typing window or idle yard turn never outlasts this
+	earlyReactCap = 1024
+)
+
+type turn struct {
+	seq, mid            int64
+	conv, crew, snippet string
+	landedAt            time.Time
+}
+
+type threadState struct {
+	conv, crew              string
+	turns                   []turn
+	typingOpen, typingUntil time.Time
+	draftID                 int64
+	draftCancel             context.CancelFunc
+}
+
+// Awareness is the single runtime owner of live per-thread turns, typing
+// windows, crew working status, early reactions, and live draft streams.
+// mu is a strict leaf lock: it never acquires another lock or performs I/O.
+type Awareness struct {
+	r           *Relay
+	yard        *yard.Client
+	typingEvery time.Duration
+	draftEvery  time.Duration
+	wake        chan struct{}
+
+	mu          sync.Mutex
+	ctx         context.Context
+	restored    bool
+	threads     map[int64]*threadState
+	crews       map[string]bool
+	earlyReact  map[int64]struct{}
+	lastDraftID int64
+}
+
+func newAwareness(r *Relay, y *yard.Client) *Awareness {
+	return &Awareness{
+		r: r, yard: y, typingEvery: typingEvery, draftEvery: draftEvery,
+		wake: make(chan struct{}, 1), threads: map[int64]*threadState{},
+		crews: map[string]bool{}, earlyReact: map[int64]struct{}{},
+	}
+}
+
+// Start binds the run context and restores persisted open turns once.
+func (a *Awareness) Start(ctx context.Context) {
+	a.mu.Lock()
+	a.ctx = ctx
+	a.mu.Unlock()
+	a.Restore(ctx)
+}
+
+// Restore loads persisted open read states into live turn state once,
+// deduplicating against turns that already landed before Restore ran.
+func (a *Awareness) Restore(ctx context.Context) {
+	if a.r.st == nil {
+		return
+	}
+	a.r.reads.mu.Lock()
+	defer a.r.reads.mu.Unlock()
+	a.mu.Lock()
+	done := a.restored
+	a.mu.Unlock()
+	if done {
+		return
+	}
+	rows, err := a.r.st.OpenReadStates(ctx)
+	if err != nil {
+		return
+	}
+	texts := map[string]map[string]string{}
+	restored := map[int64][]turn{}
+	for _, row := range rows {
+		if _, ok := texts[row.ConversationID]; !ok {
+			texts[row.ConversationID] = map[string]string{}
+			if ms, err := a.r.st.ReadMessages(ctx, row.ConversationID, 200); err == nil {
+				for _, m := range ms {
+					texts[row.ConversationID][m.MessageID] = m.Text
+				}
+			}
+		}
+		snip := `"…"`
+		if t, ok := texts[row.ConversationID][strconv.FormatInt(row.MessageID, 10)]; ok {
+			snip = snippet(t)
+		}
+		restored[row.ThreadID] = append(restored[row.ThreadID], turn{
+			seq: row.Seq, mid: row.MessageID, conv: row.ConversationID,
+			crew: row.Crew, snippet: snip, landedAt: row.LandedAt,
+		})
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.restored {
+		return
+	}
+	a.restored = true
+	for th, turns := range restored {
+		var add []turn
+		ts := a.threads[th]
+		for _, t := range turns {
+			if _, early := a.earlyReact[t.mid]; early {
+				delete(a.earlyReact, t.mid)
+				continue
+			}
+			if ts == nil || !slices.ContainsFunc(ts.turns, func(x turn) bool { return x.mid == t.mid }) {
+				add = append(add, t)
+			}
+		}
+		if len(add) > 0 {
+			ts = a.threadLocked(th, add[0].conv, add[0].crew)
+			ts.turns = append(add, ts.turns...)
+		}
+	}
+}
+
+// Landed persists an accepted inbound message and activates its turn, typing
+// window, draft stream, and pin notification unless an early reaction settled
+// it in the hook gap or its stored row is already ReadDone.
+func (a *Awareness) Landed(ctx context.Context, rt Route, thread, mid int64, seq uint64, text string) {
+	a.r.reads.mu.Lock()
+	alreadyDone := a.r.reads.landLocked(ctx, store.ReadState{
+		MessageID: mid, ConversationID: rt.Conversation, ThreadID: thread, Seq: int64(seq), Crew: rt.Crew,
+	})
+	now := a.r.now()
+	var typing time.Duration
+	if a.r.cfg.Typing != nil {
+		typing = time.Duration(a.r.cfg.Typing.Seconds) * time.Second
+	}
+	settleAfter := false
+	a.mu.Lock()
+	if _, ok := a.earlyReact[mid]; ok {
+		delete(a.earlyReact, mid)
+		settleAfter = !alreadyDone
+	} else if !alreadyDone {
+		ts := a.threadLocked(thread, rt.Conversation, rt.Crew)
+		if !slices.ContainsFunc(ts.turns, func(t turn) bool { return t.mid == mid }) {
+			ts.turns = append(ts.turns, turn{
+				seq: int64(seq), mid: mid, conv: rt.Conversation,
+				crew: rt.Crew, snippet: snippet(text), landedAt: now,
+			})
+		}
+		if typing > 0 {
+			if ts.typingOpen.IsZero() || ts.conv != rt.Conversation {
+				ts.conv, ts.typingOpen = rt.Conversation, now
+			}
+			ts.crew, ts.typingUntil = rt.Crew, now.Add(typing)
+		}
+		a.syncDraftLocked(thread, false)
+	}
+	a.mu.Unlock()
+	if settleAfter {
+		a.r.reads.settleDoneLocked(rt.Conversation, mid)
+	}
+	a.r.reads.mu.Unlock()
+	if alreadyDone || settleAfter {
+		return
+	}
+	if typing > 0 {
+		a.kickTyping()
+	}
+	a.r.status.Notify(thread, false)
+}
+
+// OnSend settles turns answered by an outbound send on conv (either replyTo
+// or all of conv when replyTo == 0) and clears typing on conv. It never
+// writes earlyReact so a fallback reply_to cannot pre-settle a future turn.
+func (a *Awareness) OnSend(conv string, replyTo int64) {
+	a.r.reads.mu.Lock()
+	a.mu.Lock()
+	if conv != "" {
+		a.clearTypingLocked(conv)
+	}
+	touched := a.dropTurnsLocked(func(t turn) bool {
+		if replyTo == 0 {
+			return conv != "" && t.conv == conv
+		}
+		return t.mid == replyTo && (conv == "" || t.conv == conv)
+	}, true)
+	a.mu.Unlock()
+	if replyTo > 0 {
+		a.r.reads.settleDoneLocked(conv, replyTo)
+	}
+	a.r.reads.mu.Unlock()
+	a.notify(touched)
+}
+
+// OnReact settles mid after a confirmed non-empty /v1/react delivery, or
+// remembers mid in earlyReact if it has not landed yet.
+func (a *Awareness) OnReact(mid int64) {
+	if mid <= 0 {
+		return
+	}
+	a.r.reads.mu.Lock()
+	settled := a.r.reads.settleDoneLocked("", mid)
+	a.mu.Lock()
+	touched := a.dropTurnsLocked(func(t turn) bool { return t.mid == mid }, true)
+	if len(touched) == 0 && !settled {
+		for len(a.earlyReact) >= earlyReactCap {
+			for m := range a.earlyReact {
+				delete(a.earlyReact, m)
+				break
+			}
+		}
+		a.earlyReact[mid] = struct{}{}
+	}
+	a.mu.Unlock()
+	a.r.reads.mu.Unlock()
+	a.notify(touched)
+}
+
+// OnTypingEnd clears any open typing window on conv.
+func (a *Awareness) OnTypingEnd(conv string) {
+	if conv == "" {
+		return
+	}
+	a.mu.Lock()
+	a.clearTypingLocked(conv)
+	a.mu.Unlock()
+}
+
+// OnStreamEvent applies crew status, reply, and non-delivered hook events.
+func (a *Awareness) OnStreamEvent(kind string, seq uint64, d event) {
+	switch kind {
+	case "crew_status", "crew_stopped":
+		if d.Crew == "" || d.User != "" {
+			return
+		}
+		working := kind == "crew_status" && d.Status == "working"
+		var touched []int64
+		a.mu.Lock()
+		a.crews[d.Crew] = working
+		if !working && a.yard != nil {
+			touched = a.dropTurnsLocked(func(t turn) bool { return t.crew == d.Crew && t.seq < int64(seq) }, false)
+		}
+		a.mu.Unlock()
+		a.kickTyping()
+		a.notify(touched)
+	case "replied":
+		if d.Source == a.r.cfg.Yardr.Source && d.Seq != nil {
+			a.dropTurns(func(t turn) bool { return t.seq == *d.Seq && t.crew == d.Crew }, true)
+		}
+	case "hook":
+		if d.Source == a.r.cfg.Yardr.Source && d.Deliveries != nil {
+			a.dropTurns(func(t turn) bool { return t.seq == int64(seq) && d.Deliveries[t.crew] == "" }, true)
+		}
+	}
+}
+
+// OnDraftStopped interrupts the crew session for a stopped draft and settles
+// the oldest turn durably if the interrupt succeeds.
+func (a *Awareness) OnDraftStopped(ctx context.Context, g *tg.MessageGenerationStopped) {
+	if a.yard == nil || g == nil || g.DraftID == 0 {
+		return
+	}
+	a.mu.Lock()
+	ts := a.threads[g.MessageThreadID]
+	if ts == nil || ts.draftID != g.DraftID || len(ts.turns) == 0 {
+		a.mu.Unlock()
+		return
+	}
+	first := ts.turns[0]
+	a.mu.Unlock()
+	if err := a.yard.InterruptSession(ctx, first.crew); err != nil {
+		a.r.log.Warn("relay: draft stop not delivered", "thread", g.MessageThreadID, "err", err)
+		return
+	}
+	a.r.reads.mu.Lock()
+	a.mu.Lock()
+	if ts := a.threads[g.MessageThreadID]; ts != nil {
+		before := len(ts.turns)
+		ts.turns = slices.DeleteFunc(ts.turns, func(t turn) bool { return t.mid == first.mid })
+		removed := len(ts.turns) != before
+		if len(ts.turns) == 0 {
+			ts.typingOpen, ts.typingUntil = time.Time{}, time.Time{}
+		}
+		if removed || ts.draftID == g.DraftID {
+			a.syncDraftLocked(g.MessageThreadID, true)
+		} else {
+			a.pruneThreadLocked(g.MessageThreadID)
+		}
+	}
+	a.mu.Unlock()
+	a.r.reads.settleDoneLocked(first.conv, first.mid)
+	a.r.reads.mu.Unlock()
+	a.r.status.Notify(g.MessageThreadID, false)
+}
+
+// Expire drops stale turns for idle crews past typingMax.
+func (a *Awareness) Expire(now time.Time) {
+	if a.yard == nil {
+		return
+	}
+	a.dropTurns(func(t turn) bool { return !a.crews[t.crew] && !now.Before(t.landedAt.Add(typingMax)) }, true)
+}
+
+// ThreadState reports whether thread is busy behind a live draft (yard != nil)
+// or returns its in-flight snippets (yard == nil).
+func (a *Awareness) ThreadState(thread int64) (bool, []string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	ts := a.threads[thread]
+	if ts == nil || len(ts.turns) == 0 {
+		return false, nil
+	}
+	if a.yard != nil {
+		return true, nil
+	}
+	out := make([]string, len(ts.turns))
+	for i, t := range ts.turns {
+		out[i] = t.snippet
+	}
+	return false, out
+}
+
+// ActiveThreads returns every thread that currently holds an active turn.
+func (a *Awareness) ActiveThreads() []int64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []int64
+	for th, ts := range a.threads {
+		if len(ts.turns) > 0 {
+			out = append(out, th)
+		}
+	}
+	return out
+}
+
+func (a *Awareness) runTyping(ctx context.Context) {
+	typing := time.NewTicker(a.typingEvery)
+	defer typing.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-a.wake:
+			a.typeNow(ctx)
+		case <-typing.C:
+			a.typeNow(ctx)
+		}
+	}
+}
+
+func (a *Awareness) typeNow(ctx context.Context) {
+	now := a.r.now()
+	var threads []int64
+	a.mu.Lock()
+	for th, ts := range a.threads {
+		if ts.typingUntil.IsZero() {
+			continue
+		}
+		if now.Sub(ts.typingOpen) > typingMax || (!now.Before(ts.typingUntil) && !a.crews[ts.crew]) {
+			ts.typingOpen, ts.typingUntil = time.Time{}, time.Time{}
+			a.pruneThreadLocked(th)
+			continue
+		}
+		threads = append(threads, th)
+	}
+	a.mu.Unlock()
+	for _, th := range threads {
+		if err := a.r.bot.SendChatAction(ctx, a.r.cfg.Bot.ChatID, th, "typing"); err != nil && ctx.Err() == nil {
+			a.r.log.Info("relay: typing not shown", "thread", th, "err", err)
+		}
+	}
+}
+
+func (a *Awareness) kickTyping() {
+	select {
+	case a.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (a *Awareness) notify(threads []int64) {
+	for _, th := range threads {
+		a.r.status.Notify(th, false)
+	}
+}
+
+func (a *Awareness) threadLocked(thread int64, conv, crew string) *threadState {
+	ts := a.threads[thread]
+	if ts == nil {
+		ts = &threadState{conv: conv, crew: crew}
+		a.threads[thread] = ts
+	}
+	return ts
+}
+
+func (a *Awareness) clearTypingLocked(conv string) {
+	for th, ts := range a.threads {
+		if ts.conv == conv {
+			ts.typingOpen, ts.typingUntil = time.Time{}, time.Time{}
+			a.pruneThreadLocked(th)
+		}
+	}
+}
+
+func (a *Awareness) dropTurns(match func(turn) bool, clearTyping bool) {
+	a.mu.Lock()
+	touched := a.dropTurnsLocked(match, clearTyping)
+	a.mu.Unlock()
+	a.notify(touched)
+}
+
+func (a *Awareness) dropTurnsLocked(match func(turn) bool, clearTyping bool) []int64 {
+	var touched []int64
+	for th, ts := range a.threads {
+		kept := slices.DeleteFunc(ts.turns, match)
+		if len(kept) == len(ts.turns) {
+			continue
+		}
+		ts.turns = kept
+		if len(kept) == 0 && clearTyping {
+			ts.typingOpen, ts.typingUntil = time.Time{}, time.Time{}
+		}
+		a.syncDraftLocked(th, true)
+		touched = append(touched, th)
+	}
+	return touched
+}
+
+func (a *Awareness) syncDraftLocked(thread int64, rotate bool) {
+	ts := a.threads[thread]
+	if ts == nil || len(ts.turns) == 0 {
+		if ts != nil && ts.draftCancel != nil {
+			ts.draftCancel()
+			ts.draftCancel, ts.draftID = nil, 0
+		}
+		a.pruneThreadLocked(thread)
+		return
+	}
+	if a.yard == nil || a.ctx == nil || a.ctx.Err() != nil {
+		return
+	}
+	if ts.draftCancel != nil {
+		if !rotate {
+			return
+		}
+		ts.draftCancel()
+		ts.draftCancel, ts.draftID = nil, 0
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	if a.lastDraftID == 0 {
+		if ms := a.r.now().UnixMilli(); ms > 0 {
+			a.lastDraftID = ms % maxDraftID
+		}
+	}
+	a.lastDraftID = a.lastDraftID%maxDraftID + 1
+	ts.draftID, ts.draftCancel = a.lastDraftID, cancel
+	go a.r.streamDraft(ctx, thread, ts.draftID, ts.turns[0].crew)
+}
+
+func (a *Awareness) pruneThreadLocked(thread int64) {
+	if ts := a.threads[thread]; ts != nil && len(ts.turns) == 0 && ts.typingUntil.IsZero() && ts.draftCancel == nil {
+		delete(a.threads, thread)
+	}
+}

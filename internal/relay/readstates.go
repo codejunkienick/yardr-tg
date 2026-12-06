@@ -2,7 +2,6 @@ package relay
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -16,10 +15,8 @@ import (
 	"yardr-tg/internal/yard"
 )
 
-// Read-state and typing timing.
+// Nudge offer timing and formatting.
 const (
-	typingEvery = 4 * time.Second  // Telegram shows typing for about 5 s
-	typingMax   = 15 * time.Minute // a typing window never outlasts this
 	offerEvery  = 5 * time.Second
 	offerPrefix = "rs1:"
 	// offerLine is what a nudge from an offer types to the crew member.
@@ -28,89 +25,63 @@ const (
 
 func isOffer(data string) bool { return strings.HasPrefix(data, offerPrefix) }
 
-// ReadStates follows the yard's event stream for the paired user's
-// messages: landed (accepted by the hook) -> read (the crew's inbox read
-// through it) -> done (the crew replied to it), typing while the crew
-// works on one, and an offer to nudge a message left unread. Tracking is
-// active only with [reactions] read; typing with [typing]. Nothing here
-// reacts on its own: reactions come only from /v1/react.
+// ReadStates owns the durable SQLite read_states ledger (landed -> read ->
+// done), idempotent /v1/react deliveries, and unread nudge offers. Live turn,
+// typing, and draft state live in Awareness.
 type ReadStates struct {
 	r    *Relay
 	yard *yard.Client
-	sub  *yard.Subscription
 	cat  *i18n.Catalog
 
-	typingEvery, offerEvery time.Duration
+	offerEvery time.Duration
 
 	// mu serialises reactions, state steps and offers with each other.
 	mu sync.Mutex
-
-	tmu     sync.Mutex
-	windows map[int64]*window // typing, by Telegram thread (0: General)
-	working map[string]bool   // crew members in a working turn
-	wake    chan struct{}
-}
-
-type window struct {
-	conv   string
-	crew   string
-	opened time.Time
-	until  time.Time
-}
-
-func newReadStates(r *Relay, y *yard.Client) (*ReadStates, error) {
-	cat, err := i18n.For(r.cfg.Language)
-	if err != nil {
-		return nil, fmt.Errorf("relay: %w", err)
-	}
-	rs := &ReadStates{r: r, yard: y, cat: cat, typingEvery: typingEvery, offerEvery: offerEvery,
-		windows: map[int64]*window{}, working: map[string]bool{}, wake: make(chan struct{}, 1)}
-	return rs, nil
 }
 
 func (rs *ReadStates) tracking() bool {
 	re := rs.r.cfg.Reactions
-	return re != nil && re.Read != "" && rs.sub != nil
+	return re != nil && re.Read != "" && rs.r.sub != nil
 }
 
-// records is whether accepted messages get a store row: for tracking, and
-// for the status pin, which restores its pending messages from them.
-func (rs *ReadStates) records() bool { return rs.tracking() || rs.r.status.pin != nil }
-
-func (rs *ReadStates) typingFor() time.Duration {
-	if t := rs.r.cfg.Typing; t != nil {
-		return time.Duration(t.Seconds) * time.Second
-	}
-	return 0
+// records is whether accepted messages get a store row: for read tracking,
+// the status pin, or yard-backed live drafts.
+func (rs *ReadStates) records() bool {
+	return rs.tracking() || (rs.r.status != nil && rs.r.status.pin != nil) || rs.yard != nil
 }
 
-// accepted is the accept point: the yard has the message as event seq.
-// Never fails: the cursor is not held by a chat action.
-func (rs *ReadStates) accepted(ctx context.Context, mid int64, rt Route, thread int64, seq uint64) {
-	if rs.records() {
-		row := store.ReadState{MessageID: mid, ConversationID: rt.Conversation, ThreadID: thread, Seq: int64(seq), Crew: rt.Crew}
-		if _, err := rs.r.st.Land(ctx, row, rs.r.now()); err != nil {
-			rs.r.log.Warn("relay: read state not recorded", "msg", mid, "err", err)
+// landLocked persists a newly accepted message when durable tracking is active
+// and reports whether an existing row for row.MessageID is already ReadDone.
+// rs.mu is held.
+func (rs *ReadStates) landLocked(ctx context.Context, row store.ReadState) bool {
+	if rs.r.st == nil || !rs.records() {
+		return false
+	}
+	inserted, err := rs.r.st.Land(ctx, row, rs.r.now())
+	if err != nil {
+		rs.r.log.Warn("relay: read state not recorded", "msg", row.MessageID, "err", err)
+		return false
+	}
+	if !inserted {
+		if cur, ok, err := rs.r.st.ReadStateOf(ctx, row.MessageID); err == nil && ok && cur.State == store.ReadDone {
+			return true
 		}
 	}
-	if d := rs.typingFor(); d > 0 {
-		now := rs.r.now()
-		rs.tmu.Lock()
-		w := rs.windows[thread]
-		if w == nil || w.conv != rt.Conversation {
-			w = &window{conv: rt.Conversation, opened: now}
-			rs.windows[thread] = w
-		}
-		w.crew, w.until = rt.Crew, now.Add(d)
-		rs.tmu.Unlock()
-		rs.kick()
-	}
+	return false
 }
 
 // React sets an agent's reaction (empty clears) on a message under the
-// reaction lock; a done reaction on a tracked message makes it done.
+// reaction lock; a confirmed non-empty reaction settles the turn in Awareness.
 // Calls with the same key are answered from the ledger.
 func (rs *ReadStates) React(ctx context.Context, mid int64, emoji, key string) (store.Delivery, error) {
+	d, err := rs.react(ctx, mid, emoji, key)
+	if err == nil && d.Status == store.DeliverySent && emoji != "" && rs.r.aware != nil {
+		rs.r.aware.OnReact(mid)
+	}
+	return d, err
+}
+
+func (rs *ReadStates) react(ctx context.Context, mid int64, emoji, key string) (store.Delivery, error) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	d, reserved, err := rs.r.st.ReserveDelivery(ctx, key, "reaction:"+emoji, rs.r.now())
@@ -146,70 +117,11 @@ func Outcome(err error) store.DeliveryStatus {
 }
 
 // Sent ends the typing window of the conversation a send went to.
-func (rs *ReadStates) Sent(conv string) {
-	rs.tmu.Lock()
-	defer rs.tmu.Unlock()
-	for th, w := range rs.windows {
-		if w.conv == conv {
-			delete(rs.windows, th)
-		}
-	}
-}
+func (rs *ReadStates) Sent(conv string) { rs.r.aware.OnTypingEnd(conv) }
 
-func (rs *ReadStates) kick() {
-	select {
-	case rs.wake <- struct{}{}:
-	default:
-	}
-}
-
-// event is one stream event's data, every field any handled kind reads.
-type event struct {
-	Source     string            `json:"source"`
-	Deliveries map[string]string `json:"deliveries"`
-	Reader     string            `json:"reader"`
-	Through    *int64            `json:"through"`
-	Session    string            `json:"session"`
-	Crew       string            `json:"crew"`
-	Seq        *int64            `json:"seq"`
-	Status     string            `json:"status"`
-	User       string            `json:"user"`
-}
-
-// handle takes one event of the stream. A malformed event is logged by
-// kind and skipped.
-func (rs *ReadStates) handle(ctx context.Context, e yard.Event) {
-	switch e.Kind {
-	case "hook", "inbox_read", "inbox_shown", "replied", "crew_status", "crew_stopped":
-	case "crew_usage", "crew_started", "crew_rotation_asked", "crew_context_asked", "crew_restart_requested", "crew_switch_requested", "handoff":
-		rs.handleCrew(ctx, e)
-		return
-	default:
-		return
-	}
-	var d event
-	if len(e.Data) > 0 {
-		if err := json.Unmarshal(e.Data, &d); err != nil {
-			rs.r.log.Warn("relay: stream event refused", "kind", e.Kind, "seq", e.Seq)
-			return
-		}
-	}
-	switch e.Kind {
-	case "crew_status", "crew_stopped":
-		if d.Crew == "" || d.User != "" {
-			return
-		}
-		rs.tmu.Lock()
-		rs.working[d.Crew] = e.Kind == "crew_status" && d.Status == "working"
-		rs.tmu.Unlock()
-		if e.Kind == "crew_status" && d.Status == "idle" {
-			rs.r.status.crewIdle(d.Crew, e.Seq)
-		}
-		rs.kick()
-		return
-	}
-	rs.r.status.settle(e.Kind, e, d)
-	if !rs.records() {
+// handleEvent advances durable read_states rows on yard stream events.
+func (rs *ReadStates) handleEvent(ctx context.Context, e yard.Event, d event) {
+	if rs.r.st == nil || !rs.records() {
 		return
 	}
 	rows, err := rs.r.st.OpenReadStates(ctx)
@@ -239,6 +151,10 @@ func (rs *ReadStates) handle(ctx context.Context, e yard.Event) {
 func (rs *ReadStates) step(ctx context.Context, row store.ReadState, state, notice string) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
+	rs.stepLocked(ctx, row, state, notice)
+}
+
+func (rs *ReadStates) stepLocked(ctx context.Context, row store.ReadState, state, notice string) {
 	moved, err := rs.r.st.AdvanceReadState(ctx, row.MessageID, state, rs.r.now())
 	if err != nil || !moved {
 		return
@@ -265,43 +181,16 @@ func (rs *ReadStates) closeOffer(ctx context.Context, mid int64, notice string) 
 	}
 }
 
-// run drives typing and offers until ctx ends.
+// run checks for unread nudge offers until ctx ends.
 func (rs *ReadStates) run(ctx context.Context) {
-	typing := time.NewTicker(rs.typingEvery)
-	defer typing.Stop()
 	offers := time.NewTicker(rs.offerEvery)
 	defer offers.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-rs.wake:
-			rs.typeNow(ctx)
-		case <-typing.C:
-			rs.typeNow(ctx)
 		case <-offers.C:
 			rs.offer(ctx)
-		}
-	}
-}
-
-// typeNow shows typing in every thread whose window is open, or whose
-// crew member works on its message; a window past both ends.
-func (rs *ReadStates) typeNow(ctx context.Context) {
-	now := rs.r.now()
-	var threads []int64
-	rs.tmu.Lock()
-	for th, w := range rs.windows {
-		if now.Sub(w.opened) > typingMax || (!now.Before(w.until) && !rs.working[w.crew]) {
-			delete(rs.windows, th)
-			continue
-		}
-		threads = append(threads, th)
-	}
-	rs.tmu.Unlock()
-	for _, th := range threads {
-		if err := rs.r.bot.SendChatAction(ctx, rs.r.cfg.Bot.ChatID, th, "typing"); err != nil && ctx.Err() == nil {
-			rs.r.log.Info("relay: typing not shown", "thread", th, "err", err)
 		}
 	}
 }
@@ -429,17 +318,20 @@ func (rs *ReadStates) endOffer(ctx context.Context, row store.ReadState, notice 
 	}
 }
 
-// settleSent makes the message a send of conv replied to done in the store,
-// so a restart does not bring it back as pending. An unknown conv (a
-// reaction by explicit id) settles mid on its own: Telegram ids are unique
-// per chat.
-func (rs *ReadStates) settleSent(conv string, mid int64) {
-	if !rs.records() {
-		return
+// settleDoneLocked marks mid done in the store when a matching row exists so a
+// restart does not restore it as pending, and reports whether that row existed.
+// An empty conv settles mid on its own: Telegram ids are unique per chat.
+// rs.mu is held.
+func (rs *ReadStates) settleDoneLocked(conv string, mid int64) bool {
+	if rs.r.st == nil {
+		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if row, ok, err := rs.r.st.ReadStateOf(ctx, mid); err == nil && ok && (conv == "" || row.ConversationID == conv) {
-		rs.step(ctx, row, store.ReadDone, "readstates.offer.done")
+	row, ok, err := rs.r.st.ReadStateOf(ctx, mid)
+	if err != nil || !ok || (conv != "" && row.ConversationID != conv) {
+		return false
 	}
+	rs.stepLocked(ctx, row, store.ReadDone, "readstates.offer.done")
+	return true
 }

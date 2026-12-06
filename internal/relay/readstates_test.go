@@ -2,10 +2,14 @@ package relay
 
 import (
 	"context"
+	"log/slog"
+	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"yardr-tg/internal/cards"
 	"yardr-tg/internal/config"
 	"yardr-tg/internal/i18n"
 	"yardr-tg/internal/store"
@@ -13,16 +17,46 @@ import (
 	"yardr-tg/internal/yard"
 )
 
+type testRelay struct {
+	r    *Relay
+	st   *store.Store
+	tg   *testutil.Telegram
+	yard *testutil.Yard
+	now  time.Time
+}
+
+func newTestRelay(t *testing.T, withYard bool) *testRelay {
+	t.Helper()
+	st, err := store.Open(t.Context(), t.TempDir()+"/s.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	fake, bot := testutil.NewTelegram(t)
+	tr := &testRelay{st: st, tg: fake, now: time.Now()}
+	var yc *yard.Client
+	if withYard {
+		tr.yard = testutil.NewYard(t)
+		yc = tr.yard.Client(t, "nick")
+	}
+	cat := i18n.MustFor("en")
+	r := &Relay{cfg: &config.Config{Bot: config.Bot{ChatID: 5, UserID: 5}, Crew: "c"}, bot: bot, st: st, cat: cat,
+		log: slog.New(slog.DiscardHandler), now: func() time.Time { return tr.now }}
+	r.topics, r.reads = NewTopics(r.cfg, nil, st, nil), &ReadStates{r: r, yard: yc, cat: cat, offerEvery: time.Hour}
+	r.aware, r.status = newAwareness(r, yc), newStatusPin(r, yc, cat)
+	r.aware.draftEvery, r.aware.ctx, r.status.debounce = 10*time.Millisecond, t.Context(), 15*time.Millisecond
+	tr.r = r
+	return tr
+}
+
 // A step that moved a message on after offer listed it stops the offer.
 func TestSendOfferRereadsStateUnderLock(t *testing.T) {
-	ctx, now := t.Context(), time.Now()
-	st, _ := store.Open(ctx, t.TempDir()+"/s.db")
-	defer st.Close()
+	tr, ctx := newTestRelay(t, false), t.Context()
 	listed := store.ReadState{MessageID: 60, ConversationID: "1", Crew: "c", State: store.ReadLanded}
-	st.Land(ctx, listed, now)
-	st.AdvanceReadState(ctx, 60, store.ReadRead, now)
-	(&ReadStates{r: &Relay{st: st}}).sendOffer(ctx, listed, now)
-	if _, ok, _ := st.Delivery(ctx, "readstate:offer:60"); ok {
+	tr.st.Land(ctx, listed, tr.now)
+	tr.st.AdvanceReadState(ctx, 60, store.ReadRead, tr.now)
+	tr.r.reads.sendOffer(ctx, listed, tr.now)
+	if _, ok, _ := tr.st.Delivery(ctx, "readstate:offer:60"); ok {
 		t.Fatal("stale offer reserved")
 	}
 }
@@ -30,8 +64,7 @@ func TestSendOfferRereadsStateUnderLock(t *testing.T) {
 // Line 1 stays within the topbar's 55 runes, shows no zero counters, and
 // lines 2+ exist only with open asks.
 func TestStatusPinRender(t *testing.T) {
-	cat, _ := i18n.For("en")
-	sp := &StatusPin{cat: cat}
+	sp := &StatusPin{cat: i18n.MustFor("en")}
 	many := []string{snippet("alpha beta gamma delta"), snippet("second one"), snippet("third message here"), snippet("fourth")}
 	for _, c := range []struct {
 		label       string
@@ -77,94 +110,64 @@ func TestCrewLabelEffort(t *testing.T) {
 	}
 }
 
-// Restore preserves the text and original arrival time of open flights.
-func TestStatusPinRestore(t *testing.T) {
-	ctx, old := t.Context(), time.Now().Add(-2*time.Hour)
-	st, _ := store.Open(ctx, t.TempDir()+"/s.db")
-	defer st.Close()
-	st.LogMessage(ctx, store.Message{ConversationID: "1", Direction: store.DirectionIn, MessageID: "60", Text: "still working on it", At: old})
-	st.Land(ctx, store.ReadState{MessageID: 60, ConversationID: "1", ThreadID: 7, Seq: 3, Crew: "c"}, old)
-	st.Land(ctx, store.ReadState{MessageID: 61, ConversationID: "1", ThreadID: 7, Seq: 4, Crew: "c"}, old)
-	st.AdvanceReadState(ctx, 61, store.ReadDone, old)
-	sp := &StatusPin{r: &Relay{st: st}, flights: map[int64][]flight{}}
-	sp.restore(ctx)
-	if got := sp.live(7); len(got) != 1 || got[0] != `"still working on…"` {
-		t.Fatalf("restored %q", got)
+// Restore preserves snippets and arrival times, deduplicates turns already
+// landed live, and skips turns settled before restart.
+func TestAwarenessRestoreAndDedup(t *testing.T) {
+	tr, ctx := newTestRelay(t, false), t.Context()
+	old := tr.now.Add(-2 * time.Hour)
+	tr.r.EnableStatusPin(func(context.Context, string, int64, string) error { return nil })
+	tr.st.LogMessage(ctx, store.Message{ConversationID: "1", Direction: store.DirectionIn, MessageID: "60", Text: "still working on it", At: old})
+	tr.st.Land(ctx, store.ReadState{MessageID: 60, ConversationID: "1", ThreadID: 7, Seq: 3, Crew: "c"}, old)
+	tr.st.Land(ctx, store.ReadState{MessageID: 61, ConversationID: "1", ThreadID: 7, Seq: 4, Crew: "c"}, old)
+	tr.st.AdvanceReadState(ctx, 61, store.ReadDone, old)
+	tr.r.aware.Landed(ctx, Route{Conversation: "1", Crew: "c"}, 7, 62, 5, "live turn")
+	tr.r.aware.Restore(ctx)
+	tr.r.aware.Restore(ctx)
+	if busy, snips := tr.r.aware.ThreadState(7); busy || len(snips) != 2 || snips[0] != `"still working on…"` || snips[1] != `"live turn"` {
+		t.Fatalf("restored state busy=%v snips=%q", busy, snips)
 	}
-	if f, _ := sp.oldest(7); f.landedAt.UnixMilli() != old.UnixMilli() {
-		t.Fatalf("restored arrival %v, want %v", f.landedAt, old)
+	if got := tr.r.aware.threads[7].turns[0].landedAt.UnixMilli(); got != old.UnixMilli() {
+		t.Fatalf("restored arrival %d, want %d", got, old.UnixMilli())
 	}
-}
-
-// Without [reactions] tracking or an event stream the status pin still keeps its messages in
-// the store, and a send replying to one settles it there: a restart brings
-// back the unanswered message only.
-func TestStatusPinRestartUntracked(t *testing.T) {
-	ctx := t.Context()
-	st, _ := store.Open(ctx, t.TempDir()+"/s.db")
-	defer st.Close()
-	r := &Relay{st: st, cfg: &config.Config{}, now: time.Now}
-	r.status = &StatusPin{r: r, flights: map[int64][]flight{}, pin: func(context.Context, string, int64, string) error { return nil }}
-	r.reads = &ReadStates{r: r} // hook-only: no event stream
-	rt := Route{Conversation: "1", Crew: "c"}
-	r.reads.accepted(ctx, 60, rt, 0, 3)
-	r.reads.accepted(ctx, 61, rt, 0, 4)
-	r.status.answered("1", 60)
-	fresh := &StatusPin{r: r, flights: map[int64][]flight{}}
-	fresh.restore(ctx)
-	if fs := fresh.flights[0]; len(fs) != 1 || fs[0].mid != 61 {
-		t.Fatalf("restored %+v", fs)
+	tr.r.Answered("1", 60)
+	fresh := newAwareness(tr.r, nil)
+	fresh.Restore(ctx)
+	if ts := fresh.threads[7]; ts == nil || len(ts.turns) != 1 || ts.turns[0].mid != 62 {
+		t.Fatalf("fresh restore = %+v", ts)
 	}
 }
 
 func TestStatusPinResumesRefresh(t *testing.T) {
 	for _, reason := range []string{"expiry", "crew idle"} {
 		t.Run(reason, func(t *testing.T) {
-			ctx, now := t.Context(), time.Now()
-			st, err := store.Open(ctx, t.TempDir()+"/s.db")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer st.Close()
-			y := testutil.NewYard(t)
-			y.Result("Cards", `[]`)
-			y.Result("GetCrew", `{"model":"test-model"}`)
-			r := &Relay{st: st, cfg: &config.Config{Crew: "c"}, now: func() time.Time { return now }}
-			r.topics = NewTopics(r.cfg, nil, st, nil)
-			r.drafts = &drafts{r: r}
-			r.reads = &ReadStates{r: r, working: map[string]bool{}}
-			sp := &StatusPin{r: r, yard: y.Client(t, "nick"), cat: i18n.MustFor("en"),
-				flights: map[int64][]flight{}, last: map[int64]string{}, pending: map[int64]bool{}, debounce: time.Hour}
-			r.status = sp
-			sp.landed(Route{Crew: "c"}, 0, 60, 10, "pending")
-			sp.landed(Route{Crew: "other"}, 0, 61, 11, "pending")
-			sp.landed(Route{Crew: "c"}, 0, 62, 13, "pending")
+			tr, ctx := newTestRelay(t, true), t.Context()
+			tr.yard.Result("GetCrew", `{"model":"test-model"}`)
+			tr.r.aware.Landed(ctx, Route{Conversation: "1", Crew: "c"}, 0, 60, 10, "pending")
+			tr.r.aware.Landed(ctx, Route{Conversation: "1", Crew: "other"}, 0, 61, 11, "pending")
+			tr.r.aware.Landed(ctx, Route{Conversation: "1", Crew: "c"}, 0, 62, 13, "pending")
 			if reason == "expiry" {
-				now = now.Add(typingMax)
+				tr.now = tr.now.Add(typingMax)
 			}
-			sp.landed(Route{Crew: "other"}, 0, 63, 14, "fresh")
+			tr.r.aware.Landed(ctx, Route{Conversation: "1", Crew: "other"}, 0, 63, 14, "fresh")
 			var pinned string
-			sp.pin = func(_ context.Context, _ string, _ int64, text string) error {
-				pinned = text
-				return nil
-			}
+			tr.r.EnableStatusPin(func(_ context.Context, _ string, _ int64, text string) error { pinned = text; return nil })
 			if reason == "crew idle" {
-				r.reads.handle(ctx, yard.Event{Seq: 12, Kind: "crew_status", Data: []byte(`{"crew":"c","status":"idle"}`)})
-				if f, ok := sp.oldest(0); !ok || f.mid != 61 {
-					t.Fatalf("oldest flight after idle = %+v, want message 61", f)
+				tr.r.handleEvent(ctx, yard.Event{Seq: 12, Kind: "crew_status", Data: []byte(`{"crew":"c","status":"idle"}`)})
+				if got := tr.r.aware.threads[0].turns[0].mid; got != 61 {
+					t.Fatalf("oldest after idle = %d, want 61", got)
 				}
-				sp.answered("", 61)
-				if f, ok := sp.oldest(0); !ok || f.mid != 62 {
-					t.Fatalf("oldest flight after answer = %+v, want message 62", f)
+				tr.r.Answered("", 61)
+				if got := tr.r.aware.threads[0].turns[0].mid; got != 62 {
+					t.Fatalf("oldest after answer = %d, want 62", got)
 				}
-				r.reads.handle(ctx, yard.Event{Seq: 15, Kind: "crew_status", Data: []byte(`{"crew":"c","status":"idle"}`)})
+				tr.r.handleEvent(ctx, yard.Event{Seq: 15, Kind: "crew_status", Data: []byte(`{"crew":"c","status":"idle"}`)})
 			}
-			sp.refreshAll(ctx)
-			if f, ok := sp.oldest(0); !ok || f.mid != 63 || pinned != "" {
-				t.Fatalf("oldest flight = %+v, pin = %q, want only fresh message 63 blocking refresh", f, pinned)
+			tr.r.status.refreshAll(ctx)
+			if ts := tr.r.aware.threads[0]; ts == nil || len(ts.turns) != 1 || ts.turns[0].mid != 63 || pinned != "" {
+				t.Fatalf("turns=%+v pin=%q, want only 63 blocking refresh", ts, pinned)
 			}
-			sp.answered("", 63)
-			sp.refreshAll(ctx)
+			tr.r.Answered("", 63)
+			tr.r.status.refreshAll(ctx)
 			if pinned != "test-model" {
 				t.Fatalf("pin = %q, want test-model", pinned)
 			}
@@ -172,51 +175,83 @@ func TestStatusPinResumesRefresh(t *testing.T) {
 	}
 }
 
-// An answer with no conversation (a reaction by explicit id, past the
-// message log's trim) settles mid's flight only; the queued turn stays.
-func TestAnsweredUnknownConvSettlesFlight(t *testing.T) {
-	ctx := t.Context()
-	st, _ := store.Open(ctx, t.TempDir()+"/s.db")
-	defer st.Close()
-	r := &Relay{st: st, cfg: &config.Config{}, now: time.Now}
-	r.status = &StatusPin{r: r, flights: map[int64][]flight{}, pending: map[int64]bool{}, debounce: time.Hour,
-		pin: func(context.Context, string, int64, string) error { return nil }}
-	r.reads = &ReadStates{r: r}
-	r.status.landed(Route{Conversation: "1", Crew: "c"}, 0, 60, 1, "old")
-	r.status.landed(Route{Conversation: "1", Crew: "c"}, 0, 61, 2, "new")
-	r.status.answered("", 60)
-	if fs := r.status.flights[0]; len(fs) != 1 || fs[0].mid != 61 {
-		t.Fatalf("flights %+v", fs)
+// StatusPin refreshes run serially without stale overwrites; openAsks skips
+// queries when cards are disabled and preserves lastAsks on transient RPC error.
+func TestStatusPinSerializationAndAsks(t *testing.T) {
+	tr := newTestRelay(t, true)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	tr.yard.Result("Cards", `[{"title":"Should ignore"}]`)
+	if got := tr.r.status.openAsks(ctx); got != nil || len(tr.yard.Called("Cards")) != 0 {
+		t.Fatalf("cards=nil openAsks=%v calls=%d", got, len(tr.yard.Called("Cards")))
 	}
-	r.status.answered("", 62) // unknown: the queued turn stays
-	if fs := r.status.flights[0]; len(fs) != 1 || fs[0].mid != 61 {
-		t.Fatalf("flights %+v", fs)
+	tr.r.cards = &cards.Service{}
+	tr.yard.Result("Cards", `[{"title":"Ship it?"}]`)
+	got1 := tr.r.status.openAsks(ctx)
+	tr.yard.Handle("Cards", func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "boom", 500) })
+	got2 := tr.r.status.openAsks(ctx)
+	tr.yard.Result("Cards", `[]`)
+	got3 := tr.r.status.openAsks(ctx)
+	if len(got1) != 1 || got1[0] != "Ship it?" || len(got2) != 1 || got2[0] != "Ship it?" || len(got3) != 0 {
+		t.Fatalf("openAsks ok=%v err=%v empty=%v", got1, got2, got3)
+	}
+
+	tr.r.cards = nil
+	tr.yard.Result("GetCrew", `{"model":"v1"}`)
+	tr.r.status.debounce, tr.r.status.every = 5*time.Millisecond, 8*time.Millisecond
+	var active, overlapped atomic.Int32
+	var lastText atomic.Value
+	tr.r.EnableStatusPin(func(_ context.Context, _ string, _ int64, text string) error {
+		if active.Add(1) > 1 {
+			overlapped.Add(1)
+		}
+		time.Sleep(10 * time.Millisecond)
+		lastText.Store(text)
+		active.Add(-1)
+		return nil
+	})
+	done := make(chan struct{})
+	go func() { defer close(done); tr.r.status.run(ctx) }()
+	testutil.Wait(t, "v1", func() bool { return lastText.Load() == "v1" })
+	tr.yard.Result("GetCrew", `{"model":"v2"}`)
+	for range 5 {
+		tr.r.status.Notify(0, true)
+	}
+	testutil.Wait(t, "v2", func() bool { return lastText.Load() == "v2" })
+	cancel()
+	<-done
+	if overlapped.Load() != 0 {
+		t.Fatalf("overlapped status pin edits: %d", overlapped.Load())
 	}
 }
 
-// An answer arriving before its flight lands (a reaction in the hook gap)
-// settles the landing: no flight starts, the read row ends done, and the
-// spent answer lets later messages land normally.
-func TestAnsweredBeforeLanded(t *testing.T) {
-	ctx := t.Context()
-	st, _ := store.Open(ctx, t.TempDir()+"/s.db")
-	defer st.Close()
-	r := &Relay{st: st, cfg: &config.Config{}, now: time.Now}
-	r.status = &StatusPin{r: r, flights: map[int64][]flight{}, pending: map[int64]bool{}, debounce: time.Hour,
-		pin: func(context.Context, string, int64, string) error { return nil }}
-	r.reads = &ReadStates{r: r}
+// /v1/send with a nonexistent reply_to never pre-settles a future message,
+// whereas /v1/react in the hook gap settles it on landing and marks ReadDone.
+func TestAwarenessSendVsReactHookGap(t *testing.T) {
+	tr, ctx := newTestRelay(t, false), t.Context()
+	tr.r.EnableStatusPin(func(context.Context, string, int64, string) error { return nil })
 	rt := Route{Conversation: "1", Crew: "c"}
-	r.status.answered("1", 60)
-	r.reads.accepted(ctx, 60, rt, 0, 3)
-	r.status.landed(rt, 0, 60, 3, "hi")
-	if fs := r.status.flights[0]; len(fs) != 0 {
-		t.Fatalf("answered flight landed: %+v", fs)
+
+	tr.r.Answered("1", 60)
+	tr.r.aware.Landed(ctx, rt, 0, 60, 3, "hi")
+	if _, snips := tr.r.aware.ThreadState(0); len(snips) != 1 {
+		t.Fatalf("OnSend pre-settled future turn: %q", snips)
 	}
-	if row, ok, _ := st.ReadStateOf(ctx, 60); !ok || row.State != store.ReadDone {
-		t.Fatalf("read row %+v %v", row, ok)
+	if row, ok, _ := tr.st.ReadStateOf(ctx, 60); !ok || row.State != store.ReadLanded {
+		t.Fatalf("OnSend before Landed row = %+v %v", row, ok)
 	}
-	r.status.landed(rt, 0, 61, 4, "next")
-	if fs := r.status.flights[0]; len(fs) != 1 || fs[0].mid != 61 {
-		t.Fatalf("flights %+v", fs)
+	tr.r.aware.Landed(ctx, rt, 0, 61, 4, "next")
+	tr.r.Answered("", 60)
+	tr.r.Answered("", 62)
+	if d, err := tr.r.reads.React(ctx, 70, "👌", "rk-70"); err != nil || d.Status != store.DeliverySent {
+		t.Fatalf("React = %+v %v", d, err)
+	}
+	tr.r.aware.Landed(ctx, rt, 0, 70, 5, "early")
+	if ts := tr.r.aware.threads[0]; ts == nil || len(ts.turns) != 1 || ts.turns[0].mid != 61 {
+		t.Fatalf("turns = %+v, want only 61", ts)
+	}
+	if row, ok, _ := tr.st.ReadStateOf(ctx, 70); !ok || row.State != store.ReadDone {
+		t.Fatalf("hook-gap react row = %+v %v, want ReadDone", row, ok)
 	}
 }
