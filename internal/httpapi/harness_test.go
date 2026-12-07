@@ -106,8 +106,8 @@ func startWith(t *testing.T, reactions string, setup ...func(*fakes)) *bridge {
 		"since":"2026-12-01T09:00:00Z","title":"Ship it?","options":[{"label":"Yes"},{"label":"No"}],
 		"actions":[{"action":"pick","label":"Pick","options":[{"number":1,"label":"Yes"},{"number":2,"label":"No"}]}]}`
 	for m, v := range map[string]string{"Head": "0", "GetCard": card, "Cards": "[" + card + "]",
-		"ActCard":      `{"id":"ask:yt-2:1","action":"pick","state":"answered","turn":2}`,
-		"NudgeSession": `{"id":"n1","text":"","by":"nick","at":"2026-12-01T10:00:00Z","state":"queued"}`} {
+		"ActCard": `{"id":"ask:yt-2:1","action":"pick","state":"answered","turn":2}`,
+		"Mail":    `{}`} {
 		f.y.Result(m, v)
 	}
 	f.y.Result("*", "null")

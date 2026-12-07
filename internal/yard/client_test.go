@@ -20,22 +20,13 @@ func TestTypedCalls(t *testing.T) {
 		call   func(c *Client) (any, error)
 		body   string
 		result string
-		check  func(t *testing.T, got any)
+		ok     func(got any) bool
 	}{
 		{"Head", "Head", func(c *Client) (any, error) { return c.Head(ctx(t)) },
-			`{}`, `42`, func(t *testing.T, got any) {
-				if got.(uint64) != 42 {
-					t.Fatalf("head %v", got)
-				}
-			}},
+			`{}`, `42`, func(g any) bool { return g.(uint64) == 42 }},
 		{"GetUser", "GetUser", func(c *Client) (any, error) { return c.GetUser(ctx(t), "nick") },
 			`{"name":"nick"}`, future(`{"name":"nick","role":"operator","identities":{"tgbridge":{"id":"7","zz":1}}}`),
-			func(t *testing.T, got any) {
-				u := got.(*User)
-				if u.Role != "operator" || u.Identities["tgbridge"].ID != "7" {
-					t.Fatalf("user %+v", u)
-				}
-			}},
+			func(g any) bool { u := g.(*User); return u.Role == "operator" && u.Identities["tgbridge"].ID == "7" }},
 		{"Cards", "Cards", func(c *Client) (any, error) {
 			return c.Cards(ctx(t), CardsQuery{User: "nick", State: CardOpen, Kinds: []string{CardKindAsk}, Limit: 5})
 		}, `{"user":"nick","state":"open","kinds":["ask"],"limit":5,"actor":"nick","viewer":"nick"}`,
@@ -46,28 +37,22 @@ func TestTypedCalls(t *testing.T) {
 				"actions":[{"action":"pick","label":"Pick","requires_weighed":true,"options":[{"number":1,"label":"A","consequence":"c","recommended":true}],
 				"moves":[{"kind":"outcome","label":"Done","to":"review","note_required":true}]}],
 				"preview":{"title":"T","filename":"f.md","markdown":"# T"}}`) + `]`,
-			func(t *testing.T, got any) {
-				cs := got.([]Card)
+			func(g any) bool {
+				cs := g.([]Card)
 				if len(cs) != 1 {
-					t.Fatalf("cards %d", len(cs))
+					return false
 				}
 				c := cs[0]
-				if c.ID != "ask:yd-1:3" || c.Turn != 2 || c.Held == nil || *c.Held != 1 || c.Ask != 3 ||
-					!c.Since.Equal(time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)) || c.Options[0].Label != "A" ||
-					!c.Fields[0].Concealed || c.Weight[0].Class != "secret" || c.Decision.By != "nick" || c.App.App != "site" ||
-					!c.Actions[0].RequiresWeighed || !c.Actions[0].Options[0].Recommended || !c.Actions[0].Moves[0].NoteRequired ||
-					c.Preview.Filename != "f.md" {
-					t.Fatalf("card %+v", c)
-				}
+				return c.ID == "ask:yd-1:3" && c.Turn == 2 && c.Held != nil && *c.Held == 1 && c.Ask == 3 &&
+					c.Since.Equal(time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)) && c.Options[0].Label == "A" &&
+					c.Fields[0].Concealed && c.Weight[0].Class == "secret" && c.Decision.By == "nick" && c.App.App == "site" &&
+					c.Actions[0].RequiresWeighed && c.Actions[0].Options[0].Recommended && c.Actions[0].Moves[0].NoteRequired &&
+					c.Preview.Filename == "f.md"
 			}},
 		{"GetCard", "GetCard", func(c *Client) (any, error) { return c.GetCard(ctx(t), "move:yd-2", true, "Asia/Tashkent") },
 			`{"id":"move:yd-2","include_preview":true,"tz":"Asia/Tashkent","actor":"nick","viewer":"nick"}`,
 			future(`{"id":"move:yd-2","kind":"move","state":"open","turn":0,"revision":"r9","since":"2026-12-02T10:00:00Z","title":"t","actions":[]}`),
-			func(t *testing.T, got any) {
-				if c := got.(*Card); c.Revision != "r9" || c.Kind != CardKindMove {
-					t.Fatalf("card %+v", c)
-				}
-			}},
+			func(g any) bool { c := g.(*Card); return c.Revision == "r9" && c.Kind == CardKindMove }},
 		{"ActCard", "ActCard", func(c *Client) (any, error) {
 			turn := 2
 			return c.ActCard(ctx(t), CardAction{ID: "ask:yd-1:3", Action: "pick", Turn: &turn, Option: 1, Weighed: true, IdempotencyKey: "k1"})
@@ -75,145 +60,78 @@ func TestTypedCalls(t *testing.T) {
 			future(`{"id":"ask:yd-1:3","action":"pick","state":"decided","turn":3,"carry_pending":true,
 				"approved":{"bead":"yd-1","ask":3,"asker":"a","argv":["x"],"does":[],"result":"ok"},"keyed":{"k":1},
 				"moved":{"bead":"yd-1","stage":"review"},"replayed":true}`),
-			func(t *testing.T, got any) {
-				r := got.(*CardActionResult)
-				if r.Turn != 3 || !r.CarryPending || r.Approved.Result != "ok" || r.Moved.Stage != "review" || !r.Replayed || len(r.Keyed) == 0 {
-					t.Fatalf("result %+v", r)
-				}
+			func(g any) bool {
+				r := g.(*CardActionResult)
+				return r.Turn == 3 && r.CarryPending && r.Approved.Result == "ok" && r.Moved.Stage == "review" && r.Replayed && len(r.Keyed) > 0
 			}},
 		{"Limits", "Limits", func(c *Client) (any, error) { return c.Limits(ctx(t), "claude", "") },
 			`{"kind":"claude","group":""}`,
 			future(`{"limits":[{"provider":"anthropic","kinds":["claude"],"limits":{"plan":"max","windows":[{"label":"5h","used_percent":24.5}]},"window":"5h"}],"sources":[{"source":"gauge","limits_unknown":"x"}],"unmapped":[],"head":9}`),
-			func(t *testing.T, got any) {
-				if l := got.(*Limits); l.Head != 9 || l.Limits[0].Window != "5h" || *l.Limits[0].Limits.Windows[0].UsedPercent != 24.5 ||
-					l.Sources[0].Unknown != "x" {
-					t.Fatalf("limits %+v", l)
-				}
+			func(g any) bool {
+				l := g.(*Limits)
+				return l.Head == 9 && l.Limits[0].Window == "5h" && *l.Limits[0].Limits.Windows[0].UsedPercent == 24.5 && l.Sources[0].Unknown == "x"
 			}},
 		{"ListBeads", "ListBeads", func(c *Client) (any, error) {
 			return c.ListBeads(ctx(t), BeadFilter{Depot: "yard", Stage: "decide"})
 		}, `[{"Stage":"decide","Depot":"yard"}]`,
 			`[` + future(`{"id":"yd-1","uuid":"u","title":"t","type":"task","stage":"decide","status":"open","priority":1,"labels":[],"hold":true,"revision":"r1","created_at":"2026-12-02T10:00:00Z","updated_at":"2026-12-02T10:00:00Z"}`) + `]`,
-			func(t *testing.T, got any) {
-				if bs := got.([]Bead); len(bs) != 1 || !bs[0].Hold || bs[0].Revision != "r1" {
-					t.Fatalf("beads %+v", bs)
-				}
-			}},
+			func(g any) bool { bs := g.([]Bead); return len(bs) == 1 && bs[0].Hold && bs[0].Revision == "r1" }},
 		{"GetBead", "GetBead", func(c *Client) (any, error) { return c.GetBead(ctx(t), "yd-1") },
 			`["yd-1"]`, future(`{"id":"yd-1","revision":"r2","labels":null}`),
-			func(t *testing.T, got any) {
-				if b := got.(*Bead); b.Revision != "r2" {
-					t.Fatalf("bead %+v", b)
-				}
-			}},
+			func(g any) bool { return g.(*Bead).Revision == "r2" }},
 		{"Bead", "Bead", func(c *Client) (any, error) { return c.Bead(ctx(t), "yd-1") },
 			`{"bead":"yd-1","viewer":"nick"}`,
 			future(`{"id":"yd-1","title":"t","body":"","stage":"decide","topic":"","labels":[],"notes":[{"seq":4,"kind":"note","author":"a","text":"x","at":"2026-12-02T10:00:00Z"}],
 				"asks":[{"ask":1,"to":"nick","asker":"a","since":"2026-12-02T10:00:00Z","question":"q","context":[],"options":[],"state":"open","turn":0}],
 				"now":{"session":{"group":"g","kind":"claude","model":"m","state":"running","started_at":"2026-12-02T10:00:00Z"}}}`),
-			func(t *testing.T, got any) {
-				if b := got.(*BeadView); b.Notes[0].Seq != 4 || b.Asks[0].Question != "q" || b.Now.Session.State != "running" {
-					t.Fatalf("bead view %+v", b)
-				}
+			func(g any) bool {
+				b := g.(*BeadView)
+				return b.Notes[0].Seq == 4 && b.Asks[0].Question == "q" && b.Now.Session.State == "running"
 			}},
 		{"HoldBead", "SetHold", func(c *Client) (any, error) { return c.HoldBead(ctx(t), "yd-1", "r1") },
 			`["yd-1",true,{"revision":"r1"},"nick"]`, future(`{"id":"yd-1","hold":true,"revision":"r2"}`),
-			func(t *testing.T, got any) {
-				if b := got.(*Bead); !b.Hold || b.Revision != "r2" {
-					t.Fatalf("bead %+v", b)
-				}
-			}},
+			func(g any) bool { b := g.(*Bead); return b.Hold && b.Revision == "r2" }},
 		{"UnholdBead", "SetHold", func(c *Client) (any, error) { return c.UnholdBead(ctx(t), "yd-1", "r2") },
 			`["yd-1",false,{"revision":"r2"},"nick"]`, `{"id":"yd-1","revision":"r3"}`,
-			func(t *testing.T, got any) {
-				if b := got.(*Bead); b.Hold {
-					t.Fatalf("bead %+v", b)
-				}
-			}},
+			func(g any) bool { return !g.(*Bead).Hold }},
 		{"ReleaseBead", "Release", func(c *Client) (any, error) { return c.ReleaseBead(ctx(t), "yd-1", "r3", "from Telegram") },
 			`["yd-1","from Telegram",{"revision":"r3"},"nick"]`, `{"id":"yd-1","revision":"r4"}`, nil},
 		{"CancelBead", "CloseBead", func(c *Client) (any, error) { return c.CancelBead(ctx(t), "yd-1", "r4", "cancelled") },
 			`["yd-1","cancelled",{"revision":"r4"},"nick"]`, `{"id":"yd-1","status":"closed","revision":"r5"}`,
-			func(t *testing.T, got any) {
-				if b := got.(*Bead); b.Status != "closed" {
-					t.Fatalf("bead %+v", b)
-				}
-			}},
+			func(g any) bool { return g.(*Bead).Status == "closed" }},
 		{"Crew", "Crew", func(c *Client) (any, error) { return c.Crew(ctx(t)) },
 			`{}`, `[` + future(`{"name":"yardmaster","runner":"herdr","config":{"model":"opus"},"enabled":true,"state":"running","session_generation":"g1","cursor":5,"notified":5}`) + `]`,
-			func(t *testing.T, got any) {
-				if m := got.([]CrewMember); m[0].State != "running" || m[0].Generation != "g1" || m[0].Config["model"] != "opus" {
-					t.Fatalf("crew %+v", m)
-				}
-			}},
+			func(g any) bool { m := g.([]CrewMember); return m[0].State == "running" && m[0].Generation == "g1" && m[0].Config["model"] == "opus" }},
 		{"GetCrew", "GetCrew", func(c *Client) (any, error) { return c.GetCrew(ctx(t), "yardmaster") },
 			`{"name":"yardmaster"}`, future(`{"name":"yardmaster","revision":"c1","state":"stopped"}`),
-			func(t *testing.T, got any) {
-				if m := got.(*CrewMember); m.Revision != "c1" {
-					t.Fatalf("crew %+v", m)
-				}
-			}},
+			func(g any) bool { return g.(*CrewMember).Revision == "c1" }},
 		{"ListSessions", "ListSessions", func(c *Client) (any, error) {
 			return c.ListSessions(ctx(t), SessionFilter{Bead: "yd-1", Running: true})
 		}, `[{"Bead":"yd-1","Running":true}]`,
 			`[` + future(`{"id":"s1","bead":"yd-1","group":"g","stage":"new","state":"running","stopped":false,"started_at":"2026-12-02T10:00:00Z"}`) + `]`,
-			func(t *testing.T, got any) {
-				if s := got.([]Session); s[0].ID != "s1" || s[0].State != "running" {
-					t.Fatalf("sessions %+v", s)
-				}
-			}},
+			func(g any) bool { s := g.([]Session); return s[0].ID == "s1" && s[0].State == "running" }},
 		{"Routes", "Routes", func(c *Client) (any, error) { return c.Routes(ctx(t)) },
 			`[]`, `[` + future(`{"id":"r1","stage":"new","group":"builders","else":[{"group":"x"}]}`) + `]`,
-			func(t *testing.T, got any) {
-				if r := got.([]Route); r[0].Group != "builders" {
-					t.Fatalf("routes %+v", r)
-				}
-			}},
+			func(g any) bool { return g.([]Route)[0].Group == "builders" }},
 		{"Groups", "Groups", func(c *Client) (any, error) { return c.Groups(ctx(t)) },
 			`[]`, `[` + future(`{"name":"builders","runner":"herdr","config":{},"limit":2}`) + `]`,
-			func(t *testing.T, got any) {
-				if g := got.([]Group); g[0].Limit != 2 {
-					t.Fatalf("groups %+v", g)
-				}
-			}},
+			func(g any) bool { return g.([]Group)[0].Limit == 2 }},
 		{"Peers", "Peers", func(c *Client) (any, error) { return c.Peers(ctx(t)) },
 			`{}`, `[` + future(`{"name":"daisy","key":"k","send":["mail"],"receive":[],"added_at":"2026-12-02T10:00:00Z","away":0,"beads":0,"waiting":1,"failed":0,"roster":[{"x":1}]}`) + `]`,
-			func(t *testing.T, got any) {
-				if p := got.([]Peer); p[0].Name != "daisy" || p[0].Waiting != 1 {
-					t.Fatalf("peers %+v", p)
-				}
-			}},
+			func(g any) bool { p := g.([]Peer); return p[0].Name == "daisy" && p[0].Waiting == 1 }},
 		{"PeerOutbox", "PeerOutbox", func(c *Client) (any, error) { return c.PeerOutbox(ctx(t), "daisy", 0) },
 			`["daisy",0]`, `[` + future(`{"peer":"daisy","id":"m1","kind":"mail","body":{"text":"hi"},"at":"2026-12-02T10:00:00Z","attempts":2}`) + `]`,
-			func(t *testing.T, got any) {
-				if o := got.([]PeerOut); o[0].ID != "m1" || o[0].Attempts != 2 || string(o[0].Body) != `{"text":"hi"}` {
-					t.Fatalf("outbox %+v", o)
-				}
-			}},
+			func(g any) bool { o := g.([]PeerOut); return o[0].ID == "m1" && o[0].Attempts == 2 && string(o[0].Body) == `{"text":"hi"}` }},
 		{"UserInbox", "UserInbox", func(c *Client) (any, error) { return c.UserInbox(ctx(t), "nick", 1) },
 			`{"name":"nick","limit":1,"actor":"nick"}`,
 			future(`{"mail":[{"seq":8,"at":"2026-12-02T10:00:00Z","from":"yardmaster","to":"nick","text":"hi","read":false,"files":[{"hash":"h","type":"text/plain","bytes":2}]}],"unread":3,"last":8,"from":["yardmaster"]}`),
-			func(t *testing.T, got any) {
-				if b := got.(*Mailbox); b.Unread != 3 || b.Mail[0].Seq != 8 || b.Mail[0].Files[0].Hash != "h" {
-					t.Fatalf("inbox %+v", b)
-				}
-			}},
-		{"NudgeSession", "NudgeSession", func(c *Client) (any, error) {
-			return c.NudgeSession(ctx(t), Nudge{Target: "yd-1", Text: "go on", Interrupt: true})
-		}, `{"target":"yd-1","user":"","text":"go on","clear":false,"actor":"nick","interrupt":true}`,
-			future(`{"id":"n1","text":"go on","by":"nick","at":"2026-12-02T10:00:00Z","state":"pending","session":"s1","bead":"yd-1"}`),
-			func(t *testing.T, got any) {
-				if n := got.(*SessionNudge); n.ID != "n1" || n.Session != "s1" {
-					t.Fatalf("nudge %+v", n)
-				}
-			}},
+			func(g any) bool { b := g.(*Mailbox); return b.Unread == 3 && b.Mail[0].Seq == 8 && b.Mail[0].Files[0].Hash == "h" }},
+		{"AddNotedAs", "AddNotedAs", func(c *Client) (any, error) { return c.AddNotedAs(ctx(t), "yd-1", "go on", nil) },
+			`["yd-1","go on","nick","",null]`,
+			future(`{"seq":9,"kind":"note","author":"nick","text":"go on","at":"2026-12-02T10:00:00Z","notify":"s1"}`),
+			func(g any) bool { n := g.(*BeadNote); return n.Seq == 9 && n.Author == "nick" && n.Text == "go on" && n.Notify == "s1" }},
 		{"SessionScreen", "SessionScreen", func(c *Client) (any, error) { return c.SessionScreen(ctx(t), "neon") },
-			`{"session":"neon"}`, future(`{"screen":"hi"}`),
-			func(t *testing.T, got any) {
-				if got != "hi" {
-					t.Fatalf("screen %v", got)
-				}
-			}},
+			`{"session":"neon"}`, future(`{"screen":"hi"}`), func(g any) bool { return g == "hi" }},
 		{"InterruptSession", "InterruptSession", func(c *Client) (any, error) { return nil, c.InterruptSession(ctx(t), "neon") },
 			`{"session":"neon"}`, future(`{"sent":true}`), nil},
 		{"Mail", "Mail", func(c *Client) (any, error) {
@@ -221,11 +139,7 @@ func TestTypedCalls(t *testing.T) {
 		}, `{"to":"yardmaster","text":"hello","actor":"nick","files":[{"hash":"h1","name":"a.png"}]}`, ``, nil},
 		{"ReplyMail", "ReplyMail", func(c *Client) (any, error) { return c.ReplyMail(ctx(t), 8, "Friday.") },
 			`{"mail":8,"message":"Friday.","actor":"nick"}`, future(`{"to":"yardmaster","reply_to":8}`),
-			func(t *testing.T, got any) {
-				if r := got.(*RepliedMail); r.To != "yardmaster" || r.ReplyTo != 8 {
-					t.Fatalf("reply %+v", r)
-				}
-			}},
+			func(g any) bool { r := g.(*RepliedMail); return r.To == "yardmaster" && r.ReplyTo == 8 }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -244,8 +158,8 @@ func TestTypedCalls(t *testing.T) {
 				t.Fatalf("calls %+v, want one %s", calls, tc.method)
 			}
 			sameJSON(t, "request", calls[0].Body, tc.body)
-			if tc.check != nil {
-				tc.check(t, got)
+			if tc.ok != nil && !tc.ok(got) {
+				t.Fatalf("%s: got %+v", tc.name, got)
 			}
 		})
 	}

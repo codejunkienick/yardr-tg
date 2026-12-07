@@ -230,7 +230,7 @@ func (s *Service) verbs() map[string]handler {
 	return map[string]handler{
 		verbYardTab: s.tapYardTab, verbYardBead: s.tapYardBead, verbYardAct: s.tapYardAct,
 		verbYardConfirm: s.tapYardConfirm, verbYardNudge: s.tapYardNudge,
-		verbCrewList: s.tapCrewList, verbCrewOpen: s.tapCrewOpen, verbCrewPick: s.tapCrewPick, verbCrewForce: s.tapCrewForce,
+		verbCrewList: s.tapCrewList, verbCrewOpen: s.tapCrewOpen, verbCrewPick: s.tapCrewPick,
 		verbNudgeList: s.tapNudgeList, verbNudgePick: s.tapNudgePick, verbNudgeSend: s.tapNudgeSend,
 		verbNudgeWords: s.tapNudgeWords, verbNudgeCancel: s.tapNudgeCancel,
 		verbQuota: s.tapQuota, verbSidingFold: s.tapSidingFold, verbSidingLeave: s.tapSidingLeave,

@@ -3,8 +3,8 @@ package hubs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
-	"time"
 
 	"yardr-tg/internal/config"
 	"yardr-tg/internal/store"
@@ -12,14 +12,16 @@ import (
 	"yardr-tg/internal/yard"
 )
 
-// /crew verbs: subject is the crew member; a pick's guard is its pick id,
-// a Force's the operation id and generation, space-separated.
+// /crew verbs: subject is the crew member; a pick's guard is its pick id.
 const (
-	verbCrewList  = "crew.list"
-	verbCrewOpen  = "crew.open"
-	verbCrewPick  = "crew.pick"
-	verbCrewForce = "crew.force"
+	verbCrewList = "crew.list"
+	verbCrewOpen = "crew.open"
+	verbCrewPick = "crew.pick"
 )
+
+// handoffMail asks a running crew member to hand off after PutCrew updates
+// its config so the new model takes effect cleanly on restart.
+const handoffMail = "Model switched to %s · %s in crew config. Please hand off when ready so the new model takes effect on restart."
 
 // switchCrew is one switchable crew of the settings.
 type switchCrew struct {
@@ -59,16 +61,40 @@ func (c switchCrew) pick(id string) (config.SwitchPick, bool) {
 	return config.SwitchPick{}, false
 }
 
-// launchOf is what m runs, as kind · model; ok is false when the yard has
-// not recorded it.
-func launchOf(m *yard.CrewMember) (string, bool) {
-	if m.Launch == nil || (m.Launch.Kind == "" && m.Launch.Model == "") {
-		return "", false
+// crewKindModel returns m's launched or configured kind and model.
+func crewKindModel(m *yard.CrewMember) (kind, model string) {
+	if m.Launch != nil {
+		kind, model = m.Launch.Kind, m.Launch.Model
 	}
-	return m.Launch.Kind + " · " + m.Launch.Model, true
+	if kind == "" {
+		kind, _ = m.Config["kind"].(string)
+	}
+	if kind == "" {
+		kind = m.Kind
+	}
+	if model == "" {
+		model, _ = m.Config["model"].(string)
+	}
+	if model == "" {
+		model = m.Model
+	}
+	return kind, model
 }
 
-func pending(m *yard.CrewMember) bool { return m.Switch != nil && m.Switch.Unresolved }
+// launchOf formats m's kind and model; ok is false when neither is set.
+func launchOf(m *yard.CrewMember) (string, bool) {
+	kind, model := crewKindModel(m)
+	switch {
+	case kind != "" && model != "":
+		return kind + " · " + model, true
+	case model != "":
+		return model, true
+	case kind != "":
+		return kind, true
+	default:
+		return "", false
+	}
+}
 
 // crewOpen is /crew: the list, or the named crew's selector.
 func (s *Service) crewOpen(ctx context.Context, name string) view {
@@ -105,9 +131,6 @@ func (s *Service) crewList(ctx context.Context) view {
 			if m.ContextPct > 0 {
 				line += s.t("crew.picker.ctx", map[string]any{"pct": m.ContextPct})
 			}
-			if pending(m) {
-				line += s.t("crew.picker.pending", nil)
-			}
 			lines = append(lines, line)
 		}
 		v.rows = append(v.rows, []button{{text: c.label, verb: verbCrewOpen, subject: c.crew}})
@@ -134,8 +157,11 @@ func (s *Service) selector(ctx context.Context, c switchCrew, note string) view 
 		return v
 	}
 	var info []string
-	if _, ok := launchOf(m); ok {
-		info = append(info, s.t("switch.selector.current", map[string]any{"kind": m.Launch.Kind, "model": m.Launch.Model}))
+	kind, model := crewKindModel(m)
+	if kind != "" && model != "" {
+		info = append(info, s.t("switch.selector.current", map[string]any{"kind": kind, "model": model}))
+	} else if cur, ok := launchOf(m); ok {
+		info = append(info, s.t("switch.operation.current", map[string]any{"label": cur}))
 	} else {
 		info = append(info, s.t("switch.selector.current_unavailable", nil))
 	}
@@ -149,29 +175,13 @@ func (s *Service) selector(ctx context.Context, c switchCrew, note string) view 
 	default:
 		info = append(info, s.t("switch.selector.context_unavailable", nil))
 	}
-	if op := m.Switch; op != nil {
-		info = append(info, "", s.t("switch.operation.status", map[string]any{"state": op.State}),
-			s.t("switch.operation.target_launch", map[string]any{"kind": op.Target.Kind, "model": op.Target.Model}))
-		if k := "switch.operation." + op.State; s.cat.Has(k) {
-			info = append(info, s.t(k, nil))
-		}
-		if op.Deadline != nil && op.Unresolved {
-			info = append(info, s.t("switch.operation.waited", map[string]any{
-				"elapsed":  int(s.now().Sub(op.Deadline.Add(-yard.CrewSwitchWait*time.Second)) / time.Second),
-				"deadline": s.stamp(*op.Deadline)}))
-		}
-	}
 	v.lines = append(v.lines, "<pre>"+esc(strings.Join(info, "\n"))+"</pre>")
 	for _, p := range c.picks {
 		label := p.Label
-		if m.Launch != nil && m.Launch.Kind == p.Kind && m.Launch.Model == p.Model {
+		if kind == p.Kind && model == p.Model {
 			label = "✓ " + label
 		}
 		v.rows = append(v.rows, []button{{text: label, verb: verbCrewPick, subject: c.crew, guard: p.ID}})
-	}
-	if op := m.Switch; op != nil && op.Unresolved && op.Mode == "handoff" {
-		v.rows = append(v.rows, []button{{text: s.t("switch.button.force_apply", nil), verb: verbCrewForce,
-			subject: c.crew, guard: op.ID + " " + op.Generation}})
 	}
 	v.rows = append(v.rows, back)
 	return v
@@ -189,9 +199,9 @@ func (s *Service) tapCrewOpen(ctx context.Context, m *tg.Message, b store.CardBu
 	return s.redraw(ctx, m, s.selector(ctx, c, ""), "")
 }
 
-// tapCrewPick admits a switch of the crew to the pick tapped, at the
-// revision and session generation read now: the pick is checked against
-// the settings and the crew's live state, nothing else the card showed.
+// tapCrewPick saves the pick's kind, model, args (and optional env_file)
+// onto the crew member via stock PutCrew, then mails a running crew member
+// to hand off cleanly so the new model takes effect on restart.
 func (s *Service) tapCrewPick(ctx context.Context, m *tg.Message, b store.CardButton) (string, bool) {
 	c, ok := s.crewNamed(b.CardID)
 	if !ok {
@@ -203,58 +213,42 @@ func (s *Service) tapCrewPick(ctx context.Context, m *tg.Message, b store.CardBu
 	}
 	cctx, cancel := timeout(ctx, c.timeout)
 	defer cancel()
-	if v, err := s.yard.CrewSwitchCapabilities(cctx); err != nil || v < 1 {
-		return s.t("switch.notice.model_unavailable", nil), true
+	sets := map[string]any{
+		"kind":  p.Kind,
+		"model": p.Model,
+		"args":  append([]string{}, p.Args...),
 	}
-	live, err := s.yard.GetCrew(cctx, c.crew)
-	if err != nil {
-		return s.t("switch.notice.unavailable", nil), false
-	}
-	if op := live.Switch; op != nil && op.Unresolved {
-		notice := "switch.notice.pending_different"
-		if op.Target.Kind == p.Kind && op.Target.Model == p.Model {
-			notice = "switch.notice.already_recorded"
-		}
-		return s.redraw(ctx, m, s.selector(ctx, c, ""), s.t(notice, nil))
-	}
-	target := yard.CrewSwitchTarget{Kind: p.Kind, Model: p.Model, Args: append([]string{}, p.Args...)}
 	if p.EnvFile != "" {
-		target.EnvFile = &p.EnvFile
+		sets["env_file"] = p.EnvFile
 	}
-	// The request id is the button's: a second tap replays the receipt.
-	res, err := s.yard.RequestCrewSwitch(cctx, yard.CrewSwitchRequest{RequestID: "tg-switch-" + b.Token, Crew: c.crew,
-		Revision: live.Revision, SessionGeneration: live.Generation, Target: target, WaitSeconds: yard.CrewSwitchWait})
-	return s.switched(ctx, m, c, res, err, "switch.notice.switch_requested", "switch.notice.out_of_date_config")
+	updated, err := s.yard.CrewSet(cctx, c.crew, sets, nil)
+	if err != nil {
+		return s.switchedErr(ctx, m, c, err)
+	}
+	notice := s.t("switch.notice.saved_restart", map[string]any{"label": p.Label})
+	if updated != nil && updated.Enabled && updated.State == "running" {
+		if merr := s.yard.Mail(cctx, c.crew, fmt.Sprintf(handoffMail, p.Kind, p.Model), nil); merr != nil {
+			s.log.Warn("hubs: crew handoff mail failed", "crew", c.crew, "err", merr)
+		} else {
+			notice = s.t("switch.notice.saved_handoff", map[string]any{"label": p.Label})
+		}
+	}
+	return s.redraw(ctx, m, s.selector(ctx, c, ""), notice)
 }
 
-func (s *Service) tapCrewForce(ctx context.Context, m *tg.Message, b store.CardButton) (string, bool) {
-	c, ok := s.crewNamed(b.CardID)
-	op, gen, _ := strings.Cut(b.Guard, " ")
-	if !ok || op == "" || gen == "" {
-		return s.t("switch.notice.force_out_of_date", nil), false
-	}
-	cctx, cancel := timeout(ctx, c.timeout)
-	defer cancel()
-	res, err := s.yard.ForceCrewSwitch(cctx, "tg-force-"+b.Token, op, gen)
-	return s.switched(ctx, m, c, res, err, "switch.notice.force_apply_requested", "switch.notice.force_out_of_date")
-}
-
-// switched redraws crew c's selector after a switch write, with its notice.
-func (s *Service) switched(ctx context.Context, m *tg.Message, c switchCrew, res *yard.CrewSwitchReceipt, err error, done, stale string) (string, bool) {
+// switchedErr redraws crew c's selector after a failed PutCrew write.
+func (s *Service) switchedErr(ctx context.Context, m *tg.Message, c switchCrew, err error) (string, bool) {
 	var refused *yard.CallError
-	notice := s.t(done, nil)
+	var notice string
 	switch {
-	case err == nil && res.Existing:
-		notice = s.t("switch.notice.already_recorded", nil)
-	case err == nil:
 	case errors.Is(err, yard.ErrConflict):
-		notice = s.t(stale, nil)
+		notice = s.t("switch.notice.out_of_date_config", nil)
 	case errors.Is(err, yard.ErrUnavailable), errors.Is(err, yard.ErrReplacing):
 		notice = s.t("switch.notice.unavailable", nil)
 	case errors.As(err, &refused):
 		notice = s.t("switch.operation.refused", nil)
 	default:
-		// It may have been admitted: read again, never asked again.
+		// It may have been written: read again, never written again.
 		s.log.Warn("hubs: crew switch uncertain", "crew", c.crew, "err", err)
 		notice = s.t("switch.notice.unknown_outcome", nil)
 	}

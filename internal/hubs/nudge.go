@@ -15,7 +15,7 @@ import (
 )
 
 // /nudge verbs: subject is the target (a crew member or a session id),
-// guard its kind (kindCrew, kindSession).
+// guard is kindCrew ("crew") or "session:<bead>".
 const (
 	verbNudgeList   = "nudge.list"
 	verbNudgePick   = "nudge.pick"
@@ -41,22 +41,29 @@ const (
 // target is one nudgeable session.
 type target struct {
 	id      string
+	bead    string
 	session bool
 	title   string
 }
 
 func (s *Service) targetOf(b store.CardButton) target {
+	if bead, ok := strings.CutPrefix(b.Guard, kindSession+":"); ok {
+		return target{id: b.CardID, bead: bead, session: true, title: s.t("nudge.title.session", map[string]any{"target": b.CardID})}
+	}
 	if b.Guard == kindSession {
 		return target{id: b.CardID, session: true, title: s.t("nudge.title.session", map[string]any{"target": b.CardID})}
 	}
 	return target{id: b.CardID, title: s.t("nudge.title.crew", map[string]any{"target": b.CardID})}
 }
 
-func (t target) kind() string {
-	if t.session {
-		return kindSession
+func (t target) guard() string {
+	if !t.session {
+		return kindCrew
 	}
-	return kindCrew
+	if t.bead != "" {
+		return kindSession + ":" + t.bead
+	}
+	return kindSession
 }
 
 // nudgePicker lists the live crew sessions, then the running bead sessions
@@ -85,14 +92,14 @@ func (s *Service) nudgePicker(ctx context.Context) view {
 	}
 	sort.SliceStable(sessions, func(i, j int) bool { return sessions[i].StartedAt.After(sessions[j].StartedAt) })
 	for _, ss := range sessions {
-		if ss.Kind == "" {
-			continue // no agent's pane to type into
+		if ss.Kind == "" || ss.Bead == "" {
+			continue // no agent's pane to notify
 		}
 		key := "nudge.picker.session"
 		if ss.Stage == "" {
 			key = "nudge.picker.session_no_stage"
 		}
-		rows = append(rows, row{s.t(key, map[string]any{"bead": ss.Bead, "stage": ss.Stage, "kind": ss.Kind}), ss.ID, kindSession})
+		rows = append(rows, row{s.t(key, map[string]any{"bead": ss.Bead, "stage": ss.Stage, "kind": ss.Kind}), ss.ID, kindSession + ":" + ss.Bead})
 	}
 	if len(rows) == 0 {
 		v.lines = append(v.lines, esc(s.t("nudge.picker.empty", nil)))
@@ -114,13 +121,35 @@ func (s *Service) nudgeChoice(t target, note string) view {
 	if note != "" {
 		v.lines = append(v.lines, esc(note))
 	}
-	v.lines = append(v.lines, esc(s.t("nudge.confirm.interrupt_line", nil)), "<pre>"+esc(DefaultNudge)+"</pre>")
+	lineKey := "nudge.confirm.crew_line"
+	if t.session {
+		lineKey = "nudge.confirm.session_line"
+	}
+	v.lines = append(v.lines, esc(s.t(lineKey, nil)), "<pre>"+esc(DefaultNudge)+"</pre>")
 	b := func(key, verb string) []button {
-		return []button{{text: s.t(key, nil), verb: verb, subject: t.id, guard: t.kind()}}
+		return []button{{text: s.t(key, nil), verb: verb, subject: t.id, guard: t.guard()}}
 	}
 	v.rows = [][]button{b("nudge.button.send_default", verbNudgeSend), b("nudge.button.type_message", verbNudgeWords),
 		b("nudge.button.other_member", verbNudgeList), b("nudge.button.cancel", verbNudgeCancel)}
 	return v
+}
+
+// liveSessionBead returns t's bead when session t.id is still running on it
+// (or on any bead for a legacy button with t.bead == ""), or "" when not.
+func (s *Service) liveSessionBead(ctx context.Context, t target) (string, error) {
+	running, err := s.yard.ListSessions(ctx, yard.SessionFilter{Bead: t.bead, Running: true})
+	if errors.Is(err, yard.ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	for _, ss := range running {
+		if ss.ID == t.id && ss.Bead != "" && (t.bead == "" || ss.Bead == t.bead) {
+			return ss.Bead, nil
+		}
+	}
+	return "", nil
 }
 
 // live reports whether t still has a live session to type into.
@@ -132,8 +161,8 @@ func (s *Service) live(ctx context.Context, t target) (bool, error) {
 		}
 		return err == nil && m.Enabled && m.State == "running", err
 	}
-	running, err := s.yard.ListSessions(ctx, yard.SessionFilter{Running: true})
-	return err == nil && hasSession(running, t.id), err
+	bead, err := s.liveSessionBead(ctx, t)
+	return bead != "", err
 }
 
 func (s *Service) tapNudgeList(ctx context.Context, m *tg.Message, _ store.CardButton) (string, bool) {
@@ -156,7 +185,7 @@ func (s *Service) tapNudgeWords(ctx context.Context, m *tg.Message, b store.Card
 	t := s.targetOf(b)
 	v := view{lines: []string{bold(s.t("nudge.card.heading", map[string]any{"title": t.title})),
 		esc(s.t("nudge.choice.words_prompt", nil))},
-		rows: [][]button{{{text: s.t("nudge.button.cancel", nil), verb: verbNudgeCancel, subject: t.id, guard: t.kind()}}}}
+		rows: [][]button{{{text: s.t("nudge.button.cancel", nil), verb: verbNudgeCancel, subject: t.id, guard: t.guard()}}}}
 	return s.redraw(ctx, m, v, s.t("nudge.reply.words", nil))
 }
 
@@ -171,18 +200,33 @@ func (s *Service) tapNudgeSend(ctx context.Context, m *tg.Message, b store.CardB
 	return notice, false
 }
 
-// nudge asks the yard to type words into t's pane, interrupting a working
-// agent and clearing its input first, and draws the card it was asked on
-// as asked. ok is false when nothing was asked: the card stands.
+// nudge delivers words to t using stock yardr RPCs: Mail for a crew member
+// (which the daemon nudges the crew's pane with when idle) or AddNotedAs on
+// the bead for an active bead session (which wakes/notifies the session when
+// idle). ok is false when nothing was recorded: the card stands.
 func (s *Service) nudge(ctx context.Context, card *tg.Message, t target, words string) (notice string, ok bool) {
-	_, err := s.yard.NudgeSession(ctx, yard.Nudge{Target: t.id, Text: words, Clear: true, Interrupt: true})
+	var err error
+	var bead string
+	var noted *yard.BeadNote
+	if !t.session {
+		err = s.yard.Mail(ctx, t.id, words, nil)
+	} else {
+		bead, err = s.liveSessionBead(ctx, t)
+		if err != nil {
+			var refused *yard.CallError
+			if !errors.Is(err, yard.ErrUnavailable) && !errors.Is(err, yard.ErrReplacing) && errors.As(err, &refused) {
+				return s.t("nudge.notice.refused", nil), false
+			}
+			return s.t("nudge.notice.unavailable", nil), false
+		}
+		if bead == "" {
+			return s.t("nudge.notice.no_such_kind", map[string]any{"kind": t.title}), false
+		}
+		noted, err = s.yard.AddNotedAs(ctx, bead, words, nil)
+	}
 	var refused *yard.CallError
 	switch {
 	case err == nil:
-	case errors.Is(err, yard.ErrNoMethod):
-		return s.t("nudge.notice.no_support", nil), false
-	case errors.Is(err, yard.ErrConflict):
-		return s.t("nudge.notice.standing", nil), false
 	case errors.Is(err, yard.ErrNotFound):
 		return s.t("nudge.notice.no_such", map[string]any{"target": t.id}), false
 	case errors.Is(err, yard.ErrUnavailable), errors.Is(err, yard.ErrReplacing):
@@ -190,17 +234,29 @@ func (s *Service) nudge(ctx context.Context, card *tg.Message, t target, words s
 	case errors.As(err, &refused):
 		return s.t("nudge.notice.refused", nil), false
 	default:
-		// It may have been asked: never asked again from here.
+		// It may have been recorded: never asked again from here.
 		s.log.Warn("hubs: nudge uncertain", "err", err)
 		notice = s.t("nudge.notice.uncertain", nil)
 	}
+	showTail := true
 	if notice == "" {
-		notice = s.t("nudge.notice.requested", nil)
+		switch {
+		case !t.session || (noted != nil && noted.Notify == t.id):
+			notice = s.t("nudge.notice.requested", nil)
+		case noted != nil && noted.Notify != "":
+			notice = s.t("nudge.notice.note_recorded_other_session", map[string]any{"bead": bead, "target": t.id, "notify": noted.Notify})
+			showTail = false
+		default:
+			notice = s.t("nudge.notice.note_recorded_no_session", map[string]any{"bead": bead, "target": t.id})
+			showTail = false
+		}
 	}
 	v := view{lines: []string{bold(s.t("nudge.card.heading", map[string]any{"title": t.title})),
 		"<pre>" + esc(words) + "</pre>", esc(notice)}}
-	if tail := s.paneTail(ctx, t.id); tail != "" {
-		v.lines = append(v.lines, "<pre>"+tail+"</pre>")
+	if showTail {
+		if tail := s.paneTail(ctx, t.id); tail != "" {
+			v.lines = append(v.lines, "<pre>"+tail+"</pre>")
+		}
 	}
 	if _, err := s.show(ctx, card, v); err != nil {
 		s.log.Warn("hubs: nudge card redraw", "err", err)

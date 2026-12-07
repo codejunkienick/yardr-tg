@@ -498,23 +498,14 @@ func (s *Service) beadWrite(ctx context.Context, m *tg.Message, id, revision str
 
 func (s *Service) tapYardNudge(ctx context.Context, m *tg.Message, b store.CardButton) (string, bool) {
 	tab := s.backTab(ctx, m)
-	live, err := s.yard.ListSessions(ctx, yard.SessionFilter{Bead: b.CardID, Running: true})
-	if err != nil || !hasSession(live, b.Guard) {
+	t := target{id: b.Guard, bead: b.CardID, session: true, title: s.t("nudge.title.session", map[string]any{"target": b.Guard})}
+	if bead, err := s.liveSessionBead(ctx, t); err != nil || bead != b.CardID {
 		return s.inspect(ctx, m, b.CardID, tab, s.t("yard.bead.toast.stale", nil))
 	}
-	v := s.nudgeChoice(target{id: b.Guard, session: true, title: s.t("nudge.title.session", map[string]any{"target": b.Guard})}, "")
+	v := s.nudgeChoice(t, "")
 	if err := s.send(ctx, m.Chat.ID, m.MessageThreadID, m.MessageID, v); err != nil {
 		s.log.Warn("hubs: nudge card not sent", "err", err)
 		return s.t("yard.toast.edit_failed", nil), false
 	}
 	return s.t("yard.bead.toast.nudge_opened", nil), false
-}
-
-func hasSession(list []yard.Session, id string) bool {
-	for _, ss := range list {
-		if ss.ID == id {
-			return true
-		}
-	}
-	return false
 }

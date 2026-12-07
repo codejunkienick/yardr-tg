@@ -125,6 +125,7 @@ type BeadNote struct {
 	Text   string    `json:"text"`
 	At     time.Time `json:"at"`
 	Via    string    `json:"via,omitempty"`
+	Notify string    `json:"notify,omitempty"`
 	Files  []BlobRef `json:"files,omitempty"`
 }
 
@@ -200,7 +201,6 @@ type Session struct {
 	Stopped     bool           `json:"stopped"`
 	StartedAt   time.Time      `json:"started_at"`
 	EndedAt     *time.Time     `json:"ended_at,omitempty"`
-	Nudge       *NudgeRequest  `json:"nudge,omitempty"`
 	Train       string         `json:"train,omitempty"`
 	Originator  string         `json:"originator,omitempty"`
 	Login       string         `json:"login,omitempty"`
@@ -271,7 +271,6 @@ type CrewMember struct {
 	StartedAt     *time.Time     `json:"started_at,omitempty"`
 	Failures      int            `json:"failures,omitempty"`
 	RetryAfter    *time.Time     `json:"retry_after,omitempty"`
-	Nudge         *NudgeRequest  `json:"nudge,omitempty"`
 	ContextPct    int            `json:"context_pct,omitempty"`
 	ContextWindow int            `json:"context_window,omitempty"`
 	ContextAt     *time.Time     `json:"context_at,omitempty"`
@@ -283,41 +282,6 @@ type CrewMember struct {
 	LoginLed    bool        `json:"login_led,omitempty"`
 
 	Conversations json.RawMessage `json:"conversations,omitempty"`
-	Switch        *CrewSwitch     `json:"switch,omitempty"`
-}
-
-// NudgeRequest is a nudge waiting on, or taken by, a session.
-type NudgeRequest struct {
-	ID         string     `json:"id"`
-	Text       string     `json:"text"`
-	Clear      bool       `json:"clear,omitempty"`
-	Interrupt  bool       `json:"interrupt,omitempty"`
-	By         string     `json:"by"`
-	At         time.Time  `json:"at"`
-	Ask        uint64     `json:"ask,omitempty"`
-	State      string     `json:"state"`
-	Boot       string     `json:"boot,omitempty"`
-	ClaimedAt  *time.Time `json:"claimed_at,omitempty"`
-	Generation string     `json:"session_generation,omitempty"`
-}
-
-// Nudge is what NudgeSession sends: Target is a session, bead or crew
-// member; User the crew member's user where it runs per user.
-type Nudge struct {
-	Target    string
-	User      string
-	Text      string
-	Clear     bool
-	Interrupt bool
-}
-
-// SessionNudge is the nudge NudgeSession recorded, and whom it is for.
-type SessionNudge struct {
-	NudgeRequest
-	Session string `json:"session,omitempty"`
-	Bead    string `json:"bead,omitempty"`
-	Crew    string `json:"crew,omitempty"`
-	User    string `json:"user,omitempty"`
 }
 
 // Peer is a linked yard.
@@ -461,47 +425,6 @@ type CrewLaunch struct {
 	Kind   string `json:"kind,omitempty"`
 	Model  string `json:"model,omitempty"`
 	Effort string `json:"effort,omitempty"`
-}
-
-// CrewSwitchTarget is the pick a crew switch saves: EnvFile nil keeps the
-// crew member's, "" removes it.
-type CrewSwitchTarget struct {
-	Kind    string   `json:"kind"`
-	Model   string   `json:"model"`
-	Args    []string `json:"args"`
-	EnvFile *string  `json:"env_file,omitempty"`
-}
-
-// CrewSwitchRequest is RequestCrewSwitch's req; WaitSeconds is 600.
-type CrewSwitchRequest struct {
-	RequestID         string           `json:"request_id"`
-	Crew              string           `json:"crew"`
-	Revision          string           `json:"revision"`
-	SessionGeneration string           `json:"session_generation"`
-	Target            CrewSwitchTarget `json:"target"`
-	WaitSeconds       int              `json:"wait_seconds"`
-}
-
-// CrewSwitchWait is the handoff wait the yard requires.
-const CrewSwitchWait = 600
-
-// CrewSwitchReceipt is a switch request's or force action's durable receipt.
-type CrewSwitchReceipt struct {
-	RequestID string     `json:"request_id"`
-	Existing  bool       `json:"existing"`
-	Operation CrewSwitch `json:"operation"`
-}
-
-// CrewSwitch is one switch operation.
-type CrewSwitch struct {
-	ID         string     `json:"id"`
-	Generation string     `json:"generation"`
-	Crew       string     `json:"crew"`
-	Target     CrewLaunch `json:"target"`
-	Mode       string     `json:"mode"`
-	State      string     `json:"state"`
-	Unresolved bool       `json:"unresolved"`
-	Deadline   *time.Time `json:"deadline,omitempty"`
 }
 
 // FlowsBoard is the flows view (Flows): each depot's flows and stages.

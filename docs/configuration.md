@@ -83,7 +83,7 @@ A matching depot or asker is enough for either mode. Each configured list must c
 - **Reactions, pins, typing and read states.** `/v1/react` sets an agent's own reaction (`seen`/`done` alias the `[reactions]` emoji, `none` clears); nothing reacts on its own. With `read`, the bridge follows the yard's event stream (landed → read → done), and `nudge_after` offers a nudge for a message left unread. `[typing]` shows typing while the crew works on one. The status pin shows the topic crew's context usage when available. `/v1/pin` keeps named pin slots.
 - **Operator hubs** (with `[yardr] home` + `operator`):
   - `/yard` — a tabbed yard status hub with bead controls, re-read from the yard on every open and tap.
-  - `/crew` — switch a crew's model live from `[yardr.switch_model]` / `[[yardr.switch_crews]]` picks.
+  - `/crew` — switch a crew's model from `[yardr.switch_model]` / `[[yardr.switch_crews]]` picks (saves crew config and mails a handoff notice).
   - `/nudge` — pick a session and nudge it.
   - `/quota` — quota windows from the yard's native `Limits` call (`[yardr.quota]`).
 - **Native cards and `/decide`** (with `[yardr] cards = true`). Cards are drawn from the yard's own card JSON, with no per-kind list: asks, stage asks, runs, setup and secret requests, depot pushes, identity and pairing cards, moves, previews and outcomes all go through one renderer. Weighty actions take a second **Confirm** tap (or a reply with the ask's number) within 60 s, and every write is an `ActCard` carrying the guard (turn, held count, revision) the card was drawn at. `cards_push` (true by default with `cards = true`, `false` for pull-only `/decide`) posts new cards unprompted, optionally into `cards_push_topic`.

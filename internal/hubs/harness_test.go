@@ -108,6 +108,17 @@ func (h *harness) tapAs(from, msg int64, data string) string {
 
 func (h *harness) tap(msg int64, label string) string { return h.tapAs(userID, msg, h.button(label)) }
 
+func (h *harness) reply(to int64, text string) (bool, string) {
+	h.t.Helper()
+	handled, err := h.s.HandleReply(h.ctx(), &tg.Message{MessageID: 50, From: &tg.User{ID: userID},
+		Chat: tg.Chat{ID: chatID, Type: "private"}, Text: text, ReplyToMessage: &tg.Message{MessageID: to}})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	sent := h.tg.Called("sendMessage")
+	return handled, sent[len(sent)-1].Params.Text
+}
+
 func (h *harness) contains(text string, want ...string) {
 	h.t.Helper()
 	for _, w := range want {

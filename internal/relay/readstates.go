@@ -19,7 +19,7 @@ import (
 const (
 	offerEvery  = 5 * time.Second
 	offerPrefix = "rs1:"
-	// offerLine is what a nudge from an offer types to the crew member.
+	// offerLine is what a nudge from an offer mails to the crew member.
 	offerLine = "yardr: Telegram message (event %d) waits unread; read with yardr inbox."
 )
 
@@ -289,7 +289,7 @@ func (rs *ReadStates) nudge(ctx context.Context, q *tg.CallbackQuery) string {
 	if err != nil || !ok || row.Offer != store.OfferOffered || row.OfferMessageID != q.Message.MessageID {
 		return t("nudge.notice.stale_button", nil)
 	}
-	_, err = rs.yard.NudgeSession(ctx, yard.Nudge{Target: row.Crew, Text: fmt.Sprintf(offerLine, row.Seq)})
+	err = rs.yard.Mail(ctx, row.Crew, fmt.Sprintf(offerLine, row.Seq), nil)
 	var ce *yard.CallError
 	switch {
 	case errors.Is(err, yard.ErrUnavailable) || errors.Is(err, yard.ErrReplacing):

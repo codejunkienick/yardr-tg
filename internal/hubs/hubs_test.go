@@ -142,24 +142,16 @@ func TestYardRowsEscapeFreshSpan(t *testing.T) {
 	}
 }
 
-// crewMember is the yardmaster as GetCrew answers it.
-func crewMember(rev, gen string, sw map[string]any) map[string]any {
-	m := map[string]any{"name": "yardmaster", "enabled": true, "state": "running", "status": "idle", "revision": rev,
-		"session_generation": gen, "launch": map[string]any{"kind": "claude", "model": "opus"}, "context_pct": 40,
-		"some_later_field": map[string]any{"x": 1}}
-	if sw != nil {
-		m["switch"] = sw
-	}
-	return m
+// crewMember is the yardmaster as stock GetCrew answers it.
+func crewMember(rev, state string) map[string]any {
+	return map[string]any{"name": "yardmaster", "enabled": true, "state": state, "status": "idle", "revision": rev,
+		"kind": "claude", "model": "opus", "config": map[string]any{"kind": "claude", "model": "opus", "prompt": "/p"},
+		"context_pct": 40, "some_later_field": map[string]any{"x": 1}}
 }
 
-// TestCrewPickReadsTheCrewLive is the frozen-snapshot regression: a pick
-// switches at the revision and session the yard has at the tap, not at the
-// draw.
-func TestCrewPickReadsTheCrewLive(t *testing.T) {
+func TestCrewPickSavesViaPutCrewAndMailsHandoff(t *testing.T) {
 	h := newHarness(t, nil)
-	h.y.Result("CrewSwitchCapabilities", map[string]any{"crew_handoff_switch": 1})
-	h.y.Result("GetCrew", crewMember("r1", "g1", nil))
+	h.y.Result("GetCrew", crewMember("r1", "running"))
 	// A plain notice carries the bridge's prefix; a hub panel never does.
 	h.command("crew", "nobody")
 	if got := h.text(); got != "⚙️ Yard: Unknown crew nobody; switchable: yardmaster." {
@@ -173,108 +165,137 @@ func TestCrewPickReadsTheCrewLive(t *testing.T) {
 	h.contains(h.text(), "Current: claude · opus")
 	h.button("✓ Opus")
 
-	h.y.Result("GetCrew", crewMember("r2", "g2", nil))
-	h.y.Result("RequestCrewSwitch", map[string]any{"request_id": "x", "operation": map[string]any{"id": "op1"}})
-	if got := h.tap(msg, "Sonnet"); got != "Switch requested; please wait for the handoff." {
+	h.y.Result("PutCrew", crewMember("r2", "running"))
+	h.y.Result("Mail", map[string]any{})
+	if got := h.tap(msg, "Sonnet"); got != "Saved Sonnet; handoff mail sent." {
 		t.Fatalf("pick: %q", got)
 	}
-	reqs := h.called("RequestCrewSwitch")
-	if len(reqs) != 1 {
-		t.Fatalf("RequestCrewSwitch %v", reqs)
+	puts := h.called("PutCrew")
+	if len(puts) != 1 {
+		t.Fatalf("PutCrew %v", puts)
 	}
-	h.contains(reqs[0], `"revision":"r2"`, `"session_generation":"g2"`, `"args":["--x"]`, `"wait_seconds":600`,
-		`"request_id":"tg-switch-`, `"actor":"nick"`)
+	h.contains(puts[0], `"model":"sonnet"`, `"kind":"claude"`, `"args":["--x"]`, `"prompt":"/p"`, `"some_later_field":{"x":1}`, `"nick"`)
+	if mails := h.called("Mail"); len(mails) != 1 || !strings.Contains(mails[0], `"to":"yardmaster"`) || !strings.Contains(mails[0], "claude · sonnet") {
+		t.Fatalf("Mail %v", mails)
+	}
 
-	// A switch the yard holds unresolved refuses another pick, and offers Force.
-	h.y.Result("GetCrew", crewMember("r3", "g2", map[string]any{"id": "op1", "generation": "og", "mode": "handoff",
-		"state": "waiting", "unresolved": true, "target": map[string]any{"kind": "claude", "model": "sonnet"}}))
-	if got := h.tap(msg, "Opus"); got != "A switch is already pending; a different pick is refused." {
-		t.Fatalf("second pick: %q", got)
+	// A stopped crew saves via PutCrew without sending handoff mail.
+	h.y.Result("GetCrew", crewMember("r2", "stopped"))
+	h.y.Result("PutCrew", crewMember("r3", "stopped"))
+	if got := h.tap(msg, "Opus"); got != "Saved Opus; takes effect on next restart." {
+		t.Fatalf("stopped pick: %q", got)
 	}
-	h.y.Result("ForceCrewSwitch", map[string]any{"existing": true, "operation": map[string]any{"id": "op1", "mode": "force"}})
-	if got := h.tap(msg, "Force apply"); got != "That tap is already recorded; nothing retried." {
-		t.Fatalf("force: %q", got)
+	// A PutCrew refusal sends no handoff mail.
+	h.y.Refuse("PutCrew", "error")
+	if got := h.tap(msg, "Sonnet"); got != "Switch refused." {
+		t.Fatalf("refused pick: %q", got)
 	}
-	if got := h.called("ForceCrewSwitch"); len(got) != 1 || !strings.Contains(got[0], `"generation":"og","operation_id":"op1"`) {
-		t.Fatalf("ForceCrewSwitch %v", got)
+	if len(h.called("Mail")) != 1 {
+		t.Fatalf("unexpected extra Mail: %v", h.called("Mail"))
 	}
-	if len(h.called("RequestCrewSwitch")) != 1 {
-		t.Fatal("a pick under a pending switch was asked of the yard")
-	}
+}
+
+func liveSession(id string) map[string]any {
+	return map[string]any{"id": id, "bead": "yt-1", "stage": "new", "kind": "claude", "state": "running", "started_at": "2026-12-03T09:00:00Z"}
 }
 
 func TestNudgeByButtonAndReply(t *testing.T) {
 	h := newHarness(t, nil)
-	h.y.Result("Crew", []any{crewMember("r", "g", nil)})
-	h.y.Result("GetCrew", crewMember("r", "g", nil))
-	h.y.Result("ListSessions", []any{map[string]any{"id": "s1", "bead": "yt-1", "stage": "new", "kind": "claude",
-		"state": "running", "started_at": "2026-12-03T09:00:00Z"}})
-	h.y.Result("NudgeSession", map[string]any{"id": "n1", "state": "asked"})
-	msg := h.command("nudge", "")
-	h.button("yardmaster · idle")
-	h.tap(msg, "yt-1 · new · claude")
-	h.contains(h.text(), "Nudge session s1?")
-	if got := h.tap(msg, "Send default"); got != "Nudge requested; waiting for the daemon." {
-		t.Fatalf("send: %q", got)
+	h.y.Result("Crew", []any{crewMember("r", "running")})
+	h.y.Result("GetCrew", crewMember("r", "running"))
+	h.y.Result("Depots", []any{})
+	h.y.Result("GetBead", map[string]any{"id": "yt-1", "title": "Fix", "stage": "new", "status": "open", "revision": "r1", "labels": []string{}})
+	h.y.Result("Bead", map[string]any{"notes": []any{}})
+	h.y.Result("SessionScreen", map[string]string{"screen": "pane-line"})
+	for i, tc := range []struct {
+		viaYard, byReply bool
+		after            []any
+		notify, want     string
+		delta            int
+	}{
+		{false, false, []any{liveSession("s1")}, "s1", "Nudge requested; waiting for the daemon.", 1},
+		{true, false, []any{liveSession("s1")}, "s1", "Nudge requested; waiting for the daemon.", 1},
+		{false, false, []any{liveSession("s2")}, "", "No such session s1 now; nothing nudged.", 0},
+		{true, false, []any{}, "", "No such session s1 now; nothing nudged.", 0},
+		{false, false, []any{liveSession("s1")}, "s2", "Note recorded on yt-1; s1 handed off, so session s2 will be notified instead.", 1},
+		{true, true, []any{liveSession("s1")}, "", "Note recorded on yt-1, but s1 had ended; no session was notified.", 1},
+	} {
+		h.y.Result("ListSessions", []any{liveSession("s1")})
+		h.y.Result("AddNotedAs", map[string]any{"seq": 1, "kind": "note", "author": "nick", "text": DefaultNudge, "notify": tc.notify})
+		var c int64
+		if tc.viaYard {
+			ym := h.command("yard", "")
+			h.tap(ym, "yt-1")
+			if got := h.tap(ym, "Nudge"); got != "Nudge card opened" {
+				t.Fatalf("yard nudge: %q", got)
+			}
+			c = h.tg.Last().ID
+		} else {
+			c = h.command("nudge", "")
+			h.button("yardmaster · idle")
+			h.tap(c, "yt-1 · new · claude")
+			h.contains(h.text(), "Nudge session s1?", "Adds a note to the bead")
+		}
+		h.y.Result("ListSessions", tc.after)
+		before := len(h.called("AddNotedAs"))
+		if tc.byReply {
+			h.tap(c, "Type a message")
+			if ok, _ := h.reply(c, "go on"); !ok {
+				t.Fatalf("case %d reply not handled", i)
+			}
+			h.contains(h.text(), tc.want)
+		} else if got := h.tap(c, "Send default"); got != tc.want {
+			t.Fatalf("case %d: got %q want %q", i, got, tc.want)
+		}
+		if got := h.called("AddNotedAs"); len(got)-before != tc.delta || (i == 0 && got[0] != `["yt-1","`+DefaultNudge+`","nick","",null]`) {
+			t.Fatalf("case %d AddNotedAs %v", i, got)
+		}
+		if tc.delta == 0 {
+			if _, n := h.reply(c, "go on"); n != "⚙️ Yard: "+tc.want || len(h.called("AddNotedAs")) != before {
+				t.Fatalf("case %d stale reply: %q", i, n)
+			}
+		} else if tc.notify != "s1" && (strings.Contains(h.text(), "Nudge requested") || strings.Contains(h.text(), "pane-line")) {
+			t.Fatalf("case %d card: %s", i, h.text())
+		}
 	}
-	if got := h.called("NudgeSession"); len(got) != 1 || got[0] !=
-		`{"actor":"nick","clear":true,"interrupt":true,"target":"s1","text":"`+DefaultNudge+`","user":""}` {
-		t.Fatalf("NudgeSession %v", got)
-	}
-
 	card := h.command("nudge", "")
 	h.tap(card, "yardmaster")
-	reply := func(to int64, text string) (bool, string) {
-		m := &tg.Message{MessageID: 50, From: &tg.User{ID: userID}, Chat: tg.Chat{ID: chatID, Type: "private"}, Text: text,
-			ReplyToMessage: &tg.Message{MessageID: to}}
-		handled, err := h.s.HandleReply(h.ctx(), m)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sent := h.tg.Called("sendMessage")
-		return handled, sent[len(sent)-1].Params.Text
-	}
-	if handled, _ := reply(card+100, "go on"); handled {
+	h.contains(h.text(), "Sends mail to this crew member")
+	h.y.Refuse("Mail", "error")
+	if ok, _ := h.reply(card+100, "go on"); ok {
 		t.Fatal("a reply to no nudge card was taken")
 	}
-	if _, notice := reply(card, "go\x07on"); notice != "⚙️ Yard: Words are one line with no control characters. Nothing nudged." {
-		t.Fatalf("control words: %q", notice)
+	if _, n := h.reply(card, "go\x07on"); n != "⚙️ Yard: Words are one line with no control characters. Nothing nudged." {
+		t.Fatalf("control words: %q", n)
 	}
-	h.y.Refuse("NudgeSession", "conflict")
-	if _, notice := reply(card, "go on"); notice != "⚙️ Yard: Another nudge stands already; nothing nudged." {
-		t.Fatalf("standing: %q", notice)
+	if _, n := h.reply(card, "go on"); n != "⚙️ Yard: The yard refused this nudge; nothing nudged." {
+		t.Fatalf("refused: %q", n)
 	}
-	got := h.called("NudgeSession")
-	if len(got) != 2 || !strings.Contains(got[1], `"target":"yardmaster","text":"go on"`) {
-		t.Fatalf("NudgeSession %v", got)
+	if got := h.called("Mail"); len(got) != 1 || !strings.Contains(got[0], `"to":"yardmaster"`) || !strings.Contains(got[0], `"text":"go on"`) {
+		t.Fatalf("Mail %v", got)
 	}
 }
 
 func TestNudgeConfirmationShowsPaneTail(t *testing.T) {
-	var many []string
-	for i := 1; i <= 13; i++ {
-		many = append(many, "line"+string(rune('0'+i/10))+string(rune('0'+i%10)))
-	}
-	many[12] = "\x1b[32mline13 <b>done</b>\x07"
+	many := []string{"line01", "line02", "line03", "line04", "line05", "line06", "line07", "line08", "line09", "line10", "line11", "line12", "\x1b[32mline13 <b>done</b>\x07"}
+	row, longWords := strings.Repeat("<a&b>", 25), strings.Repeat("w", 783) // 125 shown, 375 sourced
 	for _, c := range []struct {
-		name       string
-		screen     string
-		refuse     bool
-		want, miss []string
-		wantPres   int
+		name, screen, reply string
+		refuse              bool
+		want, miss          []string
+		wantPres            int
 	}{
-		{"tail", "\n" + strings.Join(many, "\n\n") + "\n",
-			false, []string{"line04", "line13 &lt;b&gt;done&lt;/b&gt;"}, []string{"line01\n", "line02\n", "line03\n", "[32m", "\x07", "<b>done"}, 2},
-		{"error", "", true, nil, []string{"line"}, 1},
-		{"blank", " \n\t\n", false, nil, []string{"line"}, 1},
+		{"tail", "\n" + strings.Join(many, "\n\n") + "\n", "", false,
+			[]string{"line04", "line13 &lt;b&gt;done&lt;/b&gt;"}, []string{"line01\n", "line02\n", "line03\n", "[32m", "\x07", "<b>done"}, 2},
+		{"error", "", "", true, nil, []string{"line"}, 1},
+		{"blank", " \n\t\n", "", false, nil, []string{"line"}, 1},
+		{"visible-fit", strings.Repeat(row+"\n", 10), longWords, false, []string{"&lt;a&amp;b&gt;", longWords}, nil, 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t, nil)
-			h.y.Result("Crew", []any{crewMember("r", "g", nil)})
-			h.y.Result("GetCrew", crewMember("r", "g", nil))
-			h.y.Result("ListSessions", []any{map[string]any{"id": "s1", "bead": "yt-1", "stage": "new", "kind": "claude",
-				"state": "running", "started_at": "2026-12-03T09:00:00Z"}})
-			h.y.Result("NudgeSession", map[string]any{"id": "n1", "state": "asked"})
+			h.y.Result("Crew", []any{})
+			h.y.Result("ListSessions", []any{liveSession("s1")})
+			h.y.Result("AddNotedAs", map[string]any{"seq": 1, "kind": "note", "author": "nick", "text": "x", "notify": "s1"})
 			if c.refuse {
 				h.y.Refuse("SessionScreen", "unavailable")
 			} else {
@@ -282,7 +303,11 @@ func TestNudgeConfirmationShowsPaneTail(t *testing.T) {
 			}
 			msg := h.command("nudge", "")
 			h.tap(msg, "yt-1 · new · claude")
-			if got := h.tap(msg, "Send default"); got != "Nudge requested; waiting for the daemon." {
+			if c.reply != "" {
+				if handled, _ := h.reply(msg, c.reply); !handled {
+					t.Fatal("reply not handled")
+				}
+			} else if got := h.tap(msg, "Send default"); got != "Nudge requested; waiting for the daemon." {
 				t.Fatalf("send: %q", got)
 			}
 			text := h.text()
@@ -297,32 +322,6 @@ func TestNudgeConfirmationShowsPaneTail(t *testing.T) {
 			}
 		})
 	}
-}
-
-// A nudge whose card fits Telegram's visible limit keeps its pane tail:
-// escaped markup weighs what it shows, not what it sources.
-func TestNudgeKeepsPaneTailWhenVisibleFits(t *testing.T) {
-	row := strings.Repeat("<a&b>", 25) // 125 shown, 375 sourced
-	h := newHarness(t, nil)
-	h.y.Result("Crew", []any{crewMember("r", "g", nil)})
-	h.y.Result("GetCrew", crewMember("r", "g", nil))
-	h.y.Result("ListSessions", []any{map[string]any{"id": "s1", "bead": "yt-1", "stage": "new", "kind": "claude",
-		"state": "running", "started_at": "2026-12-03T09:00:00Z"}})
-	h.y.Result("NudgeSession", map[string]any{"id": "n1", "state": "asked"})
-	h.y.Result("SessionScreen", map[string]string{"screen": strings.Repeat(row+"\n", 10)})
-	msg := h.command("nudge", "")
-	h.tap(msg, "yt-1 · new · claude")
-	words := strings.Repeat("w", 783)
-	m := &tg.Message{MessageID: 50, From: &tg.User{ID: userID}, Chat: tg.Chat{ID: chatID, Type: "private"}, Text: words,
-		ReplyToMessage: &tg.Message{MessageID: msg}}
-	if handled, err := h.s.HandleReply(h.ctx(), m); err != nil || !handled {
-		t.Fatalf("handled %v err %v", handled, err)
-	}
-	text := h.text()
-	if got := strings.Count(text, "<pre>"); got != 2 {
-		t.Fatalf("%d <pre> blocks, want 2:\n%s", got, text)
-	}
-	h.contains(text, "&lt;a&amp;b&gt;", words)
 }
 
 func TestQuotaRendersTheYardsLimitsInTheTimezone(t *testing.T) {

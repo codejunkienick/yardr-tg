@@ -634,8 +634,8 @@ func TestTypingAndNudgeOffer(t *testing.T) {
 		t.Fatalf("offer %v", offer)
 	}
 	b.tg.Updates <- tap(51, 1, data)
-	testutil.Wait(t, "nudge", func() bool { return len(b.called("yard.NudgeSession")) == 1 })
-	if n := b.called("yard.NudgeSession")[0].Body; n["target"] != "yardmaster" || !strings.Contains(n["text"].(string), "event 7") {
+	testutil.Wait(t, "nudge", func() bool { return len(b.called("yard.Mail")) == 1 })
+	if n := b.called("yard.Mail")[0].Body; n["to"] != "yardmaster" || !strings.Contains(n["text"].(string), "event 7") {
 		t.Fatalf("nudge %v", n)
 	}
 	testutil.Wait(t, "offer closed", func() bool { return len(b.called("editMessageText")) == 1 })
