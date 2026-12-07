@@ -36,10 +36,11 @@ const (
 )
 
 var (
-	pinSlotRE = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
-	beadRE    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$`)
-	cardKeyRE = regexp.MustCompile(`^[A-Za-z0-9._:@-]{1,200}$`)
-	cardIDRE  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,255}$`)
+	pinSlotRE   = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
+	beadRE      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$`)
+	cardKeyRE   = regexp.MustCompile(`^[A-Za-z0-9._:@-]{1,200}$`)
+	cardIDRE    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,255}$`)
+	messageIDRE = regexp.MustCompile(`^[0-9]+$`)
 	// The core's ask-tell titles and notify key (yardr dispatch pushes.go).
 	askSingleRE = regexp.MustCompile(`^\S+ asks$`)
 	askBatchRE  = regexp.MustCompile(`^[1-9][0-9]* new in yardr$`)
@@ -424,21 +425,39 @@ type logged struct {
 	At        string `json:"at"`
 }
 
-// apiRead is /v1/read: the newest messages of one conversation, whole.
+// apiRead returns one exact message or the newest messages of a conversation.
 func (s *Server) apiRead(ctx context.Context, req request, _ string) (any, error) {
 	rt, err := s.route(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	limit := int64(readDefault)
-	if req["limit"] != nil && req["limit"] != "" {
-		if limit, err = req.positive("limit"); err != nil || limit > readMax {
-			return nil, refuse("limit must be 1 to %d", readMax)
+	var ms []store.Message
+	if value := req["message_id"]; value != nil {
+		id, _ := value.(string)
+		if number, ok := value.(json.Number); ok {
+			id = number.String()
 		}
-	}
-	ms, err := s.st.ReadMessages(ctx, rt.Conversation, int(limit))
-	if err != nil {
-		return nil, err
+		if !messageIDRE.MatchString(id) {
+			return nil, refuse("message_id must contain only digits")
+		}
+		m, ok, err := s.st.MessageByID(ctx, rt.Conversation, id)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			ms = append(ms, m)
+		}
+	} else {
+		limit := int64(readDefault)
+		if req["limit"] != nil && req["limit"] != "" {
+			if limit, err = req.positive("limit"); err != nil || limit > readMax {
+				return nil, refuse("limit must be 1 to %d", readMax)
+			}
+		}
+		ms, err = s.st.ReadMessages(ctx, rt.Conversation, int(limit))
+		if err != nil {
+			return nil, err
+		}
 	}
 	out := make([]logged, 0, len(ms))
 	for _, m := range ms {

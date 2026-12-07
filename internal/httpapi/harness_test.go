@@ -196,6 +196,11 @@ func (b *bridge) post(t *testing.T, path, auth string, body any) (int, map[strin
 	t.Helper()
 	raw, _ := json.Marshal(body)
 	req, _ := http.NewRequest(http.MethodPost, b.api.URL+path, strings.NewReader(string(raw)))
+	return b.request(t, req, auth)
+}
+
+func (b *bridge) request(t *testing.T, req *http.Request, auth string) (int, map[string]any) {
+	t.Helper()
 	if auth != "" {
 		req.Header.Set("Authorization", "Bearer "+auth)
 	}

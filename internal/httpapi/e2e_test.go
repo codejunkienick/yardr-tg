@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -62,6 +63,68 @@ func TestEndToEnd(t *testing.T) {
 	testutil.Wait(t, "ActCard", func() bool { return len(b.called("yard.ActCard")) == 1 })
 	if act := b.called("yard.ActCard")[0].Body["req"].(map[string]any); act["action"] != "pick" || act["option"] != float64(1) {
 		t.Fatalf("ActCard %v", act)
+	}
+}
+
+func TestReplyReferences(t *testing.T) {
+	b := start(t)
+	ctx := context.Background()
+	at := time.Unix(1, 0).UTC()
+	long := strings.Repeat("я", 121) + "\n[full] | text"
+	for _, row := range []store.Message{
+		{ConversationID: "1001", Direction: store.DirectionOut, MessageID: "20", Sender: "testbot", Text: long, At: at},
+		{ConversationID: "1001", Direction: store.DirectionIn, MessageID: "21", Sender: "Nick", Text: "newer", At: at},
+		{ConversationID: "1001:topic:9", Direction: store.DirectionIn, MessageID: "20", Text: "other topic", At: at},
+		{ConversationID: "1001:topic:9", Direction: store.DirectionIn, MessageID: "22", Text: "other topic only", At: at},
+	} {
+		if _, err := b.st.LogMessage(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		query string
+		code  int
+		want  map[string]any
+	}{
+		{"message_id=20&limit=1", 200, map[string]any{"messages": []any{map[string]any{
+			"id": "20", "direction": "out", "from": "testbot", "text": long, "at": "1970-01-01T00:00:01Z",
+		}}}},
+		{"message_id=22", 200, map[string]any{"messages": []any{}}},
+		{"message_id=", 400, map[string]any{"error": "message_id must contain only digits"}},
+		{"message_id=%2B20", 400, map[string]any{"error": "message_id must contain only digits"}},
+	} {
+		req, _ := http.NewRequest(http.MethodGet, b.api.URL+"/v1/read?"+tc.query, nil)
+		code, ans := b.request(t, req, secret)
+		if code != tc.code || !reflect.DeepEqual(ans, tc.want) {
+			t.Fatalf("read %s: %d %v", tc.query, code, ans)
+		}
+	}
+	if code, ans := b.post(t, "/v1/read", secret, map[string]any{"message_id": 22}); code != 200 || !reflect.DeepEqual(ans["messages"], []any{}) {
+		t.Fatalf("read with numeric ID: %d %v", code, ans)
+	}
+	updates := []map[string]any{}
+	wants := []string{
+		"[reply to 20: " + strings.Repeat("я", 119) + "…]\nanswer",
+		"[reply to 20: the (old) / caption]\nanswer",
+		"[reply to 20: whole]\nanswer",
+		"[quoted: selected]\nanswer",
+		"answer",
+	}
+	for i, fields := range []map[string]any{
+		{"reply_to_message": map[string]any{"message_id": 20}},
+		{"reply_to_message": map[string]any{"message_id": 20, "caption": "the [old]\n| caption"}},
+		{"reply_to_message": map[string]any{"message_id": 20, "text": "whole"}},
+		{"reply_to_message": map[string]any{"message_id": 20, "text": "whole"}, "quote": map[string]any{"text": "selected"}},
+		{"reply_to_message": map[string]any{"message_id": 22}},
+	} {
+		updates = append(updates, message(30+i, 30+i, "answer", fields))
+	}
+	b.tg.Updates <- updates
+	testutil.Wait(t, "reply deliveries", func() bool { return len(b.called("hook")) == len(wants) })
+	for i, call := range b.called("hook") {
+		if call.Body["text"] != wants[i] {
+			t.Errorf("reply %d: %q, want %q", i, call.Body["text"], wants[i])
+		}
 	}
 }
 

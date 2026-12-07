@@ -274,6 +274,16 @@ type Message struct {
 	At             time.Time
 }
 
+const messageCols = `seq, conversation_id, direction, message_id, sender, text, at`
+
+func scanMessage(row interface{ Scan(...any) error }) (Message, error) {
+	var m Message
+	var at int64
+	err := row.Scan(&m.Seq, &m.ConversationID, &m.Direction, &m.MessageID, &m.Sender, &m.Text, &at)
+	m.At = fromMS(at)
+	return m, err
+}
+
 // LogMessage adds m once (a replay adds nothing) and trims its conversation
 // to the newest MessageLogKeep, in one transaction.
 func (s *Store) LogMessage(ctx context.Context, m Message) (bool, error) {
@@ -303,7 +313,7 @@ func (s *Store) LogMessage(ctx context.Context, m Message) (bool, error) {
 
 // ReadMessages is the newest limit messages of a conversation, oldest first.
 func (s *Store) ReadMessages(ctx context.Context, conversationID string, limit int) ([]Message, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT seq, conversation_id, direction, message_id, sender, text, at
+	rows, err := s.db.QueryContext(ctx, `SELECT `+messageCols+`
 		FROM messages WHERE conversation_id = ? ORDER BY seq DESC LIMIT ?`, conversationID, limit)
 	if err != nil {
 		return nil, err
@@ -311,18 +321,25 @@ func (s *Store) ReadMessages(ctx context.Context, conversationID string, limit i
 	defer rows.Close()
 	var out []Message
 	for rows.Next() {
-		var m Message
-		var at int64
-		if err := rows.Scan(&m.Seq, &m.ConversationID, &m.Direction, &m.MessageID, &m.Sender, &m.Text, &at); err != nil {
+		m, err := scanMessage(rows)
+		if err != nil {
 			return nil, err
 		}
-		m.At = fromMS(at)
 		out = append(out, m)
 	}
 	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
 		out[i], out[j] = out[j], out[i]
 	}
 	return out, rows.Err()
+}
+
+// MessageByID finds a logged message in one conversation. If both directions
+// have the same ID, the most recently logged entry wins.
+func (s *Store) MessageByID(ctx context.Context, conversationID, messageID string) (Message, bool, error) {
+	m, err := scanMessage(s.db.QueryRowContext(ctx, `SELECT `+messageCols+`
+		FROM messages WHERE conversation_id = ? AND message_id = ? ORDER BY seq DESC LIMIT 1`, conversationID, messageID))
+	ok, err := found(err)
+	return m, ok, err
 }
 
 // ---- topics ------------------------------------------------------------

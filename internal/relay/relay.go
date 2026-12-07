@@ -35,6 +35,7 @@ const (
 	PollFailures = 10 // consecutive failures before Run gives up for a restart
 	GCEvery      = 24 * time.Hour
 	quoteMax     = 240
+	replyMax     = 120
 )
 
 // AllowedUpdates are the update kinds the bridge asks Telegram for.
@@ -472,19 +473,26 @@ func (r *Relay) message(ctx context.Context, update int64, m *tg.Message) error 
 	} else if forwarded {
 		text = header + "\n" + media.QuoteLines(text)
 	}
+	quote := ""
 	if !forwarded && extra.Quote != nil && extra.Quote.Text != nil {
-		if q := media.CleanLine(quoteDelimiters.Replace(*extra.Quote.Text), quoteMax); q != "" {
-			text = "[quoted: " + q + "]\n" + text
-		}
+		quote = media.CleanLine(quoteDelimiters.Replace(*extra.Quote.Text), quoteMax)
+	}
+	route, err := r.topics.route(ctx, thread)
+	if err != nil {
+		return err
 	}
 	var reply *string
 	if rt := m.ReplyToMessage; rt != nil && rt.MessageID > 0 && rt.MessageID != thread {
 		s := strconv.FormatInt(rt.MessageID, 10) // in a topic, a reply to its root is no reply
 		reply = &s
+		if quote == "" {
+			if excerpt := r.replyExcerpt(ctx, route.Conversation, s, rt); excerpt != "" {
+				text = "[reply to " + s + ": " + excerpt + "]\n" + text
+			}
+		}
 	}
-	route, err := r.topics.route(ctx, thread)
-	if err != nil {
-		return err
+	if quote != "" {
+		text = "[quoted: " + quote + "]\n" + text
 	}
 	seq, err := r.deliver(ctx, route, strconv.FormatInt(m.MessageID, 10), yard.KindMessage, text, reply, forwarded)
 	if errors.Is(err, yard.ErrDropped) {
@@ -499,6 +507,22 @@ func (r *Relay) message(ctx context.Context, update int64, m *tg.Message) error 
 		return r.media.Confirm(job)
 	}
 	return nil
+}
+
+func (r *Relay) replyExcerpt(ctx context.Context, conversation, id string, parent *tg.Message) string {
+	for _, body := range []string{parent.Text, parent.Caption} {
+		if excerpt := media.CleanLine(quoteDelimiters.Replace(body), replyMax); excerpt != "" {
+			return excerpt
+		}
+	}
+	logged, ok, err := r.st.MessageByID(ctx, conversation, id)
+	if err != nil {
+		r.log.Warn("relay: reply preview lookup failed", "msg", id)
+	}
+	if !ok {
+		return ""
+	}
+	return media.CleanLine(quoteDelimiters.Replace(logged.Text), replyMax)
 }
 
 // RelayTranscript is media's RelayFunc: a voice note's transcript, on the
