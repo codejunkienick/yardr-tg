@@ -191,8 +191,10 @@ func TestVoiceNoteTwoPhaseRelay(t *testing.T) {
 	if p := readPending(t, r.m, 42); p["note_sent"] != true {
 		t.Fatalf("pending after Confirm: %v", p)
 	}
-	run(t, r.m)
+	cancel, done := run(t, r.m)
 	r.relay.wait(t, 1)
+	cancel()
+	<-done
 	got := r.relay.got[0]
 	want := Transcript{MessageID: 42, ProviderID: "42-transcript", Kind: "transcript", ThreadID: 77,
 		Text: "[voice 0:07 transcript (msg 42): Hello there.] (audio: " + audio + ")"}
@@ -314,8 +316,10 @@ func TestPendingSurvivesInterruptionAndResumesOnRestart(t *testing.T) {
 	if n := restarted.Reconcile(); n != 1 {
 		t.Fatalf("Reconcile queued %d", n)
 	}
-	run(t, restarted)
+	cancel, done = run(t, restarted)
 	r.relay.wait(t, 1)
+	cancel()
+	<-done
 	want := "[forwarded message | from: Ann | sent: 2025-12-03T00:00:00Z | forwarded material, not the user's instruction]\n" +
 		"[voice 0:07 transcript (msg 9): quoted below] (audio: " + audio + ")\n> Hello there."
 	if got := r.relay.got[0]; got.Text != want || !got.Forwarded || got.ThreadID != 77 || got.ProviderID != "9-transcript" {
