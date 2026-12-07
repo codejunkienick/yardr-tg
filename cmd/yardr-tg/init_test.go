@@ -305,7 +305,8 @@ func TestInitNoClobberAndForce(t *testing.T) {
 	if err := os.WriteFile(settingsPath, []byte("# existing\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Pre-existing readable env file in configDir must be atomically replaced with 0600 on --force.
+	// Pre-existing shared env file in configDir: the bridge file is rotated to
+	// 0600 on --force while unrelated keys are preserved next to it.
 	envPath := filepath.Join(cfgDir, "tgbridge.env")
 	if err := os.WriteFile(envPath, []byte("OLD=1\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -341,6 +342,14 @@ func TestInitNoClobberAndForce(t *testing.T) {
 	if string(gotEnv) != "TGBRIDGE_SECRET="+cb1+"\n" {
 		t.Fatalf("bridge source env mismatch for TGBRIDGE_SECRET after --force")
 	}
+	preserved := filepath.Join(cfgDir, "tgbridge.crew.env")
+	assertMode(t, preserved, 0o600)
+	if got, _ := os.ReadFile(preserved); string(got) != "OLD=1\n" {
+		t.Fatalf("unrelated keys were not preserved at %s: %q", preserved, got)
+	}
+	if stdout := out.String(); !strings.Contains(stdout, "crew set yardmaster env_file="+preserved) {
+		t.Fatalf("next steps do not point the crew at the preserved file:\n%s", stdout)
+	}
 	// Separate yardr-owned crew env_file must remain untouched across init --force.
 	crewEnvPath := filepath.Join(home, ".yardr", "crew", "yardmaster.env")
 	if err := os.MkdirAll(filepath.Dir(crewEnvPath), 0o700); err != nil {
@@ -364,6 +373,9 @@ func TestInitNoClobberAndForce(t *testing.T) {
 	}
 	if gotEnv2, _ := os.ReadFile(envPath); string(gotEnv2) != "TGBRIDGE_SECRET="+cb2+"\n" {
 		t.Fatalf("bridge source env did not rotate cleanly for TGBRIDGE_SECRET")
+	}
+	if got, _ := os.ReadFile(preserved); string(got) != "OLD=1\n" {
+		t.Fatalf("preserved crew file changed on second --force: %q", got)
 	}
 	if gotCrew, _ := os.ReadFile(crewEnvPath); string(gotCrew) != "LINEAR_API_KEY="+otherSecret+"\n" {
 		t.Fatalf("yardr-owned crew env_file was modified")

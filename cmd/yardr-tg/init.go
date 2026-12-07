@@ -290,8 +290,13 @@ func executeInit(ctx context.Context, opts initOptions, home, settingsPath strin
 	}
 	sourceEnvPath := filepath.Join(opts.configDir, opts.hookName+".env")
 	if yardInfo.crewEnvFile != "" && samePathOrFile(config.ExpandHome(yardInfo.crewEnvFile, home), sourceEnvPath) {
-		return fmt.Errorf("init: %s is configured as crew %s's env_file (owned by yardr); unset or move the crew's env_file first (`yardr --home %s crew set %s --unset env_file`) and re-run init",
+		return fmt.Errorf("init: %s is configured as crew %s's env_file (owned by yardr); unset or move the crew's env_file first (`yardr --home %s crew set %s --unset env_file`) and re-run init (other keys in the file are preserved next to the bridge file)",
 			sourceEnvPath, yardInfo.crew, opts.yardHome, yardInfo.crew)
+	}
+	credEnv := sourceCredentialEnv(opts.hookName)
+	preservedCrewEnv, err := preserveSharedBridgeEnv(sourceEnvPath, credEnv)
+	if err != nil {
+		return err
 	}
 	reader := bufio.NewReader(in)
 
@@ -379,7 +384,6 @@ func executeInit(ctx context.Context, opts initOptions, home, settingsPath strin
 	if err := writePrivateFile(settingsPath, cfgBytes, opts.force); err != nil {
 		return err
 	}
-	credEnv := sourceCredentialEnv(opts.hookName)
 	for _, f := range []struct {
 		path string
 		data []byte
@@ -421,8 +425,57 @@ func executeInit(ctx context.Context, opts initOptions, home, settingsPath strin
 	}
 
 	// Step 5: Complete copy-paste next steps (paths only, never secret values).
-	printNextSteps(out, opts, home, exe, userID, settingsPath, hookSecretPath, sourceEnvPath, sourceYAMLPath, skillsDir, yardInfo, unitName, writeUnit)
+	printNextSteps(out, opts, home, exe, userID, settingsPath, hookSecretPath, sourceEnvPath, sourceYAMLPath, skillsDir, yardInfo, unitName, writeUnit, preservedCrewEnv)
 	return nil
+}
+
+// preserveSharedBridgeEnv keeps a pre-existing bridge env file's unrelated
+// keys: when sourceEnvPath already holds keys other than the bridge's own
+// (it was the crew's shared env_file before the operator unset it), the
+// original is copied byte-identical to a crew-owned 0600 file so init can
+// rotate the bridge file without erasing GiveSecret credentials. It returns
+// the preserved path, or "" when there was nothing unrelated to keep.
+func preserveSharedBridgeEnv(sourceEnvPath, credEnv string) (string, error) {
+	st, err := os.Lstat(sourceEnvPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		return "", fmt.Errorf("init: cannot inspect %s", sourceEnvPath)
+	}
+	if st.Mode()&os.ModeSymlink != 0 {
+		return "", nil // the write step refuses symlinks with its own error
+	}
+	if st.Size() > maxHookEnvFileBytes {
+		return "", fmt.Errorf("init: %s exceeds size limit", sourceEnvPath)
+	}
+	raw, err := os.ReadFile(sourceEnvPath)
+	if err != nil {
+		return "", fmt.Errorf("init: cannot read %s", sourceEnvPath)
+	}
+	unrelated := false
+	for _, rawLine := range strings.Split(string(raw), "\n") {
+		line := strings.TrimSpace(strings.TrimSuffix(rawLine, "\r"))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, _, ok := strings.Cut(line, "=")
+		if !ok || strings.TrimSpace(k) != credEnv {
+			unrelated = true
+			break
+		}
+	}
+	if !unrelated {
+		return "", nil
+	}
+	preserved := strings.TrimSuffix(sourceEnvPath, ".env") + ".crew.env"
+	if _, err := os.Lstat(preserved); err == nil {
+		return "", fmt.Errorf("init: %s holds unrelated credentials but %s already exists; move it aside and re-run init", sourceEnvPath, preserved)
+	}
+	if err := writePrivateFile(preserved, raw, false); err != nil {
+		return "", fmt.Errorf("init: cannot preserve %s credentials at %s", sourceEnvPath, preserved)
+	}
+	return preserved, nil
 }
 
 func readTokenLine(raw io.Reader, br *bufio.Reader, out io.Writer, suppressEcho func(*os.File) (func(), bool, error)) (string, error) {
@@ -734,7 +787,7 @@ WantedBy=default.target
 	return nil
 }
 
-func printNextSteps(out io.Writer, opts initOptions, home, exePath string, userID int64, settingsPath, hookSecretPath, sourceEnvPath, sourceYAMLPath, skillsDir string, yardInfo yardInspection, unitName string, wroteUnit bool) {
+func printNextSteps(out io.Writer, opts initOptions, home, exePath string, userID int64, settingsPath, hookSecretPath, sourceEnvPath, sourceYAMLPath, skillsDir string, yardInfo yardInspection, unitName string, wroteUnit bool, preservedCrewEnv string) {
 	yardr := "yardr --home " + opts.yardHome
 	crew := yardInfo.crew
 	if crew == "" {
@@ -760,6 +813,10 @@ func printNextSteps(out io.Writer, opts initOptions, home, exePath string, userI
 		fmt.Fprintf(out, "# %s env_command already reads %s; %s was updated in place (restart the crew session if running).\n", crew, sourceEnvPath, credEnv)
 	default:
 		fmt.Fprintf(out, "# %s already has a custom env_command; emit %s from %s there so yardr reply and thread show can authenticate.\n", crew, credEnv, sourceEnvPath)
+	}
+	if preservedCrewEnv != "" {
+		fmt.Fprintf(out, "# %s held unrelated credentials; they were preserved at %s (0600). Point the crew there:\n", sourceEnvPath, preservedCrewEnv)
+		fmt.Fprintf(out, "%s crew set %s env_file=%s\n", yardr, crew, preservedCrewEnv)
 	}
 	fmt.Fprintf(out, "%s hook add %s --source %s --secret-file %s\n", yardr, opts.hookName, opts.hookName, hookSecretPath)
 	fmt.Fprintf(out, "%s subscribe %s %s --scope all\n", yardr, crew, opts.hookName)

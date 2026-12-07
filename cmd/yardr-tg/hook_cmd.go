@@ -24,7 +24,11 @@ const (
 	maxHookEnvFileBytes   = 64 << 10
 )
 
-var bridgeCredentialEnvRE = regexp.MustCompile(`^TGBRIDGE_(?:[A-Z0-9_]+_)?SECRET$`)
+// bridgeCredentialEnvRE matches the bridge callback bearer variables
+// hook-env may emit. The middle segment accepts lowercase letters for keys
+// generated before the hex suffix was uppercased; the generator now emits
+// uppercase only.
+var bridgeCredentialEnvRE = regexp.MustCompile(`^TGBRIDGE_(?:[A-Za-z0-9_]+_)?SECRET$`)
 
 type hookThread struct {
 	ID    string `json:"id"`
@@ -415,6 +419,10 @@ func runHookEnv(args []string, out, errs io.Writer) int {
 		fmt.Fprintf(errs, "yardr-tg: hook-env: %v\n", err)
 		return exitUsage
 	}
+	if hookEnvStdoutTTY(out) {
+		fmt.Fprintln(errs, "yardr-tg: hook-env: refusing terminal stdout; hook-env runs under yardr env_command with piped output")
+		return exitFail
+	}
 	var lines []string
 	for _, path := range files {
 		entries, err := readBridgeEnvFile(path)
@@ -431,6 +439,18 @@ func runHookEnv(args []string, out, errs io.Writer) int {
 		}
 	}
 	return 0
+}
+
+// hookEnvStdoutTTY reports whether out is a character device (an interactive
+// terminal) that must never receive callback bearers. Pipes, files and
+// buffers are fine; /dev/null is refused too, fail-closed.
+func hookEnvStdoutTTY(out io.Writer) bool {
+	f, ok := out.(*os.File)
+	if !ok {
+		return false
+	}
+	st, err := f.Stat()
+	return err == nil && st.Mode()&os.ModeCharDevice != 0
 }
 
 func parseHookEnvArgs(args []string) ([]string, error) {

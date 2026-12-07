@@ -135,20 +135,59 @@ func TestCheckYardHookListenerGate(t *testing.T) {
 
 func TestHookEnv(t *testing.T) {
 	dir := t.TempDir()
+	opsKey := sourceCredentialEnv("tg-ops")
+	if opsKey != strings.ToUpper(opsKey) || !bridgeCredentialEnvRE.MatchString(opsKey) {
+		t.Fatalf("hyphenated hook-name key not hook-env acceptable: %q", opsKey)
+	}
 	f1 := filepath.Join(dir, "tgbridge.env")
 	f2 := filepath.Join(dir, "tgops.env")
 	if err := os.WriteFile(f1, []byte("TGBRIDGE_SECRET=bearer_one\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(f2, []byte("TGBRIDGE_TGOPS_SECRET=bearer_two\n"), 0o600); err != nil {
+	if err := os.WriteFile(f2, []byte(opsKey+"=bearer_two\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var out, errs bytes.Buffer
 	if code := runHookEnv([]string{"--file", f1, "--file", f2}, &out, &errs); code != 0 {
 		t.Fatalf("hook-env exit %d: %s", code, errs.String())
 	}
-	if got := out.String(); got != "TGBRIDGE_SECRET=bearer_one\nTGBRIDGE_TGOPS_SECRET=bearer_two\n" {
+	if got := out.String(); got != "TGBRIDGE_SECRET=bearer_one\n"+opsKey+"=bearer_two\n" {
 		t.Fatalf("hook-env output = %q", got)
+	}
+
+	// Keys generated before the hex suffix was uppercased keep working.
+	legacy := filepath.Join(dir, "legacy.env")
+	_ = os.WriteFile(legacy, []byte("TGBRIDGE_TG_OPS_a3ef78_SECRET=bearer_legacy\n"), 0o600)
+	out.Reset()
+	errs.Reset()
+	if code := runHookEnv([]string{"--file", legacy}, &out, &errs); code != 0 {
+		t.Fatalf("legacy lowercase key refused: exit %d: %s", code, errs.String())
+	}
+
+	// Terminal (character-device) stdout is refused without leaking bearers.
+	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { devNull.Close() })
+	errs.Reset()
+	if code := runHookEnv([]string{"--file", f1}, devNull, &errs); code != exitFail || !strings.Contains(errs.String(), "terminal") {
+		t.Fatalf("tty stdout: got code=%d err=%q", code, errs.String())
+	}
+	assertNoSecretLeak(t, errs.String(), "bearer_one")
+
+	// Redirected file stdout still works.
+	captured, err := os.Create(filepath.Join(dir, "captured.env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	errs.Reset()
+	if code := runHookEnv([]string{"--file", f1}, captured, &errs); code != 0 {
+		t.Fatalf("file stdout refused: exit %d: %s", code, errs.String())
+	}
+	_ = captured.Close()
+	if got, _ := os.ReadFile(captured.Name()); string(got) != "TGBRIDGE_SECRET=bearer_one\n" {
+		t.Fatalf("file stdout = %q", got)
 	}
 
 	badMode := filepath.Join(dir, "world.env")

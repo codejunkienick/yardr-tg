@@ -47,7 +47,7 @@ func sourceCredentialEnv(hookName string) string {
 	}
 	if needsHash {
 		sum := sha256.Sum256([]byte(hookName))
-		return fmt.Sprintf("TGBRIDGE_%s_%x_SECRET", b.String(), sum[:3])
+		return fmt.Sprintf("TGBRIDGE_%s_%X_SECRET", b.String(), sum[:3])
 	}
 	return "TGBRIDGE_" + b.String() + "_SECRET"
 }
