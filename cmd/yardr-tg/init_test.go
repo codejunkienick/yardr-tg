@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/xml"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -45,6 +47,7 @@ func initTestDeps(t *testing.T, home string) (*testutil.Telegram, initDeps) {
 		pairCode:    func() (string, error) { return testPairCode, nil },
 		now:         func() time.Time { return time.Unix(testNowUnix, 0) },
 		getenv:      func(string) string { return "" },
+		goos:        "linux",
 		pairTimeout: 500 * time.Millisecond,
 		pollTimeout: 0,
 	}
@@ -87,8 +90,10 @@ func TestInitEndToEnd(t *testing.T) {
 		wantPairID int64
 		wantLang   string
 		wantTZ     string
-		wantListen string
-		wantUnit   bool
+		wantListen  string
+		goos        string
+		wantUnit    bool
+		wantLaunchd bool
 	}{
 		{
 			name:       "interactive_pair_and_systemd_prompt",
@@ -130,12 +135,55 @@ func TestInitEndToEnd(t *testing.T) {
 			wantListen: "127.0.0.1:8765",
 			wantUnit:   false,
 		},
+		{
+			name:        "darwin_prompt_writes_launchd",
+			args:        []string{"--yard", "mac", "--user-id", "4242", "--operator", "alice", "--timezone", "UTC"},
+			stdin:       rawToken + "\ny\n",
+			wantYard:    "mac",
+			wantHook:    "tgbridge",
+			wantUser:    4242,
+			wantPairID:  -1,
+			wantLang:    "en",
+			wantTZ:      "UTC",
+			wantListen:  "127.0.0.1:8765",
+			goos:        "darwin",
+			wantLaunchd: true,
+		},
+		{
+			name:        "launchd_flag_writes_plist",
+			args:        []string{"--yard", "ops", "--user-id", "4242", "--operator", "alice", "--timezone", "UTC", "--launchd"},
+			stdin:       rawToken + "\n",
+			wantYard:    "ops",
+			wantHook:    "tgbridge",
+			wantUser:    4242,
+			wantPairID:  -1,
+			wantLang:    "en",
+			wantTZ:      "UTC",
+			wantListen:  "127.0.0.1:8765",
+			wantLaunchd: true,
+		},
+		{
+			name:       "darwin_decline_launchd",
+			args:       []string{"--user-id", "4242", "--operator", "alice", "--timezone", "UTC"},
+			stdin:      rawToken + "\nn\n",
+			wantYard:   "myyard",
+			wantHook:   "tgbridge",
+			wantUser:   4242,
+			wantPairID: -1,
+			wantLang:   "en",
+			wantTZ:     "UTC",
+			wantListen: "127.0.0.1:8765",
+			goos:       "darwin",
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			fake, deps := initTestDeps(t, home)
+			if tc.goos != "" {
+				deps.goos = tc.goos
+			}
 			if tc.pushUpdate {
 				// Batch 1: pre-existing private message drained before pairing begins.
 				fake.Updates <- []map[string]any{
@@ -251,6 +299,43 @@ func TestInitEndToEnd(t *testing.T) {
 				t.Fatal("unit should not be written when declined")
 			}
 
+			label := "dev.yardr." + tc.wantYard + "-telegram"
+			plistPath := filepath.Join(home, "Library", "LaunchAgents", label+".plist")
+			plistBytes, err := os.ReadFile(plistPath)
+			if tc.wantLaunchd {
+				if err != nil {
+					t.Fatalf("plist missing: %v", err)
+				}
+				dec := xml.NewDecoder(bytes.NewReader(plistBytes))
+				for {
+					if _, xerr := dec.Token(); errors.Is(xerr, io.EOF) {
+						break
+					} else if xerr != nil {
+						t.Fatalf("invalid plist XML: %v\n%s", xerr, plistBytes)
+					}
+				}
+				stateDir := filepath.Join(home, ".local", "state", tc.wantYard+"-telegram")
+				for _, want := range []string{
+					"<string>" + label + "</string>",
+					"<string>/usr/local/bin/yardr-tg</string>",
+					"<string>serve</string>",
+					"<key>TELEGRAM_BRIDGE_SETTINGS</key>",
+					"<string>" + settingsPath + "</string>",
+					"<key>RunAtLoad</key>",
+					"<key>SuccessfulExit</key>",
+					"<key>ThrottleInterval</key>",
+					"<integer>63</integer>",
+					filepath.Join(stateDir, "yardr-tg.log"),
+					filepath.Join(stateDir, "yardr-tg.err.log"),
+				} {
+					if !strings.Contains(string(plistBytes), want) {
+						t.Fatalf("plist missing %q:\n%s", want, plistBytes)
+					}
+				}
+			} else if err == nil {
+				t.Fatal("plist should not be written when not requested")
+			}
+
 			stdout := out.String()
 			assertNoSecretLeak(t, stdout+"\n"+errs.String(), rawToken, hookSec, cbSec)
 			if strings.Contains(stdout, "<tgbridge-source.yaml>") || strings.Contains(stdout, " > ") {
@@ -276,19 +361,30 @@ func TestInitEndToEnd(t *testing.T) {
 					t.Fatalf("next steps missing %q:\n%s", want, stdout)
 				}
 			}
-			if tc.wantUnit {
+			switch {
+			case tc.wantLaunchd:
+				wantGate := "yardr-tg check --settings " + settingsPath + " && launchctl bootstrap gui/$(id -u) " + plistPath + " && launchctl kickstart -k gui/$(id -u)/" + label
+				gateIdx := strings.Index(stdout, wantGate)
+				docIdx := strings.Index(stdout, yardrPrefix+" doctor")
+				if gateIdx < 0 || docIdx < 0 || gateIdx < docIdx || strings.Contains(stdout, "systemctl") {
+					t.Fatalf("launchd bootstrap must be gated by check after doctor without systemctl:\n%s", stdout)
+				}
+			case tc.wantUnit:
 				wantGate := "yardr-tg check --settings " + settingsPath + " && systemctl --user daemon-reload && systemctl --user enable --now " + tc.wantYard + "-telegram.service"
 				gateIdx := strings.Index(stdout, wantGate)
 				docIdx := strings.Index(stdout, yardrPrefix+" doctor")
 				if gateIdx < 0 || docIdx < 0 || gateIdx < docIdx {
 					t.Fatalf("systemd enable must be gated by check after doctor:\n%s", stdout)
 				}
-			} else {
+			default:
 				wantGate := "yardr-tg check --settings " + settingsPath + " && yardr-tg serve --settings " + settingsPath
 				serveIdx := strings.Index(stdout, wantGate)
 				docIdx := strings.Index(stdout, yardrPrefix+" doctor")
 				if serveIdx < 0 || docIdx < 0 || serveIdx < docIdx {
 					t.Fatalf("foreground serve must be gated by check after doctor:\n%s", stdout)
+				}
+				if tc.goos == "darwin" && !strings.Contains(stdout, "--launchd --force") {
+					t.Fatalf("darwin decline should hint --launchd --force:\n%s", stdout)
 				}
 			}
 		})
@@ -768,6 +864,12 @@ func TestInitErrorsAndZeroLeakage(t *testing.T) {
 			args:     []string{"--listen", "0.0.0.0:8765", "--operator", "alice"},
 			wantCode: exitFail,
 			wantErr:  "--listen",
+		},
+		{
+			name:     "conflicting_systemd_and_launchd",
+			args:     []string{"--systemd", "--launchd", "--operator", "alice"},
+			wantCode: exitFail,
+			wantErr:  "--launchd",
 		},
 		{
 			name:     "pair_timeout",

@@ -17,6 +17,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -55,6 +56,7 @@ type initDeps struct {
 	pairCode    func() (string, error)
 	now         func() time.Time
 	getenv      func(string) string
+	goos        string
 	pairTimeout time.Duration
 	pollTimeout int
 }
@@ -68,6 +70,7 @@ func defaultInitDeps() initDeps {
 		pairCode:    func() (string, error) { return randomHex(6) },
 		now:         time.Now,
 		getenv:      os.Getenv,
+		goos:        runtime.GOOS,
 		pairTimeout: defaultPairTimeout,
 		pollTimeout: defaultPollTimeout,
 	}
@@ -85,7 +88,33 @@ type initOptions struct {
 	language  string
 	timezone  string
 	systemd   bool
+	launchd   bool
 	force     bool
+}
+
+type initService struct {
+	kind  string
+	label string
+	path  string
+	wrote bool
+}
+
+func initServiceFor(opts initOptions, home, goos string) initService {
+	useLaunchd := opts.launchd || (!opts.systemd && goos == "darwin")
+	if useLaunchd {
+		label := "dev.yardr." + opts.yard + "-telegram"
+		return initService{
+			kind:  "launchd",
+			label: label,
+			path:  filepath.Join(home, "Library", "LaunchAgents", label+".plist"),
+		}
+	}
+	unit := opts.yard + "-telegram.service"
+	return initService{
+		kind:  "systemd",
+		label: unit,
+		path:  filepath.Join(home, ".config", "systemd", "user", unit),
+	}
 }
 
 func runInit(ctx context.Context, args []string, in io.Reader, out, errs io.Writer, deps initDeps) int {
@@ -148,6 +177,7 @@ func parseInitFlags(args []string, errs io.Writer, _ initDeps) (initOptions, err
 	fs.StringVar(&opts.language, "language", defaultInitLanguage, "UI language (en or ru)")
 	fs.StringVar(&opts.timezone, "timezone", "", "IANA timezone or ±HH:MM offset (default local system timezone)")
 	fs.BoolVar(&opts.systemd, "systemd", false, "write ~/.config/systemd/user/<yard>-telegram.service")
+	fs.BoolVar(&opts.launchd, "launchd", false, "write ~/Library/LaunchAgents/dev.yardr.<yard>-telegram.plist")
 	fs.BoolVar(&opts.force, "force", false, "overwrite existing telegram-bridge.toml")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -186,6 +216,9 @@ func (o *initOptions) resolveAndValidate(home string) error {
 	}
 	if err := validateLoopbackListen(o.listen); err != nil {
 		return err
+	}
+	if o.systemd && o.launchd {
+		return errors.New("init: --systemd and --launchd cannot be used together")
 	}
 	if o.userID < 0 {
 		return errors.New("init: --user-id must be a positive integer")
@@ -283,6 +316,9 @@ func executeInit(ctx context.Context, opts initOptions, home, settingsPath strin
 	}
 	if deps.getenv == nil {
 		deps.getenv = os.Getenv
+	}
+	if deps.goos == "" {
+		deps.goos = runtime.GOOS
 	}
 	yardInfo, err := inspectYard(ctx, opts, deps.getenv)
 	if err != nil {
@@ -407,25 +443,37 @@ func executeInit(ctx context.Context, opts initOptions, home, settingsPath strin
 	}
 	fmt.Fprintf(out, "Wrote %s (0600) and secrets in %s (0700).\n", settingsPath, opts.configDir)
 
-	// Step 4: Optional systemd --user unit.
-	unitName := opts.yard + "-telegram.service"
-	unitPath := filepath.Join(home, ".config", "systemd", "user", unitName)
-	writeUnit := opts.systemd
-	if !writeUnit {
-		fmt.Fprintf(out, "Step 4/4 — Write systemd user unit %s? [y/N]: ", unitPath)
-		writeUnit = readYesNo(reader)
+	// Step 4: Optional systemd --user unit (Linux) or launchd LaunchAgent (macOS).
+	svc := initServiceFor(opts, home, deps.goos)
+	writeSvc := opts.systemd || opts.launchd
+	if !writeSvc {
+		if svc.kind == "launchd" {
+			fmt.Fprintf(out, "Step 4/4 — Write launchd LaunchAgent %s? [y/N]: ", svc.path)
+		} else {
+			fmt.Fprintf(out, "Step 4/4 — Write systemd user unit %s? [y/N]: ", svc.path)
+		}
+		writeSvc = readYesNo(reader)
+	} else if svc.kind == "launchd" {
+		fmt.Fprintf(out, "Step 4/4 — Writing launchd LaunchAgent %s...\n", svc.path)
 	} else {
-		fmt.Fprintf(out, "Step 4/4 — Writing systemd user unit %s...\n", unitPath)
+		fmt.Fprintf(out, "Step 4/4 — Writing systemd user unit %s...\n", svc.path)
 	}
-	if writeUnit {
-		if err := writeSystemdUnit(unitPath, opts.yard, settingsPath, exe); err != nil {
+	if writeSvc {
+		var err error
+		if svc.kind == "launchd" {
+			err = writeLaunchdPlist(svc.path, svc.label, settingsPath, opts.stateDir, exe)
+		} else {
+			err = writeSystemdUnit(svc.path, opts.yard, settingsPath, exe)
+		}
+		if err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "Wrote %s.\n", unitPath)
+		svc.wrote = true
+		fmt.Fprintf(out, "Wrote %s.\n", svc.path)
 	}
 
 	// Step 5: Complete copy-paste next steps (paths only, never secret values).
-	printNextSteps(out, opts, home, exe, userID, settingsPath, hookSecretPath, sourceEnvPath, sourceYAMLPath, skillsDir, yardInfo, unitName, writeUnit, preservedCrewEnv)
+	printNextSteps(out, opts, home, exe, userID, settingsPath, hookSecretPath, sourceEnvPath, sourceYAMLPath, skillsDir, yardInfo, svc, preservedCrewEnv)
 	return nil
 }
 
@@ -787,7 +835,7 @@ WantedBy=default.target
 	return nil
 }
 
-func printNextSteps(out io.Writer, opts initOptions, home, exePath string, userID int64, settingsPath, hookSecretPath, sourceEnvPath, sourceYAMLPath, skillsDir string, yardInfo yardInspection, unitName string, wroteUnit bool, preservedCrewEnv string) {
+func printNextSteps(out io.Writer, opts initOptions, home, exePath string, userID int64, settingsPath, hookSecretPath, sourceEnvPath, sourceYAMLPath, skillsDir string, yardInfo yardInspection, svc initService, preservedCrewEnv string) {
 	yardr := "yardr --home " + opts.yardHome
 	crew := yardInfo.crew
 	if crew == "" {
@@ -844,11 +892,19 @@ func printNextSteps(out io.Writer, opts initOptions, home, exePath string, userI
 		fmt.Fprintf(out, "%s doctor\n", yardr)
 	}
 	fmt.Fprintln(out)
-	if wroteUnit {
+	switch {
+	case svc.wrote && svc.kind == "launchd":
+		fmt.Fprintln(out, "# 2. Verify settings, secrets, yard.sock, hook listener and Telegram, then start the launchd LaunchAgent:")
+		fmt.Fprintf(out, "yardr-tg check --settings %s && launchctl bootstrap gui/$(id -u) %s && launchctl kickstart -k gui/$(id -u)/%s\n", settingsPath, svc.path, svc.label)
+	case svc.wrote:
 		fmt.Fprintln(out, "# 2. Verify settings, secrets, yard.sock, hook listener and Telegram, then start the systemd --user bridge service:")
-		fmt.Fprintf(out, "yardr-tg check --settings %s && systemctl --user daemon-reload && systemctl --user enable --now %s\n", settingsPath, unitName)
-	} else {
-		fmt.Fprintln(out, "# 2. Verify settings, secrets, yard.sock, hook listener and Telegram, then start the bridge (or re-run init with --systemd --force):")
+		fmt.Fprintf(out, "yardr-tg check --settings %s && systemctl --user daemon-reload && systemctl --user enable --now %s\n", settingsPath, svc.label)
+	default:
+		flagHint := "--systemd"
+		if svc.kind == "launchd" {
+			flagHint = "--launchd"
+		}
+		fmt.Fprintf(out, "# 2. Verify settings, secrets, yard.sock, hook listener and Telegram, then start the bridge (or re-run init with %s --force):\n", flagHint)
 		fmt.Fprintf(out, "yardr-tg check --settings %s && yardr-tg serve --settings %s\n", settingsPath, settingsPath)
 	}
 }

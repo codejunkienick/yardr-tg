@@ -8,7 +8,7 @@ yardr-tg <command> [--settings <path>] [flags]
 
 | Command | What it does |
 | --- | --- |
-| `init` | Interactive setup wizard: validate bot token, pair private chat, write `0600` secrets, minimal config and optional `systemd --user` unit |
+| `init` | Interactive setup wizard: validate bot token, pair private chat, write `0600` secrets, minimal config and optional `systemd --user` unit or `launchd` LaunchAgent |
 | `serve` | Run the bridge daemon |
 | `check` | Validate settings, store, `yard.sock` and Telegram without polling |
 | `topics` | List configured and discovered topics (from the store, read only) |
@@ -36,6 +36,7 @@ All `init` flags are optional:
 | `--language` | `en` | UI language (`en` or `ru`) |
 | `--timezone` | local system (`TZ` / `/etc/localtime` / `UTC`) | IANA timezone or `±HH:MM` offset |
 | `--systemd` | `false` | Write `~/.config/systemd/user/<yard>-telegram.service` without prompting |
+| `--launchd` | `false` | Write `~/Library/LaunchAgents/dev.yardr.<yard>-telegram.plist` without prompting |
 | `--force` | `false` | Overwrite an existing `telegram-bridge.toml` |
 
 ### Runtime & client flags

@@ -1,6 +1,6 @@
 # Configuration
 
-`yardr-tg init` generates a minimal, validated `telegram-bridge.toml`, owner-only (`0600`) secret files, and an optional `systemd --user` unit automatically. This guide covers manual configuration and every optional feature.
+`yardr-tg init` generates a minimal, validated `telegram-bridge.toml`, owner-only (`0600`) secret files, and an optional `systemd --user` unit (Linux) or `launchd` LaunchAgent (macOS) automatically. This guide covers manual configuration and every optional feature.
 
 ## Settings file (`telegram-bridge.toml`)
 
@@ -133,4 +133,51 @@ WantedBy=default.target
 systemctl --user daemon-reload
 systemctl --user enable --now myyard-telegram.service
 journalctl --user -u myyard-telegram.service -f
+```
+
+## Manual `launchd` LaunchAgent (macOS)
+
+`yardr-tg init` writes this plist automatically on macOS (or with `--launchd`). Because `launchd` cannot exclude exit code `2` (Telegram `409 Conflict`), `ThrottleInterval` bounds restarts.
+
+```xml
+<!-- ~/Library/LaunchAgents/dev.yardr.myyard-telegram.plist -->
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.yardr.myyard-telegram</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/operator/.local/bin/yardr-tg</string>
+    <string>serve</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>TELEGRAM_BRIDGE_SETTINGS</key>
+    <string>/Users/operator/.config/myyard-telegram/telegram-bridge.toml</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>Umask</key>
+  <integer>63</integer>
+  <key>StandardOutPath</key>
+  <string>/Users/operator/.local/state/myyard-telegram/yardr-tg.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/operator/.local/state/myyard-telegram/yardr-tg.err.log</string>
+</dict>
+</plist>
+```
+
+```sh
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.yardr.myyard-telegram.plist
+launchctl kickstart -k gui/$(id -u)/dev.yardr.myyard-telegram
+tail -f ~/.local/state/myyard-telegram/yardr-tg.log ~/.local/state/myyard-telegram/yardr-tg.err.log
 ```

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -667,4 +668,60 @@ func normalizeLoopbackHookAddr(raw string) (string, bool) {
 		return "", false
 	}
 	return net.JoinHostPort(host, port), true
+}
+
+func xmlEscape(s string) string {
+	var b bytes.Buffer
+	_ = xml.EscapeText(&b, []byte(s))
+	return b.String()
+}
+
+func writeLaunchdPlist(plistPath, label, settingsPath, stateDir, exePath string) error {
+	if err := os.MkdirAll(filepath.Dir(plistPath), 0o700); err != nil {
+		return fmt.Errorf("init: cannot create LaunchAgents directory for %s", plistPath)
+	}
+	if st, err := os.Lstat(plistPath); err == nil && st.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("init: refusing to write symlink: %s", plistPath)
+	}
+	stdoutLog := filepath.Join(stateDir, "yardr-tg.log")
+	stderrLog := filepath.Join(stateDir, "yardr-tg.err.log")
+	plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>%s</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>%s</string>
+		<string>serve</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>TELEGRAM_BRIDGE_SETTINGS</key>
+		<string>%s</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<!-- launchd cannot exclude exit 2 (Telegram 409 Conflict); ThrottleInterval bounds restarts. -->
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>StandardOutPath</key>
+	<string>%s</string>
+	<key>StandardErrorPath</key>
+	<string>%s</string>
+</dict>
+</plist>
+`, xmlEscape(label), xmlEscape(exePath), xmlEscape(settingsPath), xmlEscape(stdoutLog), xmlEscape(stderrLog))
+	if err := os.WriteFile(plistPath, []byte(plist), 0o644); err != nil {
+		return fmt.Errorf("init: cannot write %s", plistPath)
+	}
+	return nil
 }

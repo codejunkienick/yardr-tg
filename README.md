@@ -28,13 +28,13 @@
 - **One binary, zero glue.** A single static Go daemon talks directly to Telegram and `yard.sock` — no Python, no `curl`, no shell wrappers, and durable SQLite WAL state out of the box.
 - **Private by default.** Strict single-operator allowlist (`bot.chat_id == bot.user_id`), owner-only `0600` secrets, protected-path denylist on outbound files, and safe `NotSent` vs `Unconfirmed` delivery tracking.
 - **Native yard control in Telegram.** Answer decision, run and siding cards right in chat, route forum topics to crews, manage beads and models with `/yard`, `/crew`, `/nudge` and `/quota`, and transcribe voice notes through Whisper.
-- **Ready in two minutes.** `yardr-tg init` verifies your bot token, auto-pairs your chat, writes locked-down secrets and config, creates the `systemd --user` service, and prints the exact `yardr` wiring commands.
+- **Ready in two minutes.** `yardr-tg init` verifies your bot token, auto-pairs your chat, writes locked-down secrets and config, creates the `systemd --user` service (Linux) or `launchd` LaunchAgent (macOS), and prints the exact `yardr` wiring commands.
 
 ## Quickstart
 
 ### 1. Install `yardr-tg`
 
-Download the latest static binary from Releases and place it on your `PATH` (for example `~/.local/bin/yardr-tg`), or build from source (Go 1.27+):
+Download the latest static binary for Linux or macOS (`darwin/arm64`, `darwin/amd64`) from Releases and place it on your `PATH` (for example `~/.local/bin/yardr-tg`), or build from source (Go 1.27+):
 
 ```sh
 CGO_ENABLED=0 go build -trimpath -o ~/.local/bin/yardr-tg ./cmd/yardr-tg
@@ -48,23 +48,29 @@ Create a bot with `@BotFather` in Telegram, then run the setup wizard:
 yardr-tg init
 ```
 
-Paste your BotFather token (hidden input, never echoed or logged) and send the printed `/start <code>` pairing message to your bot in Telegram. The wizard verifies the bot, pairs your private chat, generates owner-only (`0600`) secrets, `telegram-bridge.toml`, the `yardr` source declaration and bundled skills, and optionally writes a `systemd --user` unit.
+Paste your BotFather token (hidden input, never echoed or logged) and send the printed `/start <code>` pairing message to your bot in Telegram. The wizard verifies the bot, pairs your private chat, generates owner-only (`0600`) secrets, `telegram-bridge.toml`, the `yardr` source declaration and bundled skills, and optionally writes a `systemd --user` unit (Linux) or `launchd` LaunchAgent (macOS).
 
 ### 3. Start the service and wire `yardr`
 
 Run the copy-paste commands printed at the end of `yardr-tg init`:
 
 ```sh
+# Linux (systemd --user)
 yardr-tg check --settings ~/.config/myyard-telegram/telegram-bridge.toml
 systemctl --user daemon-reload
 systemctl --user enable --now myyard-telegram.service
+
+# macOS (launchd)
+yardr-tg check --settings ~/.config/myyard-telegram/telegram-bridge.toml
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.yardr.myyard-telegram.plist
+launchctl kickstart -k gui/$(id -u)/dev.yardr.myyard-telegram
 ```
 
 Then run the printed `yardr` commands (`yardr source add`, `yardr source set … env_file=…`, `yardr source grant`, `yardr settings set hook_addr …`, `yardr hook add`, `yardr user identity`, and `yardr skill add`) — every secret stays in its `0600` file.
 
 ## Docs
 
-- **[Configuration](docs/configuration.md)** — manual `telegram-bridge.toml`, card ownership filters, topics, reactions, operator hubs, Whisper voice transcription, and `systemd --user` unit.
+- **[Configuration](docs/configuration.md)** — manual `telegram-bridge.toml`, card ownership filters, topics, reactions, operator hubs, Whisper voice transcription, and `systemd --user` / `launchd` services.
 - **[CLI & HTTP API Reference](docs/reference.md)** — `yardr-tg` subcommands (including `init`), flags, exit codes, loopback `/v1/*` routes, checklists, siding cards, and bundled `skills/`.
 - **[Architecture & Security](docs/architecture.md)** — system diagram, package layout, security & reliability invariants, and development rules.
 
