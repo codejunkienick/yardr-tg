@@ -63,7 +63,9 @@ func TestLastLine(t *testing.T) {
 		{"timed fallback", "• Working (3s)", "Working"},
 		{"thinking fallback", "✻ Thinking…\n\n   \n", "Thinking…"},
 		{"generic fallback", "⣾  Generating...\n> \nesc to cancel", "Generating..."},
-		{"reading fallback", "  Reading files…\n› ask\n", "Reading files…"},
+		{"wrapped prompt", "❯ Summarize\n  Reading the changelog...\n? for shortcuts", ""},
+		{"codex answer bullet", "• Writing release notes... done\n• Working (4s • esc to interrupt)\n› ask", "Working"},
+		{"codex answer only", "› Write notes\n• Writing release notes... done\n› ask", ""},
 		{"unicode bound", "⏺ Read(" + strings.Repeat("я", draftLineMax) + ")\n✢ Scurrying…", "Read(" + strings.Repeat("я", draftLineMax-len("Read(")-1) + "…"},
 		{"prompts and footers", "› Reading the changelog...\n❯ Thinking about the last release…\n> Generating...\nesc to cancel\n? for shortcuts", ""},
 		{"completed answer", "⏺ Write(notes.md)\n✢ Scurrying…\n● Writing release notes... done\n❯", ""},
@@ -127,8 +129,9 @@ func TestDraftStreamStopsAndInterrupts(t *testing.T) {
 	tr.yard.Result("InterruptSession", map[string]any{"sent": true})
 	cur, _ := lastDraft(tr.tg)["draft_id"].(float64)
 	tr.r.handle(ctx, stopUpdate(t, 5, int(cur)))
-	if row, ok, _ := tr.st.ReadStateOf(ctx, 101); !ok || row.State != store.ReadDone {
-		t.Fatalf("stopped turn read state = %+v %v, want ReadDone", row, ok)
+	busy, _ := tr.r.aware.ThreadState(9)
+	if row, ok, _ := tr.st.ReadStateOf(ctx, 101); busy || !ok || row.State != store.ReadDone {
+		t.Fatalf("after lone stop busy=%v state=%+v %v, want idle ReadDone", busy, row, ok)
 	}
 	tr.r.aware.Landed(ctx, rt, 9, 102, 3, "next")
 	testutil.Wait(t, "next turn gets a new id", func() bool {

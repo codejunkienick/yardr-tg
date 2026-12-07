@@ -22,15 +22,16 @@ var ansi = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07
 
 const (
 	draftSpinner = `(?:[\x{2800}-\x{28ff}✻✽✶✳✢·∴•◦*] ?)?`
+	liveSpinner  = `[\x{2800}-\x{28ff}✻✽✶✳✢·∴◦*] ?`
 	draftElapsed = `\d+(?:\.\d+)?[hms](?: \d+(?:\.\d+)?[hms])*`
 )
 
 var (
-	working      = regexp.MustCompile(`^` + draftSpinner + `(Working$|\p{Lu}\p{L}*ing\b.*(?:…|\.\.\.|interrupt).*)`)
+	working      = regexp.MustCompile(`^(?:` + draftSpinner + `(Working)$|` + liveSpinner + `(\p{Lu}\p{L}*ing\b.*(?:…|\.\.\.|esc to interrupt\)))$)`)
 	agyCounter   = regexp.MustCompile(`^` + draftSpinner + `(Running [Cc]ommand(?::? *(?:\d+(?:\.\d+)?[hms]?)? *(?:…|\.\.\.)? *(?:\d+(?:\.\d+)?[hms]?)?)$)`)
 	agyThought   = regexp.MustCompile(`^(?:[●○\x{2800}-\x{28ff}] )?((?:Thought for ` + draftElapsed + ` \(.+\)|(?:Thought|Thinking): .+))$`)
 	agyStep      = regexp.MustCompile(`^● (?:Ran|Explored)\b`)
-	codexProse   = regexp.MustCompile(`^• (?:(?:Everything|Something|Nothing|Anything)\b|[A-Z][a-z]*ing (?:is|are|was|were)\b)`)
+	codexProse   = regexp.MustCompile(`^• (?:(?:Everything|Something|Nothing|Anything)\b|[A-Z][a-z]*ing (?:is|are|was|were)\b|.*\w(?:\.\.\.|…) \S)`)
 	draftThought = regexp.MustCompile(`^(?:[✻✽✶✳✢·∴] |┃ ◆ )(Thinking(?:….*|\.\.\..*|: .+))$`)
 	museStatus   = regexp.MustCompile(`^[◆◇◈] (.+) \(` + draftElapsed + ` · esc to interrupt\)$`)
 	museTool     = regexp.MustCompile(`^└ [◆◇◈] (.+) running ` + draftElapsed + `$`)
@@ -157,10 +158,10 @@ func draftRowStatus(row, clean string) (action, thought, status string) {
 		return action, "", ""
 	}
 	if m := working.FindStringSubmatch(clean); m != nil {
-		return "", "", m[1]
+		return "", "", m[1] + m[2]
 	}
 	if m := working.FindStringSubmatch(row); m != nil {
-		return "", "", draftNoise.ReplaceAllString(m[1], "")
+		return "", "", draftNoise.ReplaceAllString(m[1]+m[2], "")
 	}
 	return "", "", ""
 }
