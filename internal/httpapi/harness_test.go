@@ -191,6 +191,16 @@ crew = "clerk"
 	return b
 }
 
+// drained waits until the relay has handled update and advanced the Telegram
+// offset cursor past it (hook delivery, LogMessage and Landed all committed).
+func (b *bridge) drained(t *testing.T, update int64) {
+	t.Helper()
+	testutil.Wait(t, "Telegram cursor", func() bool {
+		offset, _, _ := b.st.Cursor(t.Context(), store.CursorTelegramOffset)
+		return offset >= update+1
+	})
+}
+
 // post calls the API with the bearer and returns status and answer.
 func (b *bridge) post(t *testing.T, path, auth string, body any) (int, map[string]any) {
 	t.Helper()

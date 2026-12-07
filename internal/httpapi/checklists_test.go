@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"yardr-tg/internal/store"
 	"yardr-tg/internal/testutil"
 )
 
@@ -66,10 +65,7 @@ func TestChecklistAPI(t *testing.T) {
 		t.Fatalf("read-only edit: %+v", m)
 	}
 	b.tg.Updates <- tap(10, 1, m.Keyboard[0][0].CallbackData)
-	testutil.Wait(t, "read-only tap drained", func() bool {
-		offset, _, _ := b.st.Cursor(t.Context(), store.CursorTelegramOffset)
-		return offset == 11
-	})
+	b.drained(t, 10)
 	if len(b.called("hook")) > 0 || len(b.called("editMessageText")) != 2 {
 		t.Fatal("old button acted on a read-only checklist")
 	}
@@ -102,15 +98,8 @@ func TestChecklistDebounce(t *testing.T) {
 		msg["is_topic_message"], msg["message_thread_id"] = true, 77
 		return u
 	}
-	drained := func(update int64) {
-		t.Helper()
-		testutil.Wait(t, "Telegram cursor", func() bool {
-			offset, _, _ := b.st.Cursor(t.Context(), store.CursorTelegramOffset)
-			return offset == update+1
-		})
-	}
 	b.tg.Updates <- []map[string]any{topicTap(30, 0, chatID), topicTap(31, 2, chatID+1)}
-	drained(31)
+	b.drained(t, 31)
 	first, ok, err := b.st.NextChecklistBatch(t.Context())
 	if err != nil || !ok || len(b.called("hook")) > 0 || len(b.called("editMessageText")) != 1 ||
 		b.tg.Message(int64(mid)).Text != "<b>Release</b>\n☑ Build\n☑ Vet\n☐ Ship" {
@@ -118,7 +107,7 @@ func TestChecklistDebounce(t *testing.T) {
 	}
 	// The final two taps cancel. The first two survive in opposite directions.
 	b.tg.Updates <- []map[string]any{topicTap(32, 1, chatID), topicTap(33, 2, chatID), topicTap(34, 2, chatID)}
-	drained(34)
+	b.drained(t, 34)
 	next, ok, err := b.st.NextChecklistBatch(t.Context())
 	if err != nil || !ok || !next.Due.After(first.Due) || len(b.called("hook")) != 0 ||
 		len(b.called("answerCallbackQuery")) != 5 || len(b.called("editMessageText")) != 4 ||

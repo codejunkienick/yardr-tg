@@ -26,7 +26,7 @@ import (
 func TestEndToEnd(t *testing.T) {
 	b := start(t)
 	b.tg.Updates <- []map[string]any{message(10, 5, "deploy please", map[string]any{"quote": map[string]any{"text": "the [old] | plan"}})}
-	testutil.Wait(t, "hook delivery", func() bool { return len(b.called("hook")) == 1 })
+	b.drained(t, 10)
 	in := b.called("hook")[0].Body
 	if in["text"] != "[quoted: the (old) / plan]\ndeploy please" || in["conversation"] != "1001" || in["id"] != "42:1001:5" {
 		t.Fatalf("inbound %v", in)
@@ -158,7 +158,7 @@ func TestTellRotatesDraftUntilSend(t *testing.T) {
 func TestExplicitReact(t *testing.T) {
 	b := start(t)
 	b.tg.Updates <- []map[string]any{message(60, 70, "hello?", nil)}
-	testutil.Wait(t, "hook delivery", func() bool { return len(b.called("hook")) == 1 })
+	b.drained(t, 60)
 	for i, tc := range []struct{ reaction, mid, want string }{
 		{"seen", "", "\U0001F440"},
 		{"done", "", "\U0001F44C"},
