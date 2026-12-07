@@ -118,4 +118,35 @@ func TestSetMenuWithoutHubs(t *testing.T) {
 	if len(params.Commands) != 1 || params.Commands[0].Command != "decide" {
 		t.Fatalf("registered commands %+v, want /decide", params.Commands)
 	}
+	if params.Scope != nil {
+		t.Fatalf("default scope call carries scope %+v", params.Scope)
+	}
+
+	paired, pairedBot := testutil.NewTelegram(t)
+	pd := &daemon{cfg: &config.Config{Language: "en", Bot: config.Bot{ChatID: 2, UserID: 2}}, bot: pairedBot}
+	pd.cards = &cards.Service{}
+	pd.setMenu(t.Context(), log)
+	scoped := paired.Called("setMyCommands")
+	if len(scoped) != 2 {
+		t.Fatalf("got %d setMyCommands calls, want 2", len(scoped))
+	}
+	for i, c := range scoped {
+		var p tg.SetMyCommandsParams
+		if err := json.Unmarshal([]byte(c.Raw), &p); err != nil {
+			t.Fatal(err)
+		}
+		if len(p.Commands) != 1 || p.Commands[0].Command != "decide" {
+			t.Fatalf("call %d commands %+v, want /decide", i, p.Commands)
+		}
+		switch i {
+		case 0:
+			if p.Scope != nil {
+				t.Fatalf("first call carries scope %+v, want default", p.Scope)
+			}
+		case 1:
+			if p.Scope == nil || p.Scope.Type != "chat" || p.Scope.ChatID != 2 {
+				t.Fatalf("second call scope %+v, want chat 2", p.Scope)
+			}
+		}
+	}
 }

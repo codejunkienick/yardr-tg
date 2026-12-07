@@ -315,4 +315,10 @@ func (d *daemon) setMenu(ctx context.Context, log *slog.Logger) {
 	if err := d.bot.SetMyCommands(ctx, tg.SetMyCommandsParams{Commands: cmds}); err != nil {
 		log.Warn("yardr-tg: menu not set", "err", err)
 	}
+	if d.cfg.Bot.ChatID != 0 {
+		scoped := tg.SetMyCommandsParams{Commands: cmds, Scope: &tg.BotCommandScope{Type: "chat", ChatID: d.cfg.Bot.ChatID}}
+		if err := d.bot.SetMyCommands(ctx, scoped); err != nil {
+			log.Warn("yardr-tg: chat menu not set", "err", err)
+		}
+	}
 }
