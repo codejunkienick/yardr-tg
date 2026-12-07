@@ -45,20 +45,24 @@ type Options struct {
 	Hubs   *hubs.Service // nil without [yardr] home and operator
 	Log    *slog.Logger
 	Now    func() time.Time
+
+	// SendRetryBackoff sets the first ordinary send retry delay. Zero uses one second.
+	SendRetryBackoff time.Duration
 }
 
 // Server answers /v1/*.
 type Server struct {
-	cfg    *config.Config
-	secret string
-	bot    *tg.Client
-	st     *store.Store
-	relay  *relay.Relay
-	cards  *cards.Service
-	yard   *yard.Client
-	hubs   *hubs.Service
-	log    *slog.Logger
-	now    func() time.Time
+	cfg              *config.Config
+	secret           string
+	bot              *tg.Client
+	st               *store.Store
+	relay            *relay.Relay
+	cards            *cards.Service
+	yard             *yard.Client
+	hubs             *hubs.Service
+	log              *slog.Logger
+	now              func() time.Time
+	sendRetryBackoff time.Duration
 
 	pinMu sync.Mutex
 	pins  map[string]*sync.Mutex
@@ -78,8 +82,11 @@ func New(o Options) (*Server, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
+	if o.SendRetryBackoff <= 0 {
+		o.SendRetryBackoff = time.Second
+	}
 	return &Server{cfg: o.Config, secret: o.Secret, bot: o.Bot, st: o.Store, relay: o.Relay, cards: o.Cards, yard: o.Yard, hubs: o.Hubs,
-		log: o.Log, now: o.Now, pins: map[string]*sync.Mutex{}}, nil
+		log: o.Log, now: o.Now, sendRetryBackoff: o.SendRetryBackoff, pins: map[string]*sync.Mutex{}}, nil
 }
 
 // Listen binds addr, which must be a loopback address unless
@@ -98,7 +105,7 @@ func Listen(addr string, allowNonLoopback bool) (net.Listener, error) {
 // Serve answers on ln until ctx ends, then shuts down within 5 s.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	hs := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second,
-		WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 64 << 10,
+		WriteTimeout: 120 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 64 << 10,
 		ErrorLog: slog.NewLogLogger(s.log.Handler(), slog.LevelWarn)}
 	done := make(chan struct{})
 	go func() {

@@ -148,6 +148,7 @@ func (s *Server) apiSend(ctx context.Context, req request, keyHeader string) (an
 			return receipt{Conversation: rt.Conversation, Reason: reason, FailureKind: permanent}, nil
 		}
 	}
+	o.retryAmbiguous = len(o.asks) == 0
 	return s.send(ctx, o), nil
 }
 

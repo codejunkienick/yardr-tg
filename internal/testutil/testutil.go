@@ -265,6 +265,8 @@ type Telegram struct {
 	// Down answers 502 and Refuse 400 before the call is taken; Cut takes
 	// a send or edit and hangs up; Conflict answers getUpdates 409.
 	Down, Refuse, Cut, Conflict atomic.Bool
+	// Reply optionally handles a recorded call before the default reply.
+	Reply func(http.ResponseWriter, Call) bool
 	// Strict fails the test on a method the fake does not model.
 	Strict bool
 }
@@ -317,6 +319,9 @@ func (f *Telegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.Record(c)
+	if f.Reply != nil && f.Reply(w, c) {
+		return
+	}
 	if f.Cut.Load() && (method == "sendMessage" || method == "editMessageText") {
 		conn, _, _ := w.(http.Hijacker).Hijack()
 		conn.Close()

@@ -23,7 +23,7 @@ const (
 	ErrNotSent DeliveryKind = iota + 1
 	// ErrUnconfirmed: the request was written but no usable answer came back
 	// (timeout, EOF, reset, a 5xx, an unreadable 2xx). Telegram may have acted
-	// on it; the caller must reconcile and never resend blind.
+	// on it; the caller decides whether duplicate delivery is acceptable.
 	ErrUnconfirmed
 )
 
@@ -42,6 +42,8 @@ type DeliveryError struct {
 	Kind   DeliveryKind
 	Method string
 	Err    error // already redacted
+	// Transport reports a failure sending the HTTP request or reading its response.
+	Transport bool
 	// Code and Description carry a 5xx verdict's status and redacted
 	// text when one arrived; both stay zero when none did.
 	Code        int

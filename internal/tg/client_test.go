@@ -565,13 +565,42 @@ func TestTimeoutAfterTheRequestWasWrittenIsUnconfirmed(t *testing.T) {
 		t.Fatalf("hang after write: %v", err)
 	}
 	assertNoToken(t, err)
+	c.UploadTimeout = c.RequestTimeout
 	_, err = c.SendPhoto(context.Background(), SendMediaParams{ChatID: 1, File: FileBytes("a.png", []byte("PNG"))})
-	if !IsUnconfirmed(err) {
+	if !IsUnconfirmed(err) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("multipart hang after write: %v", err)
 	}
 	// A read-only call that times out is always safe to retry.
 	if _, err := c.GetMe(context.Background()); !IsNotSent(err) {
 		t.Fatalf("getMe hang: %v", err)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestMultipartUsesAnIndependentDeadline(t *testing.T) {
+	_, c := newFake(t, func(_ recorded, w http.ResponseWriter) { reply(w, 200, okMessage(1)) })
+	transport := c.HTTP.Transport
+	c.HTTP.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		want := 30 * time.Second
+		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+			want = 90 * time.Second
+		}
+		deadline, ok := r.Context().Deadline()
+		if remaining := time.Until(deadline); !ok || remaining > want || remaining < want-time.Second {
+			t.Errorf("%s deadline remaining %v, want about %v", r.Header.Get("Content-Type"), remaining, want)
+		}
+		return transport.RoundTrip(r)
+	})
+	c.RequestTimeout = 0 // exercise both defaults
+	ctx := context.Background()
+	if _, err := c.SendPhoto(ctx, SendMediaParams{ChatID: 1, File: FileBytes("a.png", []byte("PNG"))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.SendPhoto(ctx, SendMediaParams{ChatID: 1, File: InputFile{FileID: "id"}}); err != nil {
+		t.Fatal(err)
 	}
 }
 

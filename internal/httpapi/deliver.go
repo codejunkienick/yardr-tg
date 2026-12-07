@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -66,6 +67,8 @@ type outbound struct {
 	files       []file
 	keyboard    *tg.InlineKeyboardMarkup
 	asks        []store.AgentAsk // the ask: and act: ids the keyboard carries
+
+	retryAmbiguous bool // ordinary /v1/send only
 }
 
 // optionLineRE is one lettered option line of the visible text: a bullet,
@@ -91,9 +94,8 @@ func fingerprint(v any) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// send delivers o once under its key: refusals first, then the ledger,
-// then Telegram. A request whose earlier send may have landed is never
-// sent again.
+// send checks o, reserves its key and records the outcome of the Telegram
+// delivery. All attempts share the reservation.
 func (s *Server) send(ctx context.Context, o outbound) receipt {
 	conv := o.route.Conversation
 	fail := func(reason string) receipt {
@@ -180,7 +182,7 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 			return fail(reasonNotSent)
 		}
 	}
-	ids, fallback, err := s.telegram(ctx, o, body, files)
+	ids, fallback, err := s.deliver(ctx, o, body, files)
 	if err == nil {
 		for _, a := range o.asks {
 			if mid, _ := strconv.ParseInt(ids[0], 10, 64); mid > 0 {
@@ -190,7 +192,10 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 	}
 	r := telegramReceipt(err)
 	r.Conversation = conv
-	if ferr := s.st.FinishDelivery(ctx, o.key, statusOf(err), strings.Join(ids, ","), s.now()); ferr != nil {
+	// The client can disconnect while Telegram's outcome still needs saving.
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if ferr := s.st.FinishDelivery(save, o.key, statusOf(err), strings.Join(ids, ","), s.now()); ferr != nil {
 		s.log.Error("httpapi: delivery outcome not recorded", "err", ferr)
 	}
 	if err != nil {
@@ -217,6 +222,50 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 	return r
 }
 
+func (s *Server) deliver(ctx context.Context, o outbound, body string, files []media.Outbound) ([]string, string, error) {
+	var last, ambiguous error
+attempts:
+	for attempt := 0; ; attempt++ {
+		ids, fallback, err := s.telegram(ctx, o, body, files)
+		if err == nil || !o.retryAmbiguous {
+			return ids, fallback, err
+		}
+		last = err
+		if tg.IsUnconfirmed(err) {
+			ambiguous = err
+		}
+		if attempt == 2 || !retryableSend(err) {
+			break
+		}
+		timer := time.NewTimer(time.Duration(attempt+1) * s.sendRetryBackoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			break attempts
+		case <-timer.C:
+		}
+	}
+	if ambiguous != nil {
+		// A later refusal cannot prove that an earlier attempt was not sent.
+		return nil, "", ambiguous
+	}
+	return nil, "", last
+}
+
+func retryableSend(err error) bool {
+	var de *tg.DeliveryError
+	if !errors.As(err, &de) {
+		return false
+	}
+	switch de.Code {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	case 0:
+		return de.Kind == tg.ErrUnconfirmed && de.Transport
+	}
+	return false
+}
+
 func albumRefusal(fs []file) string {
 	if len(fs) < 2 {
 		return ""
@@ -241,7 +290,7 @@ func albumRefusal(fs []file) string {
 	return ""
 }
 
-// telegram makes the one call o needs and returns the message ids sent
+// telegram makes one delivery attempt and returns the message ids sent
 // and the plain-text fallback's reason, if it was taken.
 func (s *Server) telegram(ctx context.Context, o outbound, body string, files []media.Outbound) ([]string, string, error) {
 	chat, thread := s.cfg.Bot.ChatID, o.route.Thread

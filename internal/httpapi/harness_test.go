@@ -174,7 +174,7 @@ crew = "clerk"
 		t.Fatal(err)
 	}
 	api, err := httpapi.New(httpapi.Options{Config: cfg, Secret: secret, Bot: bot, Store: st, Relay: rel, Cards: svc,
-		Yard: yc, Hubs: hub, Log: f.log})
+		Yard: yc, Hubs: hub, Log: f.log, SendRetryBackoff: time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}

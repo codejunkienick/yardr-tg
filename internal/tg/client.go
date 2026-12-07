@@ -42,10 +42,12 @@ type Client struct {
 	// this package returns has it removed.
 	Token string
 	// HTTP sends the requests. It must not set Timeout, which would cut long
-	// polls short; deadlines come from RequestTimeout and the context.
+	// polls short; deadlines come from the call timeouts and the context.
 	HTTP *http.Client
 	// RequestTimeout bounds one call; getUpdates adds its long-poll timeout.
 	RequestTimeout time.Duration
+	// UploadTimeout bounds one multipart upload. Zero uses 90 seconds.
+	UploadTimeout time.Duration
 
 	reactions keyedMutex
 }
@@ -153,7 +155,14 @@ func (c *Client) send(ctx context.Context, method string, extra time.Duration, p
 	if err := ctx.Err(); err != nil {
 		return &DeliveryError{Kind: ErrNotSent, Method: method, Err: c.redact(err)}
 	}
-	ctx, cancel := context.WithTimeout(ctx, c.timeout()+extra)
+	timeout := c.timeout() + extra
+	if p.form != nil {
+		timeout = c.UploadTimeout
+		if timeout <= 0 {
+			timeout = 90 * time.Second
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	var written atomic.Bool
@@ -200,13 +209,15 @@ func (c *Client) send(ctx context.Context, method string, extra time.Duration, p
 	resp, err := c.httpClient().Do(req)
 	finish()
 	if err != nil {
-		return c.transportError(method, mutating, written.Load(), err)
+		de := c.transportError(method, mutating, written.Load(), err)
+		de.Transport = true
+		return de
 	}
 	defer resp.Body.Close()
 	return c.decode(method, mutating, written.Load(), resp, out)
 }
 
-func (c *Client) transportError(method string, mutating, written bool, err error) error {
+func (c *Client) transportError(method string, mutating, written bool, err error) *DeliveryError {
 	kind := ErrNotSent
 	if mutating && written {
 		kind = ErrUnconfirmed
@@ -217,15 +228,14 @@ func (c *Client) transportError(method string, mutating, written bool, err error
 // gatewayError is a 5xx verdict: unconfirmed like any written request
 // without a usable answer, with the status and redacted text kept.
 func (c *Client) gatewayError(method string, mutating, written bool, code int, desc string, cause error) error {
-	err := c.transportError(method, mutating, written, cause)
-	if de, ok := err.(*DeliveryError); ok {
-		de.Code, de.Description = code, desc
-	}
-	return err
+	de := c.transportError(method, mutating, written, cause)
+	de.Code, de.Description = code, desc
+	return de
 }
 
 func (c *Client) decode(method string, mutating, written bool, resp *http.Response, out any) error {
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))
+	readFailed := err != nil
 	if err == nil && len(raw) > MaxResponseBytes {
 		err = errors.New("response larger than the cap")
 	}
@@ -234,7 +244,12 @@ func (c *Client) decode(method string, mutating, written bool, resp *http.Respon
 			return &APIError{Method: method, Code: resp.StatusCode, Description: "unreadable response body"}
 		}
 		// A request answered at all was written; its verdict is lost.
-		return c.transportError(method, mutating, true, err)
+		de := c.transportError(method, mutating, true, err)
+		de.Transport = readFailed
+		if resp.StatusCode >= 500 {
+			de.Code = resp.StatusCode
+		}
+		return de
 	}
 	var env apiResponse
 	if jerr := json.Unmarshal(raw, &env); jerr != nil || (!env.OK && env.ErrorCode == 0 && resp.StatusCode < 300) {

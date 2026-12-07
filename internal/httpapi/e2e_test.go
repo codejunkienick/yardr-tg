@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -211,8 +213,8 @@ func TestSendRefusals(t *testing.T) {
 	}
 }
 
-// A key is one delivery: a retry answers from the ledger, another text
-// under it is refused, and an unconfirmed send is never sent again.
+// A key is one delivery: replays use the ledger, another text under the
+// same key is refused, and an exhausted delivery stays ambiguous.
 func TestSendLedger(t *testing.T) {
 	b := start(t)
 	for range 2 {
@@ -237,8 +239,90 @@ func TestSendLedger(t *testing.T) {
 	if _, ans := b.post(t, "/v1/send", secret, map[string]any{"text": "lost", "key": "u"}); ans["delivered"] != false {
 		t.Fatalf("retry of an unconfirmed send %v", ans)
 	}
-	if n := len(b.called("sendMessage")); n != 2 {
-		t.Fatalf("sendMessage %d times, want the unconfirmed one once", n)
+	if n := len(b.called("sendMessage")); n != 4 {
+		t.Fatalf("sendMessage %d times, want one success and three cuts", n)
+	}
+}
+
+func TestSendRetryPolicy(t *testing.T) {
+	const cut = -1
+	for _, tc := range []struct {
+		name, path, method string
+		replies            []int
+		reason             string
+	}{
+		{"cut recovers", "/v1/send", "sendMessage", []int{cut, 200}, ""},
+		{"gateway recovers", "/v1/send", "sendMessage", []int{502, 503, 200}, ""},
+		{"multipart reopens", "/v1/send", "sendDocument", []int{504, 200}, ""},
+		{"rate limit", "/v1/send", "sendMessage", []int{429}, "telegram_rejected_not_sent_429"},
+		{"rejection", "/v1/send", "sendMessage", []int{400}, "telegram_rejected_not_sent_400"},
+		{"other server error", "/v1/send", "sendMessage", []int{500}, "ambiguous_delivery_requires_manual_reconciliation"},
+		{"later rejection", "/v1/send", "sendMessage", []int{502, 400}, "ambiguous_delivery_requires_manual_reconciliation"},
+		{"native ask", "/v1/run-ask", "sendMessage", []int{cut}, "ambiguous_delivery_requires_manual_reconciliation"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := startWith(t, "", func(f *fakes) {
+				f.tg.Reply = func(w http.ResponseWriter, c testutil.Call) bool {
+					if c.Method != tc.method {
+						return false
+					}
+					i := len(f.called(tc.method)) - 1
+					if i >= len(tc.replies) {
+						return false
+					}
+					status := tc.replies[i]
+					f.tg.Cut.Store(status == cut)
+					if status == cut || status == 200 {
+						return false
+					}
+					testutil.JSON(w, status, map[string]any{"ok": false, "error_code": status})
+					return true
+				}
+			})
+			body := map[string]any{"text": "hello", "key": "retry"}
+			if tc.path == "/v1/run-ask" {
+				body = map[string]any{"key": "retry", "bead": "yt-2", "ask": "1"}
+			}
+			if tc.method == "sendDocument" {
+				path := filepath.Join(t.TempDir(), "file.txt")
+				if err := os.WriteFile(path, []byte("payload"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				body["attachment"] = path
+			}
+			code, ans := b.post(t, tc.path, secret, body)
+			if code != 200 || ans["delivered"] != (tc.reason == "") || tc.reason != "" && ans["reason"] != tc.reason {
+				t.Fatalf("response %d %v", code, ans)
+			}
+			if n := len(b.called(tc.method)); n != len(tc.replies) {
+				t.Fatalf("%s attempts %d, want %d", tc.method, n, len(tc.replies))
+			}
+			if tc.method == "sendDocument" && b.tg.Last().Document != "file.txt:payload" {
+				t.Fatalf("retried document was not uploaded")
+			}
+		})
+	}
+}
+
+func TestCancelledSendRecordsAmbiguity(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b := startWith(t, "", func(f *fakes) {
+		f.tg.Reply = func(w http.ResponseWriter, c testutil.Call) bool {
+			if c.Method != "sendMessage" {
+				return false
+			}
+			cancel() // Telegram has read the body before the caller disconnects.
+			testutil.JSON(w, 502, map[string]any{"ok": false, "error_code": 502})
+			return true
+		}
+	})
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/send", strings.NewReader(`{"text":"hello","key":"cancelled"}`))
+	req.Header.Set("Authorization", "Bearer "+secret)
+	b.api.Config.Handler.ServeHTTP(httptest.NewRecorder(), req)
+	d, ok, err := b.st.Delivery(context.Background(), "cancelled")
+	if err != nil || !ok || d.Status != store.DeliveryAmbiguous || len(b.called("sendMessage")) != 1 {
+		t.Fatalf("cancelled send ledger: %v, %v, %v", d, ok, err)
 	}
 }
 
