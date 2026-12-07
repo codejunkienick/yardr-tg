@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strconv"
 
 	"yardr-tg/internal/tg"
@@ -76,11 +77,15 @@ func (s *Server) widgetErr(err error) (any, error) {
 	}
 	if s.log != nil {
 		var api *tg.APIError
+		var rl *tg.RateLimitError
 		var de *tg.DeliveryError
 		switch {
 		case errors.As(err, &api):
 			s.log.Warn("httpapi: widget rejected by Telegram",
 				"method", api.Method, "code", api.Code, "description", api.Description)
+		case errors.As(err, &rl):
+			s.log.Warn("httpapi: widget rate limited",
+				"method", rl.Method, "code", http.StatusTooManyRequests, "description", rl.Description)
 		case errors.As(err, &de) && de.Kind == tg.ErrUnconfirmed:
 			if de.Code != 0 {
 				s.log.Warn("httpapi: widget delivery unconfirmed",

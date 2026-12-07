@@ -410,8 +410,8 @@ func TestRateLimitParsesRetryAfter(t *testing.T) {
 	for i, want := range []time.Duration{7 * time.Second, time.Second, time.Second, time.Second} {
 		_, err := c.SendMessage(context.Background(), SendMessageParams{ChatID: 1, Text: "x"})
 		var rl *RateLimitError
-		if !errors.As(err, &rl) || rl.RetryAfter != want || rl.Method != "sendMessage" {
-			t.Fatalf("body %d: %v", i, err)
+		if !errors.As(err, &rl) || rl.RetryAfter != want || rl.Method != "sendMessage" || rl.Description == "" {
+			t.Fatalf("body %d: %+v", i, rl)
 		}
 	}
 }

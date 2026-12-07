@@ -247,7 +247,7 @@ func (c *Client) decode(method string, mutating, written bool, resp *http.Respon
 		de := c.transportError(method, mutating, true, err)
 		de.Transport = readFailed
 		if resp.StatusCode >= 500 {
-			de.Code = resp.StatusCode
+			de.Code, de.Description = resp.StatusCode, "unreadable response body"
 		}
 		return de
 	}
@@ -273,7 +273,7 @@ func (c *Client) decode(method string, mutating, written bool, resp *http.Respon
 	desc := bound(c.scrub(env.Description), 200)
 	switch {
 	case code == http.StatusTooManyRequests:
-		return &RateLimitError{Method: method, RetryAfter: retryAfter(env)}
+		return &RateLimitError{Method: method, RetryAfter: retryAfter(env), Description: desc}
 	case code >= 500:
 		return c.gatewayError(method, mutating, written, code, desc, fmt.Errorf("telegram %d: %s", code, desc))
 	}
@@ -288,7 +288,7 @@ func (c *Client) unenveloped(method string, mutating, written bool, status, size
 	case status < 300:
 		return c.transportError(method, mutating, true, err)
 	case status == http.StatusTooManyRequests:
-		return &RateLimitError{Method: method, RetryAfter: time.Second}
+		return &RateLimitError{Method: method, RetryAfter: time.Second, Description: err.Error()}
 	case status >= 500:
 		return c.gatewayError(method, mutating, written, status, err.Error(), err)
 	}

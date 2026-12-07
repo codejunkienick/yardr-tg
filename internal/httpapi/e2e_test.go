@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -678,7 +679,29 @@ func TestWidgetRouteAndQueryAck(t *testing.T) {
 // A widget Telegram refuses keeps its receipt and logs the API description.
 func TestWidgetLogsTelegramRefusal(t *testing.T) {
 	var buf bytes.Buffer
-	b := startWith(t, `read = "✍"`, func(f *fakes) { f.log = slog.New(slog.NewTextHandler(&buf, nil)) })
+	var mode atomic.Int32 // 1: 429, 2: truncated 502
+	b := startWith(t, `read = "✍"`, func(f *fakes) {
+		f.log = slog.New(slog.NewTextHandler(&buf, nil))
+		// Installed before the bridge runs: the harness polls getUpdates
+		// in the background, so Reply must never be swapped mid-test.
+		f.tg.Reply = func(w http.ResponseWriter, c testutil.Call) bool {
+			if c.Method != "sendWidget" {
+				return false
+			}
+			switch mode.Load() {
+			case 1:
+				testutil.JSON(w, 429, map[string]any{"ok": false, "error_code": 429,
+					"description": "Too Many Requests: retry after 1", "parameters": map[string]any{"retry_after": 1}})
+			case 2:
+				conn, _, _ := w.(http.Hijacker).Hijack()
+				conn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 64\r\nConnection: close\r\n\r\n{\"ok\":false,"))
+				conn.Close()
+			default:
+				return false
+			}
+			return true
+		}
+	})
 	b.tg.Refuse.Store(true)
 	code, ans := b.post(t, "/v1/widget", secret, map[string]any{"html": "<b>x</b>"})
 	if code != 200 || ans["reason"] != "telegram_rejected_not_sent_400" || !strings.Contains(buf.String(), "chat not found") {
@@ -693,5 +716,24 @@ func TestWidgetLogsTelegramRefusal(t *testing.T) {
 		!strings.Contains(log, "widget delivery unconfirmed") || !strings.Contains(log, "method=sendWidget") ||
 		!strings.Contains(log, "code=502") || !strings.Contains(log, `description="Bad Gateway"`) {
 		t.Fatalf("gateway %d %v log %q", code, ans, log)
+	}
+	b.tg.Down.Store(false)
+	mode.Store(1)
+	buf.Reset()
+	code, ans = b.post(t, "/v1/widget", secret, map[string]any{"html": "<b>x</b>"})
+	log = buf.String()
+	if code != 200 || ans["reason"] != "telegram_rejected_not_sent_429" ||
+		!strings.Contains(log, "widget rate limited") || !strings.Contains(log, "method=sendWidget") ||
+		!strings.Contains(log, "code=429") || !strings.Contains(log, `description="Too Many Requests: retry after 1"`) {
+		t.Fatalf("limited %d %v log %q", code, ans, log)
+	}
+	mode.Store(2)
+	buf.Reset()
+	code, ans = b.post(t, "/v1/widget", secret, map[string]any{"html": "<b>x</b>"})
+	log = buf.String()
+	if code != 200 || ans["reason"] != "ambiguous_delivery_requires_manual_reconciliation" ||
+		!strings.Contains(log, "widget delivery unconfirmed") || !strings.Contains(log, "method=sendWidget") ||
+		!strings.Contains(log, "code=502") || !strings.Contains(log, `description="unreadable response body"`) {
+		t.Fatalf("truncated %d %v log %q", code, ans, log)
 	}
 }

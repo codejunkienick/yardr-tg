@@ -44,8 +44,8 @@ type DeliveryError struct {
 	Err    error // already redacted
 	// Transport reports a failure sending the HTTP request or reading its response.
 	Transport bool
-	// Code and Description carry a 5xx verdict's status and redacted
-	// text when one arrived; both stay zero when none did.
+	// Code and Description carry a 5xx status and redacted text when one
+	// arrived, even if its body was unreadable; both stay zero when none did.
 	Code        int
 	Description string
 }
@@ -88,6 +88,8 @@ func (e *APIError) Is(target error) bool { return target == ErrConflict409 && e.
 type RateLimitError struct {
 	Method     string
 	RetryAfter time.Duration
+	// Description is Telegram's text, bounded and redacted.
+	Description string
 }
 
 func (e *RateLimitError) Error() string {
