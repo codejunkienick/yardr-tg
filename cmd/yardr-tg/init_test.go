@@ -479,6 +479,68 @@ func TestInitNoClobberAndForce(t *testing.T) {
 	assertNoSecretLeak(t, out.String()+"\n"+errs.String(), otherSecret, cb1, cb2)
 }
 
+func TestInitDefersCrewEnvUntilStep3(t *testing.T) {
+	const badToken = "99999:DO_NOT_LEAK_THIS_TOKEN"
+	cases := []struct {
+		name  string
+		stdin string
+		reply func(http.ResponseWriter, testutil.Call) bool
+	}{
+		{name: "empty_token", stdin: "   \n"},
+		{
+			name:  "getMe_401",
+			stdin: badToken + "\n",
+			reply: func(w http.ResponseWriter, c testutil.Call) bool {
+				testutil.JSON(w, 401, map[string]any{"ok": false, "error_code": 401, "description": "Unauthorized"})
+				return true
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			cfgDir := filepath.Join(home, ".config", "myyard-telegram")
+			if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			envPath := filepath.Join(cfgDir, "tgbridge.env")
+			if err := os.WriteFile(envPath, []byte("OLD=1\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			preserved := filepath.Join(cfgDir, "tgbridge.crew.env")
+			args := []string{"--user-id", "123", "--operator", "alice", "--timezone", "UTC"}
+
+			fake, deps := initTestDeps(t, home)
+			if tc.reply != nil {
+				fake.Reply = tc.reply
+			}
+			var out, errs bytes.Buffer
+			if code := runInit(context.Background(), args, strings.NewReader(tc.stdin), &out, &errs, deps); code == 0 {
+				t.Fatalf("expected Step 1 failure, got success: %s", out.String())
+			}
+			if _, err := os.Lstat(preserved); !os.IsNotExist(err) {
+				t.Fatalf("aborted init orphaned %s (err=%v)", preserved, err)
+			}
+			if got, _ := os.ReadFile(envPath); string(got) != "OLD=1\n" {
+				t.Fatalf("source env rotated before Step 3: %q", got)
+			}
+
+			// The immediate retry succeeds without moving anything aside.
+			_, deps = initTestDeps(t, home)
+			out.Reset()
+			errs.Reset()
+			if code := runInit(context.Background(), args, strings.NewReader("987654321:TOK\n\n"), &out, &errs, deps); code != 0 {
+				t.Fatalf("retry failed (%d): %s", code, errs.String())
+			}
+			assertMode(t, preserved, 0o600)
+			if got, _ := os.ReadFile(preserved); string(got) != "OLD=1\n" {
+				t.Fatalf("retry did not preserve unrelated keys: %q", got)
+			}
+			assertNoSecretLeak(t, out.String()+"\n"+errs.String(), badToken)
+		})
+	}
+}
+
 func TestInitEchoSuppressionAndPipe(t *testing.T) {
 	home := t.TempDir()
 	fake, deps := initTestDeps(t, home)

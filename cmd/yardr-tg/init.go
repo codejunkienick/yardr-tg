@@ -330,10 +330,13 @@ func executeInit(ctx context.Context, opts initOptions, home, settingsPath strin
 			sourceEnvPath, yardInfo.crew, opts.yardHome, yardInfo.crew)
 	}
 	credEnv := sourceCredentialEnv(opts.hookName)
-	preservedCrewEnv, err := preserveSharedBridgeEnv(sourceEnvPath, credEnv)
+	// Inspect early so a conflicting <hook>.crew.env fails fast, but defer
+	// the actual write to Step 3: an aborted Step 1/2 must not orphan it.
+	pendingPreserve, err := inspectSharedBridgeEnv(sourceEnvPath, credEnv)
 	if err != nil {
 		return err
 	}
+	var preservedCrewEnv string
 	reader := bufio.NewReader(in)
 
 	// Step 1: Bot token & getMe (confirm echo suppression before prompting on a TTY).
@@ -427,6 +430,22 @@ func executeInit(ctx context.Context, opts initOptions, home, settingsPath strin
 		{tokenPath, []byte(token + "\n")},
 		{hookSecretPath, []byte(hookSecret + "\n")},
 		{callbackSecretPath, []byte(callbackSecret + "\n")},
+	} {
+		if err := writePrivateFile(f.path, f.data, true); err != nil {
+			return err
+		}
+	}
+	// Preserve the shared bridge env only now, right before rotating it.
+	if pendingPreserve.path != "" {
+		if err := writePrivateFile(pendingPreserve.path, pendingPreserve.raw, false); err != nil {
+			return fmt.Errorf("init: cannot preserve %s credentials at %s", sourceEnvPath, pendingPreserve.path)
+		}
+		preservedCrewEnv = pendingPreserve.path
+	}
+	for _, f := range []struct {
+		path string
+		data []byte
+	}{
 		{sourceEnvPath, []byte(credEnv + "=" + callbackSecret + "\n")},
 		{sourceYAMLPath, sourceYAML},
 	} {
@@ -477,29 +496,37 @@ func executeInit(ctx context.Context, opts initOptions, home, settingsPath strin
 	return nil
 }
 
-// preserveSharedBridgeEnv keeps a pre-existing bridge env file's unrelated
-// keys: when sourceEnvPath already holds keys other than the bridge's own
-// (it was the crew's shared env_file before the operator unset it), the
-// original is copied byte-identical to a crew-owned 0600 file so init can
-// rotate the bridge file without erasing GiveSecret credentials. It returns
-// the preserved path, or "" when there was nothing unrelated to keep.
-func preserveSharedBridgeEnv(sourceEnvPath, credEnv string) (string, error) {
+// pendingBridgePreserve is a deferred <hook>.crew.env write: the inspected
+// bytes and target path, written in Step 3 right before rotating the bridge
+// file. A zero value means there is nothing unrelated to keep.
+type pendingBridgePreserve struct {
+	path string
+	raw  []byte
+}
+
+// inspectSharedBridgeEnv checks whether a pre-existing bridge env file holds
+// keys unrelated to the bridge (it was the crew's shared env_file before the
+// operator unset it). It performs every check but writes nothing; the caller
+// copies the returned bytes to the returned path (0600, no-clobber) in Step 3
+// right before rotating the bridge file, so an aborted Step 1/2 leaves no
+// orphaned <hook>.crew.env behind to block the retry.
+func inspectSharedBridgeEnv(sourceEnvPath, credEnv string) (pendingBridgePreserve, error) {
 	st, err := os.Lstat(sourceEnvPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return "", nil
+			return pendingBridgePreserve{}, nil
 		}
-		return "", fmt.Errorf("init: cannot inspect %s", sourceEnvPath)
+		return pendingBridgePreserve{}, fmt.Errorf("init: cannot inspect %s", sourceEnvPath)
 	}
 	if st.Mode()&os.ModeSymlink != 0 {
-		return "", nil // the write step refuses symlinks with its own error
+		return pendingBridgePreserve{}, nil // the write step refuses symlinks with its own error
 	}
 	if st.Size() > maxHookEnvFileBytes {
-		return "", fmt.Errorf("init: %s exceeds size limit", sourceEnvPath)
+		return pendingBridgePreserve{}, fmt.Errorf("init: %s exceeds size limit", sourceEnvPath)
 	}
 	raw, err := os.ReadFile(sourceEnvPath)
 	if err != nil {
-		return "", fmt.Errorf("init: cannot read %s", sourceEnvPath)
+		return pendingBridgePreserve{}, fmt.Errorf("init: cannot read %s", sourceEnvPath)
 	}
 	unrelated := false
 	for _, rawLine := range strings.Split(string(raw), "\n") {
@@ -514,16 +541,13 @@ func preserveSharedBridgeEnv(sourceEnvPath, credEnv string) (string, error) {
 		}
 	}
 	if !unrelated {
-		return "", nil
+		return pendingBridgePreserve{}, nil
 	}
 	preserved := strings.TrimSuffix(sourceEnvPath, ".env") + ".crew.env"
 	if _, err := os.Lstat(preserved); err == nil {
-		return "", fmt.Errorf("init: %s holds unrelated credentials but %s already exists; move it aside and re-run init", sourceEnvPath, preserved)
+		return pendingBridgePreserve{}, fmt.Errorf("init: %s holds unrelated credentials but %s already exists; move it aside and re-run init", sourceEnvPath, preserved)
 	}
-	if err := writePrivateFile(preserved, raw, false); err != nil {
-		return "", fmt.Errorf("init: cannot preserve %s credentials at %s", sourceEnvPath, preserved)
-	}
-	return preserved, nil
+	return pendingBridgePreserve{path: preserved, raw: raw}, nil
 }
 
 func readTokenLine(raw io.Reader, br *bufio.Reader, out io.Writer, suppressEcho func(*os.File) (func(), bool, error)) (string, error) {
