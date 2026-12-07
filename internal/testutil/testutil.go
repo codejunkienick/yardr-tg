@@ -5,7 +5,9 @@ package testutil
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -20,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -285,14 +288,46 @@ func failure(code int, desc string) map[string]any {
 	return map[string]any{"ok": false, "error_code": code, "description": desc}
 }
 
+func isCanceledRead(ctx context.Context, err error) bool {
+	return ctx.Err() != nil ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, http.ErrBodyReadAfterClose) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EPIPE)
+}
+
 func (f *Telegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Context().Err() != nil {
+		return
+	}
 	method := r.URL.Path[strings.LastIndexByte(r.URL.Path, '/')+1:]
 	c := Call{Method: method, Body: map[string]any{}}
 	doc := ""
 	if ct, params, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct == "multipart/form-data" {
 		mr := multipart.NewReader(r.Body, params["boundary"])
-		for part, err := mr.NextPart(); err == nil; part, err = mr.NextPart() {
-			b, _ := io.ReadAll(part)
+		for {
+			part, err := mr.NextPart()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				if isCanceledRead(r.Context(), err) {
+					return
+				}
+				f.t.Errorf("%s multipart: %v", method, err)
+				return
+			}
+			b, err := io.ReadAll(part)
+			if err != nil {
+				if isCanceledRead(r.Context(), err) {
+					return
+				}
+				f.t.Errorf("%s multipart part: %v", method, err)
+				return
+			}
 			switch {
 			case part.FileName() != "":
 				doc = part.FileName() + ":" + string(b)
@@ -304,7 +339,15 @@ func (f *Telegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			c.Body[part.FormName()] = string(b)
 		}
 	} else {
-		raw, _ := io.ReadAll(r.Body)
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			if isCanceledRead(r.Context(), err) {
+				return
+			}
+			f.t.Errorf("%s body read: %v", method, err)
+			JSON(w, 400, failure(400, "Bad Request"))
+			return
+		}
 		c.Raw, c.Body = string(raw), decode(raw)
 		if err := json.Unmarshal(raw, &c.Params); err != nil {
 			f.t.Errorf("%s body: %v", method, err)
@@ -344,6 +387,8 @@ func (f *Telegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		select {
 		case ups := <-f.Updates:
 			JSON(w, 200, map[string]any{"ok": true, "result": ups})
+		case <-r.Context().Done():
+			return
 		case <-time.After(20 * time.Millisecond):
 			JSON(w, 200, map[string]any{"ok": true, "result": []any{}})
 		}
