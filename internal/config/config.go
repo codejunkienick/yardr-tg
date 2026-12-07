@@ -384,8 +384,27 @@ func defaults(path string) *Config {
 }
 
 // set reports whether the file gave the key, so a table's default applies
-// only to a missing key.
-func (c *Config) set(key ...string) bool { return c.meta.IsDefined(key...) }
+// only to a missing key. IsDefined is case-sensitive but the TOML decoder
+// matches tables and keys case-insensitively, so a missed lookup falls back
+// to a case-folded scan of the keys the file actually gave.
+func (c *Config) set(key ...string) bool {
+	if c.meta.IsDefined(key...) {
+		return true
+	}
+outer:
+	for _, k := range c.meta.Keys() {
+		if len(k) != len(key) {
+			continue
+		}
+		for i := range k {
+			if !strings.EqualFold(k[i], key[i]) {
+				continue outer
+			}
+		}
+		return true
+	}
+	return false
+}
 
 // decodeError names where the file broke, never the text it read there.
 func decodeError(path string, err error) error {

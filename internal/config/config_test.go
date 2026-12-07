@@ -238,6 +238,8 @@ func TestCardsPushDefaultsToCards(t *testing.T) {
 		{"[yardr]\nhome = \"/y\"\noperator = \"op\"\ncards = true", true},
 		{"[yardr]\nhome = \"/y\"\noperator = \"op\"\ncards = true\ncards_push = true", true},
 		{"[yardr]\nhome = \"/y\"\noperator = \"op\"\ncards = true\ncards_push = false", false},
+		{"[Yardr]\nhome = \"/y\"\noperator = \"op\"\ncards = true\ncards_push = false", false},
+		{"[yardr]\nhome = \"/y\"\noperator = \"op\"\ncards = true\nCards_Push = false", false},
 		{"[yardr]\nhome = \"/y\"\noperator = \"op\"\ncards = false", false},
 	} {
 		if got := mustParse(t, set(tc.tbl)).Yardr.CardsPush; got != tc.want {
