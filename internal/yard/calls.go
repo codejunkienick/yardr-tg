@@ -19,6 +19,35 @@ func (c *Client) Head(ctx context.Context) (uint64, error) {
 	return head, c.Call(ctx, "Head", args{}, &head)
 }
 
+// Settings reads the yard's stored settings.
+func (c *Client) Settings(ctx context.Context) (map[string]string, error) {
+	var out map[string]string
+	return out, c.Call(ctx, "Settings", []any{}, &out)
+}
+
+// SourceSummary is a declared source entry returned by Sources.
+type SourceSummary struct {
+	Name string `json:"name"`
+}
+
+// HookSummary is a webhook entry returned by Hooks.
+type HookSummary struct {
+	Name   string `json:"name"`
+	Source string `json:"source"`
+}
+
+// Sources lists the yard's declared sources.
+func (c *Client) Sources(ctx context.Context) ([]SourceSummary, error) {
+	var out []SourceSummary
+	return out, c.Call(ctx, "Sources", []any{}, &out)
+}
+
+// Hooks lists the yard's registered hooks.
+func (c *Client) Hooks(ctx context.Context) ([]HookSummary, error) {
+	var out []HookSummary
+	return out, c.Call(ctx, "Hooks", []any{}, &out)
+}
+
 // GetUser reads one user.
 func (c *Client) GetUser(ctx context.Context, name string) (*User, error) {
 	var u User

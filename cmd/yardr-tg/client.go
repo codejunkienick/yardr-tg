@@ -10,9 +10,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -66,6 +69,10 @@ func check(cfg *config.Config, out io.Writer) (int, error) {
 			_, err = yc.Head(ctx)
 		}
 		line("yard.sock", err)
+	}
+	if cfg.Yardr.Home != "" && cfg.Yardr.HookURL != "" {
+		_, err := resolveYardHookURL(cfg.Yardr.Home, cfg.Yardr.HookURL)
+		line("yard hook listener", err)
 	}
 	if token != "" {
 		me, err := tg.New(token).GetMe(ctx)
@@ -236,4 +243,68 @@ func post(cfg *config.Config, path string, body map[string]any, out io.Writer) (
 		return exitFail, nil
 	}
 	return 0, nil
+}
+
+// resolveYardHookURL verifies that the live yardr server at yardHome is
+// actively listening for webhooks on a concrete loopback address matching
+// hookURL, and returns a concrete numeric hook URL pinned to that endpoint so
+// dual-stack hostname resolution (e.g. localhost -> ::1) can never deliver hook
+// secrets to another listener on the same port.
+func resolveYardHookURL(yardHome, hookURL string) (string, error) {
+	if yardHome == "" || hookURL == "" {
+		return hookURL, nil
+	}
+	u, err := url.Parse(hookURL)
+	if err != nil {
+		return "", errors.New("yard hook_url is invalid")
+	}
+	wantHost, isLocalhost, wantPort, ok := parseHookURLTarget(u.Host)
+	if !ok {
+		return "", errors.New("yard hook_url is not loopback-reachable")
+	}
+	pidRaw, err := os.ReadFile(filepath.Join(yardHome, "server.pid"))
+	if err != nil {
+		return "", fmt.Errorf("yard server is not running in %s (missing server.pid)", yardHome)
+	}
+	serverPID, err := strconv.Atoi(strings.TrimSpace(string(pidRaw)))
+	if err != nil || serverPID <= 0 {
+		return "", fmt.Errorf("yard server pid file is invalid in %s", yardHome)
+	}
+	if !pidAlive(serverPID) {
+		return "", fmt.Errorf("yard server in %s is not running", yardHome)
+	}
+	raw, err := os.ReadFile(filepath.Join(yardHome, "hooks.state"))
+	if err != nil {
+		return "", fmt.Errorf("yard hook listener state is missing in %s/hooks.state; enable hook_addr and restart the yard server", yardHome)
+	}
+	var st struct {
+		Addr  string `json:"addr"`
+		Error string `json:"error"`
+		PID   int    `json:"pid"`
+	}
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return "", fmt.Errorf("hooks.state is invalid JSON (%s)", hookJSONWhere(err))
+	}
+	if st.PID != serverPID {
+		return "", fmt.Errorf("yard hook listener state in %s/hooks.state is stale (server pid mismatch)", yardHome)
+	}
+	if strings.TrimSpace(st.Error) != "" {
+		return "", fmt.Errorf("yard hook listener failed to bind in %s/hooks.state; run `yardr --home %s doctor`, free the port or update hook_addr, and restart the yard server", yardHome, yardHome)
+	}
+	if strings.TrimSpace(st.Addr) == "" {
+		return "", fmt.Errorf("yard hook listener is disabled in %s/hooks.state; set hook_addr and restart the yard server", yardHome)
+	}
+	gotHost, gotPort, ambiguous, ok := concreteLoopbackListenerAddr(st.Addr)
+	if ambiguous {
+		return "", fmt.Errorf("yard hook listener in %s/hooks.state uses ambiguous hostname localhost; set a numeric loopback hook_addr (e.g. 127.0.0.1 or [::1]) and restart the yard server", yardHome)
+	}
+	if !ok {
+		return "", fmt.Errorf("yard hook listener in %s/hooks.state is not loopback-reachable", yardHome)
+	}
+	if wantPort != gotPort || (!isLocalhost && wantHost != gotHost) {
+		return "", fmt.Errorf("yard hook listener address in %s/hooks.state does not match [yardr] hook_url", yardHome)
+	}
+	pinned := *u
+	pinned.Host = net.JoinHostPort(gotHost, gotPort)
+	return pinned.String(), nil
 }

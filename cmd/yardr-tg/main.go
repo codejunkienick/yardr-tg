@@ -1,8 +1,8 @@
-// Command yardr-tg is the yard's Telegram bridge: `serve` runs the daemon
-// (store, HTTP API, yard event stream, Telegram poll, native cards);
-// `check` and `topics` read without starting it; `send`, `pin`, `unpin`
-// and `react` call the running daemon's loopback API and write nothing
-// themselves.
+// Command yardr-tg is the yard's Telegram bridge: `init` runs the setup
+// wizard; `serve` runs the daemon (store, HTTP API, yard event stream,
+// Telegram poll, native cards); `check` and `topics` read without starting
+// it; `send`, `pin`, `unpin` and `react` call the running daemon's loopback
+// API and write nothing themselves.
 package main
 
 import (
@@ -42,9 +42,10 @@ const (
 // DBName is the bridge database in the state directory.
 const DBName = "yardr-tg.sqlite3"
 
-const usage = `usage: yardr-tg <command> --settings <path> [flags]
+const usage = `usage: yardr-tg <command> [--settings <path>] [flags]
 
 commands:
+  init     interactive setup wizard: validate token, pair chat, write config
   serve    run the bridge daemon
   check    validate settings, store, yard.sock and Telegram without polling
   topics   list configured and discovered topics
@@ -61,8 +62,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, usage)
 		return exitUsage
 	}
-	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	cmd, rest := args[0], args[1:]
+	if cmd == "init" {
+		return runInit(context.Background(), rest, stdin, stdout, stderr, defaultInitDeps())
+	}
+	if cmd == "hook-normalize" {
+		return runHookNormalize(stdin, stdout, stderr)
+	}
+	if cmd == "hook-thread" {
+		return runHookThread(rest, stdin, stdout, stderr, os.Getenv)
+	}
+	if cmd == "hook-env" {
+		return runHookEnv(rest, stdout, stderr)
+	}
+	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	fs := flag.NewFlagSet("yardr-tg "+cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	settings := fs.String("settings", "", "settings file (default $"+config.EnvSettings+")")
@@ -139,6 +152,10 @@ func serve(cfg *config.Config, log *slog.Logger) (int, error) {
 	if cfg.Yardr.HookURL == "" {
 		return 0, errors.New("settings: [yardr] hook_url is required to serve")
 	}
+	hookURL, err := resolveYardHookURL(cfg.Yardr.Home, cfg.Yardr.HookURL)
+	if err != nil {
+		return 0, err
+	}
 	token, err := config.ReadSecret(cfg.TokenFile)
 	if err != nil {
 		return 0, err
@@ -156,7 +173,7 @@ func serve(cfg *config.Config, log *slog.Logger) (int, error) {
 		return 0, err
 	}
 	defer lock.Close()
-	d, err := build(ctx, cfg, token, secret, hookSecret, log)
+	d, err := build(ctx, cfg, token, secret, hookSecret, hookURL, log)
 	if err != nil {
 		return 0, err
 	}
@@ -168,7 +185,7 @@ func serve(cfg *config.Config, log *slog.Logger) (int, error) {
 	return 0, d.run(ctx, ln, log)
 }
 
-func build(ctx context.Context, cfg *config.Config, token, secret, hookSecret string, log *slog.Logger) (*daemon, error) {
+func build(ctx context.Context, cfg *config.Config, token, secret, hookSecret, hookURL string, log *slog.Logger) (*daemon, error) {
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
 		return nil, errors.New("state_dir is not writable")
 	}
@@ -185,7 +202,7 @@ func build(ctx context.Context, cfg *config.Config, token, secret, hookSecret st
 	if me.ID != cfg.Bot.BotID {
 		return fail(errors.New("telegram getMe: the token is not bot.bot_id's"))
 	}
-	hook, err := yard.NewHook(cfg.Yardr.HookURL, hookSecret)
+	hook, err := yard.NewHook(hookURL, hookSecret)
 	if err != nil {
 		return fail(err)
 	}

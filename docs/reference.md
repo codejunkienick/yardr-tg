@@ -1,0 +1,105 @@
+# CLI & HTTP API Reference
+
+## CLI reference
+
+```text
+yardr-tg <command> [--settings <path>] [flags]
+```
+
+| Command | What it does |
+| --- | --- |
+| `init` | Interactive setup wizard: validate bot token, pair private chat, write `0600` secrets, minimal config and optional `systemd --user` unit |
+| `serve` | Run the bridge daemon |
+| `check` | Validate settings, store, `yard.sock` and Telegram without polling |
+| `topics` | List configured and discovered topics (from the store, read only) |
+| `send` | Send a message through the running daemon (text, or `-` for stdin) |
+| `pin` | Keep a slot pinned with text through the running daemon |
+| `unpin` | Unpin a slot through the running daemon |
+| `react` | React to a message through the running daemon |
+
+`send`, `pin`, `unpin` and `react` call the daemon's loopback API with the callback secret and write nothing themselves.
+
+### `init` flags
+
+All `init` flags are optional:
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--yard` | `myyard` | Yard name |
+| `--config-dir` | `~/.config/<yard>-telegram` | Config and secrets directory (`0700`) |
+| `--state-dir` | `~/.local/state/<yard>-telegram` | State directory for SQLite and inbound files (`0700`) |
+| `--listen` | `127.0.0.1:8765` | Loopback HTTP API listen address |
+| `--yard-home` | `~/.yardr` | `yardr` home directory (`yard.sock` lives here) |
+| `--operator` | `$USER` | Yard operator name |
+| `--hook-name` | `tgbridge` | Yard hook and source name |
+| `--user-id` | *(interactive `/start`)* | Paired Telegram user ID; skips interactive pairing |
+| `--language` | `en` | UI language (`en` or `ru`) |
+| `--timezone` | local system (`TZ` / `/etc/localtime` / `UTC`) | IANA timezone or `±HH:MM` offset |
+| `--systemd` | `false` | Write `~/.config/systemd/user/<yard>-telegram.service` without prompting |
+| `--force` | `false` | Overwrite an existing `telegram-bridge.toml` |
+
+### Runtime & client flags
+
+| Flag | Commands | Meaning |
+| --- | --- | --- |
+| `--settings` | serve, check, topics, send, pin, unpin, react | Settings file (default `$TELEGRAM_BRIDGE_SETTINGS`) |
+| `--topic` | send, pin, unpin, react | Topic name |
+| `--conversation` | send, pin, unpin, react | Conversation id |
+| `--key` | send, react | Idempotency key (default: a fresh one) |
+| `--format` | send, pin | `auto`, `plain`, `html` or `markdown` (default `auto`) |
+| `--silent` | send | Send without a notification |
+| `--text-options` | send | Allow lettered options without buttons |
+| `--reply-to` | send | Message id to reply to |
+| `--attachment` | send | Absolute path of a file to send; repeat for an album |
+| `--kind` | send | Attachment kind: `photo`, `video`, `document`, `voice`, `video_note` |
+| `--slot` | pin, unpin | Pin slot |
+| `--reaction` | react | `seen`, `done`, `none` or one emoji |
+| `--message-id` | react | Message id (default: the last accepted) |
+
+```sh
+yardr-tg send --settings "$S" --topic builds "Build **green** on main"
+echo "from stdin" | yardr-tg send --settings "$S" -
+yardr-tg send --settings "$S" --attachment /srv/out/a.png --attachment /srv/out/b.png
+yardr-tg pin  --settings "$S" --slot status "Deploying…"
+yardr-tg react --settings "$S" --reaction done
+```
+
+**Exit codes:** `0` ok · `1` failure (or an answer with `"delivered": false`) · `2` Telegram `409 Conflict` · `64` usage.
+
+## Loopback HTTP API
+
+`serve` listens on `[http] listen` (loopback addresses only). Every route except `GET /v1/health` requires `Authorization: Bearer <callback secret>`; every answer is one JSON object.
+
+| Route | Method |
+| --- | --- |
+| `/v1/health` | `GET` — `{"ok", "bot", "last_poll_ok"}`, no auth |
+| `/v1/send`, `/v1/tell` | `POST` |
+| `/v1/checklist`, `/v1/checklist-edit` | `POST` |
+| `/v1/posted`, `/v1/read` | `GET` or `POST` |
+| `/v1/react`, `/v1/pin`, `/v1/unpin` | `POST` |
+| `/v1/ask-close`, `/v1/card`, `/v1/run-ask`, `/v1/ask-card`, `/v1/siding-card` | `POST` |
+
+Statuses: `200` answered, `400` refused before anything was sent, `403` bad credential, `503` with `Retry-After` for a tell safe to retry, `500` "delivery unconfirmed".
+
+### Checklists
+
+`/v1/checklist` accepts a `title` and an ordered `tasks` list of `{id, text, done?}` objects. Task IDs are unique strings or positive integers. Set `interactive: true` to let the paired operator toggle tasks. Use `topic` or `conversation` for a topic, `silent` to suppress notifications, and an optional `key` or `Idempotency-Key` header to retry a send. Use the returned `message_id` with `/v1/checklist-edit` to change the title, replace the task list or set `interactive`. Operator taps edit the message immediately. The bridge sends one webhook with the net changes after the configured quiet window.
+
+### Siding cards
+
+`POST /v1/siding-card` shows a depot's sidings and their waiting beads, with a **Fold** button that folds exactly the beads shown (re-read first) and **Leave waiting**.
+
+## Bundled skills
+
+`skills/` bundles agent skills for working through this bridge:
+
+- `skills/telegram-attachments` — outbound file and album attachments
+- `skills/telegram-formatting` — message formatting and Telegram HTML
+- `skills/telegram-run-asks` — native run-ask approvals
+- `skills/telegram-voice-transcripts` — voice note transcripts
+
+Install them into a yard with:
+
+```sh
+for s in skills/telegram-*; do yardr skill add "$s"; done
+```
