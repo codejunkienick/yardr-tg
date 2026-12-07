@@ -566,17 +566,15 @@ func TestRunFollowsTheStreamUnderTheCardsLock(t *testing.T) {
 			}
 		}
 	}()
-	// A second owner of the same yard is refused.
-	testutil.Wait(t, "the cards lock", func() bool {
-		l, err := yard.LockCards(locks, home)
-		if err == nil {
+	// The first reconcile ran (so the lock is held); a second owner of the
+	// same yard is refused, and only the later event brings the new card.
+	testutil.Wait(t, "first reconcile", func() bool { return len(h.y.Called("Cards")) >= 1 })
+	if l, err := yard.LockCards(locks, home); !errors.Is(err, yard.ErrLocked) {
+		if l != nil {
 			l.Close()
 		}
-		return errors.Is(err, yard.ErrLocked)
-	})
-	// The first reconcile ran; the card opens after it, and only the
-	// event brings it.
-	testutil.Wait(t, "first reconcile", func() bool { return len(h.y.Called("Cards")) >= 1 })
+		t.Fatalf("second owner was not refused: %v", err)
+	}
 	c := stageAskCard()
 	c.Since = t0.Add(30 * time.Second)
 	h.y.put(c)
