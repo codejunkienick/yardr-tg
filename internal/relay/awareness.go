@@ -181,7 +181,7 @@ func (a *Awareness) Landed(ctx context.Context, rt Route, thread, mid int64, seq
 	if typing > 0 {
 		a.kickTyping()
 	}
-	a.r.status.Notify(thread, false)
+	a.r.status.Notify(thread, true)
 }
 
 // OnSend settles turns answered by an outbound send on conv (either replyTo
@@ -309,7 +309,7 @@ func (a *Awareness) OnDraftStopped(ctx context.Context, g *tg.MessageGenerationS
 	a.mu.Unlock()
 	a.r.reads.settleDoneLocked(first.conv, first.mid)
 	a.r.reads.mu.Unlock()
-	a.r.status.Notify(g.MessageThreadID, false)
+	a.r.status.Notify(g.MessageThreadID, true)
 }
 
 // Expire drops stale turns for idle crews past typingMax.
@@ -337,6 +337,17 @@ func (a *Awareness) ThreadState(thread int64) (bool, []string) {
 		out[i] = t.snippet
 	}
 	return false, out
+}
+
+// PendingCount is the live number of unanswered/undelivered turns on
+// thread; the status pin shows it while a draft is streaming.
+func (a *Awareness) PendingCount(thread int64) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if ts := a.threads[thread]; ts != nil {
+		return len(ts.turns)
+	}
+	return 0
 }
 
 // ActiveThreads returns every thread that currently holds an active turn.
@@ -399,7 +410,7 @@ func (a *Awareness) kickTyping() {
 
 func (a *Awareness) notify(threads []int64) {
 	for _, th := range threads {
-		a.r.status.Notify(th, false)
+		a.r.status.Notify(th, true)
 	}
 }
 

@@ -126,6 +126,7 @@ func TestDraftStreamStopsAndInterrupts(t *testing.T) {
 	n := len(tr.tg.Called("sendMessageDraft"))
 	testutil.Wait(t, "queued turn streams", func() bool { return len(tr.tg.Called("sendMessageDraft")) > n+1 })
 	tr.r.status.pin = func(context.Context, string, int64, string) error { t.Error("pin edited during a turn"); return nil }
+	tr.r.status.lastPending[9] = 1 // the pin already shows the live count
 	tr.r.status.refresh(ctx, 9, []string{"new ask"}, false)
 	tr.r.status.pin = nil
 	// Lone stop without concurrent reply interrupts, frees topic, and marks SQLite ReadDone.

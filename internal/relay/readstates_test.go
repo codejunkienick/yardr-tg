@@ -76,15 +76,36 @@ func TestStatusPinRender(t *testing.T) {
 		{"neon", many[:1], nil, `On (1): "alpha beta gamma…"`},
 		{"neon", many, []string{"A?"}, ""},
 	} {
-		got := sp.render(c.label, 0, c.snips, c.asks)
+		got := sp.render(c.label, 0, 0, c.snips, c.asks)
 		first, _, _ := strings.Cut(got, "\n")
 		if n := len([]rune(first)); n > statusLineMax || (c.want != "" && got != c.want) || strings.Contains(got, "0 ask") {
 			t.Fatalf("render %q (%d runes), want %q", got, n, c.want)
 		}
 	}
-	if got := sp.render("neon", 0, many, nil); !strings.Contains(got, "+") || !strings.HasPrefix(got, "On (4): ") {
+	if got := sp.render("neon", 0, 0, many, nil); !strings.Contains(got, "+") || !strings.HasPrefix(got, "On (4): ") {
 		t.Fatalf("overflow %q", got)
 	}
+}
+
+// Pending turns pin `pending (N)` after ctx during a draft, clearing on settle.
+func TestStatusPinPendingCount(t *testing.T) {
+	tr, ctx := newTestRelay(t, true), t.Context()
+	tr.yard.Result("GetCrew", `{"model":"m","context_pct":24}`)
+	var pinned string
+	tr.r.EnableStatusPin(func(_ context.Context, _ string, _ int64, text string) error { pinned = text; return nil })
+	check := func(want string) {
+		t.Helper()
+		tr.r.status.drainPending(ctx)
+		if pinned != want {
+			t.Fatalf("pin = %q, want %q", pinned, want)
+		}
+	}
+	tr.r.aware.Landed(ctx, Route{Conversation: "1", Crew: "c"}, 0, 60, 10, "one")
+	check("m · ctx 24% · pending (1)")
+	tr.r.aware.Landed(ctx, Route{Conversation: "1", Crew: "c"}, 0, 61, 11, "two")
+	check("m · ctx 24% · pending (2)")
+	tr.r.TurnSent("1", 0)
+	check("m · ctx 24%")
 }
 
 // Effort is its own segment before ctx: from config, the launch, or the
@@ -164,8 +185,8 @@ func TestStatusPinResumesRefresh(t *testing.T) {
 				tr.r.aware.Landed(ctx, Route{Conversation: "1", Crew: "c"}, 0, 64, 15, "late hook receipt")
 			}
 			tr.r.status.refreshAll(ctx)
-			if ts := tr.r.aware.threads[0]; ts == nil || len(ts.turns) != 1 || ts.turns[0].mid != 63 || pinned != "" {
-				t.Fatalf("turns=%+v pin=%q, want only 63 blocking refresh", ts, pinned)
+			if ts := tr.r.aware.threads[0]; ts == nil || len(ts.turns) != 1 || ts.turns[0].mid != 63 || pinned != "test-model · pending (1)" {
+				t.Fatalf("turns=%+v pin=%q, want only 63 with reconciled pending", ts, pinned)
 			}
 			tr.r.TurnSent("", 63)
 			tr.r.status.refreshAll(ctx)

@@ -500,7 +500,7 @@ func TestStatusPin(t *testing.T) {
 		t.Fatalf("operator pin took the status pin: %v", op)
 	}
 	b.tg.Updates <- []map[string]any{message(50, 60, "please fix the flaky relay test", nil), message(51, 61, "and then ship", nil)}
-	// Drafts show the turn: Telegram gets a stoppable draft per topic, the pin stays idle.
+	// Drafts show the turn: Telegram gets a stoppable draft per topic, the pin shows pending.
 	testutil.Wait(t, "draft", func() bool { return len(b.called("sendMessageDraft")) > 0 })
 	if d := b.called("sendMessageDraft")[0].Body; d["can_stop"] != true || d["text"] != "" {
 		t.Fatalf("draft %v", d)
@@ -508,16 +508,12 @@ func TestStatusPin(t *testing.T) {
 	b.y.Result("GetCrew", `{"name":"yardmaster","config":{"effort":"high"},"launch":{"model":"neon"},"context_pct":0}`)
 	b.y.Events <- event(8, "crew_usage", `{"member":"yardmaster","kind":"codex","usage":{"input_tokens":123}}`)
 	b.y.Events <- event(9, "crew_usage", `{"member":"yardmaster","kind":"codex","usage":{"input_tokens":456}}`)
-	testutil.Wait(t, "usage edit", func() bool { return len(b.called("editMessageText")) > 0 })
-	if m := b.called("editMessageText")[0].Body; m["message_id"] != float64(1) || m["text"] != "neon · high · 1 ask\n• Ship it?\n/decide" {
-		t.Fatalf("zero context pin %v", m)
-	}
 	b.post(t, "/v1/send", secret, map[string]any{"text": "done", "key": "s1", "reply_to": 60})
 	b.post(t, "/v1/send", secret, map[string]any{"text": "done", "key": "s2", "reply_to": 61})
-	time.Sleep(100 * time.Millisecond)
-	if n := len(b.called("editMessageText")); n != 1 {
-		t.Fatalf("pin edited %d times for one changed reading", n)
-	}
+	testutil.Wait(t, "settled pin", func() bool {
+		c := b.called("editMessageText")
+		return len(c) > 0 && c[len(c)-1].Body["text"] == "neon · high · 1 ask\n• Ship it?\n/decide"
+	})
 	if n := len(b.called("pinChatMessage")); n != 2 {
 		t.Fatalf("pinned %d times", n)
 	}

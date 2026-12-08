@@ -46,13 +46,14 @@ type StatusPin struct {
 	wake    chan struct{}
 
 	// Owned serially by run(ctx).
-	last     map[int64]string
-	lastAsks []string
+	last        map[int64]string
+	lastPending map[int64]int // pending count each pin last showed
+	lastAsks    []string
 }
 
 func newStatusPin(r *Relay, y *yard.Client, cat *i18n.Catalog) *StatusPin {
 	return &StatusPin{r: r, yard: y, cat: cat, debounce: statusDebounce, every: statusEvery,
-		pending: map[int64]bool{}, wake: make(chan struct{}, 1), last: map[int64]string{}}
+		pending: map[int64]bool{}, wake: make(chan struct{}, 1), last: map[int64]string{}, lastPending: map[int64]int{}}
 }
 
 // EnableStatusPin turns the status pin on, pinning through pin. Call it
@@ -152,6 +153,8 @@ func (sp *StatusPin) refreshAll(ctx context.Context) {
 		threads[th] = true
 	}
 	asks := sp.openAsks(ctx)
+	// Busy threads reconcile a missing or changed pending count here;
+	// refresh keeps suppressing the rest during drafts.
 	for th := range threads {
 		sp.refresh(ctx, th, asks, false)
 	}
@@ -160,15 +163,21 @@ func (sp *StatusPin) refreshAll(ctx context.Context) {
 // refresh pins thread's current text unless the pin already shows it.
 func (sp *StatusPin) refresh(ctx context.Context, thread int64, asks []string, duringDraft bool) {
 	busy, snips := sp.r.aware.ThreadState(thread)
-	if busy && !duringDraft {
-		return
+	pending := 0
+	if busy {
+		pending = sp.r.aware.PendingCount(thread)
+		// Startup and periodic ticks reconcile a missing or changed
+		// count; unrelated draft refreshes stay suppressed.
+		if !duringDraft && sp.lastPending[thread] == pending {
+			return
+		}
 	}
 	rt, err := sp.r.topics.route(ctx, thread)
 	if err != nil {
 		return
 	}
 	label, contextPct := sp.crewLabel(ctx, rt.Crew)
-	text := sp.render(label, contextPct, snips, asks)
+	text := sp.render(label, contextPct, pending, snips, asks)
 	if sp.last[thread] == text {
 		return
 	}
@@ -179,6 +188,7 @@ func (sp *StatusPin) refresh(ctx context.Context, thread int64, asks []string, d
 		return
 	}
 	sp.last[thread] = text
+	sp.lastPending[thread] = pending // idle pins record 0, re-arming reconcile
 }
 
 // openAsks is the titles of the person's open asks that match the filter.
@@ -282,11 +292,14 @@ func effortFromArgs(v any) string {
 
 // render is the pin's text: line 1 within statusLineMax runes, then, with
 // open asks, up to statusTitles titles and the /decide hint.
-func (sp *StatusPin) render(label string, contextPct int, snips, asks []string) string {
+func (sp *StatusPin) render(label string, contextPct, pending int, snips, asks []string) string {
 	t := sp.cat.T
 	suffix := ""
 	if contextPct > 0 {
 		suffix += " · " + t("statuspin.context", map[string]any{"pct": contextPct})
+	}
+	if pending > 0 {
+		suffix += " · " + t("statuspin.pending", map[string]any{"n": pending})
 	}
 	if len(asks) > 0 {
 		suffix += " · " + t("statuspin.asks", map[string]any{"n": len(asks)})
