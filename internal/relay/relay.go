@@ -92,6 +92,7 @@ type Relay struct {
 	status *StatusPin
 
 	checklists checklists
+	runNudge   func(context.Context, string, ...string) error
 
 	editMu sync.Mutex
 	edits  map[int64]*msgLock
@@ -142,7 +143,7 @@ func New(o Options) (*Relay, error) {
 		o.Now = time.Now
 	}
 	r := &Relay{cfg: o.Config, bot: o.Bot, st: o.Store, hook: o.Hook, cards: o.Cards, hubs: o.Hubs, media: o.Media,
-		log: o.Log, now: o.Now, poll: PollTimeout, wait: o.Backoff}
+		log: o.Log, now: o.Now, poll: PollTimeout, wait: o.Backoff, runNudge: execNudge}
 	if o.PollTimeout != nil {
 		r.poll = *o.PollTimeout
 	}
@@ -370,6 +371,8 @@ func (r *Relay) callback(ctx context.Context, update int64, q *tg.CallbackQuery)
 		err = r.hubs.HandleCallback(ctx, q)
 	case isOffer(q.Data):
 		err = r.reads.tap(ctx, q)
+	case strings.HasPrefix(q.Data, config.NudgeHeldCallbackPrefix):
+		r.nudgeHeldTap(ctx, q)
 	case strings.HasPrefix(q.Data, config.ChecklistCallbackPrefix):
 		return r.checklistTap(ctx, q)
 	case strings.HasPrefix(q.Data, config.CarouselCallbackPrefix):

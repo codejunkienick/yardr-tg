@@ -52,6 +52,7 @@ func TestAgentKeyboards(t *testing.T) {
 		"hub token":   {map[string]any{"keyboard": kb("hb1:x")}, "foreign_callback_data"},
 		"card token":  {map[string]any{"keyboard": kb("cb1:x")}, "foreign_callback_data"},
 		"checklist":   {map[string]any{"keyboard": kb("cl1:x:0")}, "foreign_callback_data"},
+		"held nudge":  {map[string]any{"keyboard": kb("nh:clerk:1:clear")}, "foreign_callback_data"},
 		"siding":      {map[string]any{"keyboard": kb("siding:x")}, "foreign_callback_data"},
 		"other ask":   {map[string]any{"keyboard": kb("ask:0123456789abcdef:y")}, "invalid_keyboard"},
 		"long data":   {map[string]any{"keyboard": kb("deploy:" + strings.Repeat("x", 60))}, "invalid_keyboard"},
@@ -245,8 +246,10 @@ func TestTellPrefixKeepsDeliveryIdentity(t *testing.T) {
 	}
 	b = startWith(t, "[telegram]\nsystem_prefix = 'Bridge'")
 	for _, path := range []string{"/v1/send", "/v1/tell"} {
-		if code, _ := b.post(t, path, secret, map[string]any{"text": "plain", "key": "crew-handoff:clerk:0"}); code != 400 {
-			t.Fatalf("%s accepted a handoff ledger key: %d", path, code)
+		for _, key := range []string{"crew-handoff:clerk:0", "nudge-held:clerk:1"} {
+			if code, _ := b.post(t, path, secret, map[string]any{"text": "plain", "key": key}); code != 400 {
+				t.Fatalf("%s accepted bridge ledger key %s: %d", path, key, code)
+			}
 		}
 	}
 	b.post(t, "/v1/send", secret, map[string]any{"text": "agent text", "key": "agent"})
@@ -445,7 +448,10 @@ func TestSendReplaceMessageID(t *testing.T) {
 	g, done := armEdit(), make(chan int, 2)
 	b.tg.Updates <- tap(51, cbMidN, "ask:"+cbID+":a")
 	<-g.ent
-	go func() { c, _ := send(map[string]any{"text": "cb-v2", "key": "cb-rep", "replace_message_id": cbMid, "keyboard": kb("act:" + cbRepID + ":b")}); done <- c }()
+	go func() {
+		c, _ := send(map[string]any{"text": "cb-v2", "key": "cb-rep", "replace_message_id": cbMid, "keyboard": kb("act:" + cbRepID + ":b")})
+		done <- c
+	}()
 	time.Sleep(20 * time.Millisecond)
 	close(g.rel)
 	b.drained(t, 51)
@@ -454,9 +460,15 @@ func TestSendReplaceMessageID(t *testing.T) {
 	}
 	g = armEdit()
 	r1, r2 := relay.AskID("race-1"), relay.AskID("race-2")
-	go func() { c, _ := send(map[string]any{"text": "race1", "key": "race-1", "replace_message_id": mid, "keyboard": kb("act:" + r1 + ":a")}); done <- c }()
+	go func() {
+		c, _ := send(map[string]any{"text": "race1", "key": "race-1", "replace_message_id": mid, "keyboard": kb("act:" + r1 + ":a")})
+		done <- c
+	}()
 	<-g.ent
-	go func() { c, _ := send(map[string]any{"text": "race2", "key": "race-2", "replace_message_id": mid, "keyboard": kb("act:" + r2 + ":b")}); done <- c }()
+	go func() {
+		c, _ := send(map[string]any{"text": "race2", "key": "race-2", "replace_message_id": mid, "keyboard": kb("act:" + r2 + ":b")})
+		done <- c
+	}()
 	time.Sleep(20 * time.Millisecond)
 	close(g.rel)
 	c1, c2 := <-done, <-done

@@ -1,0 +1,103 @@
+package relay
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"yardr-tg/internal/config"
+	"yardr-tg/internal/store"
+	"yardr-tg/internal/tg"
+	"yardr-tg/internal/yard"
+)
+
+func TestNudgeHeldDelivery(t *testing.T) {
+	tr, ctx := newTestRelay(t, false), t.Context()
+	tr.r.cfg.Yardr = config.Yardr{Bin: "/yardr", Home: "/yard", Operator: "nick"}
+	tr.r.cfg.Topic = []config.Topic{{Name: "crew topic", Crew: "c"}}
+	if err := tr.st.RecordTopic(ctx, "crew topic", 42, "c", tr.now); err != nil {
+		t.Fatal(err)
+	}
+	e := yard.Event{Seq: 5, Kind: "nudge_held", Data: []byte(`{"crew":"c","pane":"<p>","reason":"text & more","recovery":"refused","future":true}`)}
+	tr.r.handleEvent(ctx, e)
+	tr.r.handleEvent(ctx, e)
+	if _, err := tr.st.RunGC(ctx, tr.now.Add(store.DeliveryTTL+time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	tr.r.handleEvent(ctx, e)
+	e.Seq++
+	e.Data = []byte(`{"crew":"unserved"}`)
+	tr.r.handleEvent(ctx, e)
+	e.Seq++
+	e.Data = []byte(`{"crew":"c","user":"other"}`)
+	tr.r.handleEvent(ctx, e)
+	calls := tr.tg.Called("sendMessage")
+	if len(calls) != 1 || calls[0].Body["message_thread_id"] != float64(42) || calls[0].Body["parse_mode"] != "HTML" ||
+		!strings.Contains(calls[0].Params.Text, "<b>c</b>") || !strings.Contains(calls[0].Params.Text, "<code>&lt;p&gt;</code>: text &amp; more") {
+		t.Fatalf("sendMessage calls = %+v", calls)
+	}
+	if kb := tr.tg.Last().Keyboard; len(kb) != 1 || len(kb[0]) != 2 ||
+		kb[0][0].CallbackData != "nh:c:5:clear" || kb[0][1].CallbackData != "nh:c:5:dismiss" {
+		t.Fatalf("keyboard = %+v", kb)
+	}
+}
+
+func TestNudgeHeldCallback(t *testing.T) {
+	for _, tc := range []struct {
+		name, action, result string
+		run, fail            bool
+	}{
+		{"clear", "clear", "✓ Draft cleared & delivered.", true, false},
+		{"dismiss", "dismiss", "Dismissed.", false, false},
+		{"failed clear", "clear", "Could not confirm draft clearance and delivery.", true, true},
+		{"unpaired", "clear", "", false, false},
+		{"unserved", "clear", "This alert is no longer actionable.", false, false},
+		{"wrong message", "clear", "This alert is no longer actionable.", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr, ctx := newTestRelay(t, false), t.Context()
+			tr.r.cfg.Yardr = config.Yardr{Bin: "/yardr", Home: "/yard", Operator: "nick"}
+			tr.r.handleEvent(ctx, yard.Event{Seq: 5, Kind: "nudge_held", Data: []byte(`{"crew":"c","pane":"p","reason":"draft"}`)})
+			m := tr.tg.Last()
+			q := &tg.CallbackQuery{ID: "tap", From: tg.User{ID: 5}, Data: "nh:c:5:" + tc.action,
+				Message: &tg.Message{MessageID: m.ID, Date: 1, Chat: tg.Chat{ID: 5, Type: "private"}, Text: "Held."}}
+			switch tc.name {
+			case "unpaired":
+				q.From.ID++
+			case "unserved":
+				tr.r.cfg.Crew = "other"
+			case "wrong message":
+				q.Message.MessageID++
+			}
+			runs := 0
+			tr.r.runNudge = func(ctx context.Context, bin string, args ...string) error {
+				runs++
+				want := []string{"--home", "/yard", "--actor", "nick", "session", "nudge", "c", "--clear"}
+				deadline, ok := ctx.Deadline()
+				if bin != "/yardr" || !slices.Equal(args, want) || !ok || time.Until(deadline) > 15*time.Second {
+					t.Fatalf("nudge command = %q %q, deadline = %v", bin, args, deadline)
+				}
+				if tc.fail {
+					return errors.New("secret command output")
+				}
+				return nil
+			}
+			tr.r.callback(ctx, 6, q)
+			tr.r.callback(ctx, 7, q)
+			if (tc.run && runs != 1) || (!tc.run && runs != 0) {
+				t.Fatalf("runner calls = %d", runs)
+			}
+			wantEdit := tc.run || tc.action == "dismiss"
+			if got := tr.tg.Message(m.ID); wantEdit && (got.Text != "Held.\n\n"+tc.result || len(got.Keyboard) != 0) {
+				t.Fatalf("edited message = %+v", got)
+			}
+			if edits, answers := tr.tg.Called("editMessageText"), tr.tg.Answers(); (len(edits) == 1) != wantEdit ||
+				len(edits) > 1 || len(answers) != 2 || answers[0] != tc.result {
+				t.Fatalf("edits = %d, answers = %q", len(edits), answers)
+			}
+		})
+	}
+}

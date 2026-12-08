@@ -57,6 +57,8 @@ func reservedKey(key string) error {
 		return refuse("keys starting peermail: are reserved for the peer mail mirror")
 	case strings.HasPrefix(key, relay.CrewHandoffKeyPrefix):
 		return refuse("keys starting crew-handoff: are reserved for bridge notices")
+	case strings.HasPrefix(key, relay.NudgeHeldKeyPrefix):
+		return refuse("keys starting nudge-held: are reserved for bridge notices")
 	}
 	return nil
 }
@@ -282,6 +284,7 @@ func (s *Server) agentKeyboard(o *outbound, v any) string {
 				o.asks = appendOption(o.asks, prefix+bid, b)
 			case strings.HasPrefix(b.CallbackData, config.ChecklistCallbackPrefix),
 				strings.HasPrefix(b.CallbackData, config.CarouselCallbackPrefix),
+				strings.HasPrefix(b.CallbackData, config.NudgeHeldCallbackPrefix),
 				commands.ForCallback(s.cfg, b.CallbackData) == nil:
 				return "foreign_callback_data"
 			}

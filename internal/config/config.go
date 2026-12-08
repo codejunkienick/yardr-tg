@@ -57,8 +57,11 @@ const ChecklistCallbackPrefix = "cl1:"
 // CarouselCallbackPrefix marks bridge-owned carousel buttons.
 const CarouselCallbackPrefix = "car:"
 
+// NudgeHeldCallbackPrefix marks bridge-owned held-nudge buttons.
+const NudgeHeldCallbackPrefix = "nh:"
+
 // A [[command]] prefix may not overlap a bridge-owned prefix.
-var reservedPrefixes = []string{"ask:", "act:", "runask:", "askcard:", "siding:", "cb1:", "rs1:", ChecklistCallbackPrefix, CarouselCallbackPrefix}
+var reservedPrefixes = []string{"ask:", "act:", "runask:", "askcard:", "siding:", "cb1:", "rs1:", ChecklistCallbackPrefix, CarouselCallbackPrefix, NudgeHeldCallbackPrefix}
 
 // Config is one yard's validated settings. Paths are absolute with ~ expanded.
 type Config struct {

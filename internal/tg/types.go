@@ -249,6 +249,7 @@ type EditMessageTextParams struct {
 	MessageID          int64                 `json:"message_id"`
 	Text               string                `json:"text"`
 	ParseMode          string                `json:"parse_mode,omitempty"`
+	Entities           []MessageEntity       `json:"entities,omitempty"`
 	LinkPreviewOptions *LinkPreviewOptions   `json:"link_preview_options,omitempty"`
 	ReplyMarkup        *InlineKeyboardMarkup `json:"reply_markup,omitempty"`
 	PlainFallback      bool                  `json:"-"`

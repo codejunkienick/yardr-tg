@@ -38,10 +38,15 @@ type crewEvent struct {
 }
 
 // handleEvent routes one yard stream event to Awareness, ReadStates,
-// StatusPin, and crew handoff notices. Malformed events are logged by kind
+// StatusPin, and crew notices. Malformed events are logged by kind
 // and skipped.
 func (r *Relay) handleEvent(ctx context.Context, e yard.Event) {
 	switch e.Kind {
+	case "nudge_held":
+		if err := r.nudgeHeld(ctx, e); err != nil && ctx.Err() == nil {
+			r.log.Warn("relay: nudge_held notice not delivered", "seq", e.Seq)
+		}
+		return
 	case "hook", "inbox_read", "inbox_shown", "replied", "crew_status", "crew_stopped":
 	case "crew_usage", "crew_started", "crew_rotation_asked", "crew_context_asked", "crew_restart_requested", "crew_switch_requested", "handoff":
 		r.handleCrew(ctx, e)
