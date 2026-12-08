@@ -7,9 +7,11 @@ import (
 	"html"
 	"math"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"yardr-tg/internal/config"
 	"yardr-tg/internal/store"
@@ -62,6 +64,9 @@ func (r *Relay) nudgeHeld(ctx context.Context, e yard.Event) error {
 	text := r.cat.T("bridge.nudge_held", map[string]any{
 		"crew": html.EscapeString(d.Crew), "pane": nudgeHeldField(d.Pane, 100), "reason": nudgeHeldField(d.Reason, 320),
 	})
+	if snip := r.nudgeHeldTail(ctx, d.Crew); snip != "" {
+		text += "\n\n<pre>" + snip + "</pre>"
+	}
 	p := tg.SendMessageParams{
 		ChatID: r.cfg.Bot.ChatID, MessageThreadID: routes[0].Thread, Text: text, ParseMode: tg.ParseModeHTML,
 		LinkPreviewOptions: &tg.LinkPreviewOptions{IsDisabled: true},
@@ -85,6 +90,88 @@ func (r *Relay) nudgeHeld(ctx context.Context, e yard.Event) error {
 	}
 	_, err = r.st.AdvanceCursor(ctx, boundary, int64(e.Seq), r.now())
 	return err
+}
+
+// The pane tail's bounds: lines kept, its length in runes, and how long
+// the alert waits for the screen before sending without it.
+const (
+	nudgeHeldTailLines  = 6
+	nudgeHeldTailRunes  = 450
+	nudgeHeldScreenWait = 2 * time.Second
+)
+
+// nudgeHeldSecretRE recognizes credential-bearing pane output: secret
+// assignments (BOT_TOKEN=…, "token": …) and authorization headers. A
+// match suppresses the preview, never the alert.
+var nudgeHeldSecretRE = regexp.MustCompile(`(?i)[A-Za-z0-9_.-]*(token|secret|credential|passw(?:or)?d|api[-_]?key)[A-Za-z0-9_.-]*\s*=\s*\S|[A-Za-z0-9_.-]*(token|secret|credential|passw(?:or)?d|api[-_]?key)\b["']?\s*:\s*\S|Authorization\s*:\s*\S+`)
+
+// nudgeHeldBotPathRE recognizes a Bot API request path carrying a
+// credential (/bot<id>:<secret>/…), which names no assignment or header.
+var nudgeHeldBotPathRE = regexp.MustCompile(`/bot\d+:[A-Za-z0-9_-]+`)
+
+// nudgeHeldHasToken reports whether ln carries the active bot credential,
+// mirroring tg.Client's scrub: the full token or its secret half.
+func nudgeHeldHasToken(bot *tg.Client, ln string) bool {
+	if bot == nil || bot.Token == "" {
+		return false
+	}
+	if strings.Contains(ln, bot.Token) {
+		return true
+	}
+	if i := strings.IndexByte(bot.Token, ':'); i > 0 && i+1 < len(bot.Token) {
+		return strings.Contains(ln, bot.Token[i+1:])
+	}
+	return false
+}
+
+// nudgeHeldTail is a compact HTML-escaped tail of crew's live pane for the
+// held-nudge alert. Best effort: "" when the screen is unavailable, blank,
+// unreadable or credential-bearing, so the alert still sends without it.
+func (r *Relay) nudgeHeldTail(ctx context.Context, crew string) string {
+	if r.aware == nil || r.aware.yard == nil {
+		return ""
+	}
+	screenCtx, cancel := context.WithTimeout(ctx, nudgeHeldScreenWait)
+	defer cancel()
+	screen, err := r.aware.yard.SessionScreen(screenCtx, crew)
+	if err != nil {
+		return ""
+	}
+	var lines []string
+	for _, ln := range strings.Split(ansi.ReplaceAllString(screen, ""), "\n") {
+		ln = strings.TrimRight(strings.Map(nudgeHeldRune, strings.TrimSuffix(ln, "\r")), " \t")
+		if ln == "" || strings.Trim(ln, "─━―‐‑‒–—-_=*#│┃┌┐└┘├┤┬┴┼") == "" {
+			continue
+		}
+		lines = append(lines, ln)
+	}
+	// Scan before truncation: a credential anywhere in the pane
+	// suppresses the preview, never the alert.
+	for _, ln := range lines {
+		if nudgeHeldSecretRE.MatchString(ln) || nudgeHeldBotPathRE.MatchString(ln) || nudgeHeldHasToken(r.bot, ln) {
+			return ""
+		}
+	}
+	if len(lines) > nudgeHeldTailLines {
+		lines = lines[len(lines)-nudgeHeldTailLines:]
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	s := strings.Join(lines, "\n")
+	if runes := []rune(s); len(runes) > nudgeHeldTailRunes {
+		s = string(runes[:nudgeHeldTailRunes-1]) + "…"
+	}
+	return html.EscapeString(s)
+}
+
+// nudgeHeldRune drops the control characters Telegram would 400 on,
+// keeping tab.
+func nudgeHeldRune(r rune) rune {
+	if r == '\t' || !unicode.IsControl(r) {
+		return r
+	}
+	return -1
 }
 
 func nudgeHeldField(s string, limit int) string {

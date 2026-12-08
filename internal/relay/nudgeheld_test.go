@@ -101,3 +101,39 @@ func TestNudgeHeldCallback(t *testing.T) {
 		})
 	}
 }
+
+func TestNudgeHeldPaneTail(t *testing.T) {
+	tail := "l1\nl2\n\n───\n\x1b[32ml3\x1b[0m\nl4 & <l5>\nl6\nl7\n" + strings.Repeat("x", 500)
+	want := "<pre>l2\nl3\nl4 &amp; &lt;l5&gt;\nl6\nl7\n" + strings.Repeat("x", 427) + "…</pre>"
+	for _, tc := range []struct{ name, screen, refuse, want string }{
+		{"tail", tail, "", want},
+		{"error", "", "boom", ""},
+		{"blank", "───\n\n", "", ""},
+		{"secret", "› draft\nBOT_TOKEN=SYNTHETIC_VALUE\n", "", ""},
+		{"secret above tail", "Authorization: Bearer SYNTHETIC\nl1\nl2\nl3\nl4\nl5\nl6\nl7\n", "", ""},
+		{"bot url", "curl https://api.telegram.org/bot123:secret/sendMessage\n› draft\n", "", ""},
+		{"other bot url", "curl https://api.telegram.org/bot987654:SYNTHETIC_SECRET_VALUE_ABC/sendMessage\n", "", ""},
+		{"bare token", "› draft\n123:secret\n", "", ""},
+		{"token prose", "token expired\nask\n", "", "<pre>token expired\nask</pre>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr, ctx := newTestRelay(t, true), t.Context()
+			tr.r.cfg.Yardr = config.Yardr{Bin: "/yardr", Home: "/yard", Operator: "nick"}
+			if tc.refuse != "" {
+				tr.yard.Refuse("SessionScreen", tc.refuse)
+			} else {
+				tr.yard.Result("SessionScreen", map[string]string{"screen": tc.screen})
+			}
+			tr.r.handleEvent(ctx, yard.Event{Seq: 5, Kind: "nudge_held", Data: []byte(`{"crew":"c","pane":"p","reason":"draft"}`)})
+			calls := tr.tg.Called("sendMessage")
+			if len(calls) != 1 {
+				t.Fatalf("sendMessage calls = %d", len(calls))
+			}
+			got := calls[0].Params.Text
+			if bad := tc.want == "" && strings.Contains(got, "<pre>") || tc.want != "" &&
+				(!strings.Contains(got, tc.want) || strings.Contains(got, "───") || strings.Contains(got, "\x1b")); bad {
+				t.Fatalf("alert text = %q", got)
+			}
+		})
+	}
+}
