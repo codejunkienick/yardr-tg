@@ -47,6 +47,7 @@ type Awareness struct {
 	restored    bool
 	threads     map[int64]*threadState
 	crews       map[string]bool
+	idleAfter   map[string]int64 // most recent idle/stopped event sequence by crew
 	earlyReact  map[int64]struct{}
 	lastDraftID int64
 }
@@ -55,7 +56,7 @@ func newAwareness(r *Relay, y *yard.Client) *Awareness {
 	return &Awareness{
 		r: r, yard: y, typingEvery: typingEvery, draftEvery: draftEvery,
 		wake: make(chan struct{}, 1), threads: map[int64]*threadState{},
-		crews: map[string]bool{}, earlyReact: map[int64]struct{}{},
+		crews: map[string]bool{}, idleAfter: map[string]int64{}, earlyReact: map[int64]struct{}{},
 	}
 }
 
@@ -119,6 +120,9 @@ func (a *Awareness) Restore(ctx context.Context) {
 				delete(a.earlyReact, t.mid)
 				continue
 			}
+			if t.seq < a.idleAfter[t.crew] {
+				continue
+			}
 			if ts == nil || !slices.ContainsFunc(ts.turns, func(x turn) bool { return x.mid == t.mid }) {
 				add = append(add, t)
 			}
@@ -145,10 +149,12 @@ func (a *Awareness) Landed(ctx context.Context, rt Route, thread, mid int64, seq
 	}
 	settleAfter := false
 	a.mu.Lock()
+	// The ordered stream can report idle before the hook returns its seq.
+	stale := int64(seq) < a.idleAfter[rt.Crew]
 	if _, ok := a.earlyReact[mid]; ok {
 		delete(a.earlyReact, mid)
 		settleAfter = !alreadyDone
-	} else if !alreadyDone {
+	} else if !alreadyDone && !stale {
 		ts := a.threadLocked(thread, rt.Conversation, rt.Crew)
 		if !slices.ContainsFunc(ts.turns, func(t turn) bool { return t.mid == mid }) {
 			ts.turns = append(ts.turns, turn{
@@ -169,7 +175,7 @@ func (a *Awareness) Landed(ctx context.Context, rt Route, thread, mid int64, seq
 		a.r.reads.settleDoneLocked(rt.Conversation, mid)
 	}
 	a.r.reads.mu.Unlock()
-	if alreadyDone || settleAfter {
+	if alreadyDone || settleAfter || stale {
 		return
 	}
 	if typing > 0 {
@@ -250,6 +256,7 @@ func (a *Awareness) OnStreamEvent(kind string, seq uint64, d event) {
 		a.mu.Lock()
 		a.crews[d.Crew] = working
 		if !working && a.yard != nil {
+			a.idleAfter[d.Crew] = max(a.idleAfter[d.Crew], int64(seq))
 			touched = a.dropTurnsLocked(func(t turn) bool { return t.crew == d.Crew && t.seq < int64(seq) }, false)
 		}
 		a.mu.Unlock()

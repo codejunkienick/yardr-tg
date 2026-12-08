@@ -176,11 +176,20 @@ func (r *Relay) streamDraft(ctx context.Context, thread, id int64, crew string) 
 		if screen, err := r.aware.yard.SessionScreen(ctx, crew); err == nil {
 			text = lastLine(screen)
 		}
-		if ctx.Err() != nil {
+		unlock, err := r.LockThreadPost(ctx, thread)
+		if err != nil {
 			return
 		}
-		err := r.bot.SendMessageDraft(ctx, tg.SendMessageDraftParams{ChatID: r.cfg.Bot.ChatID, DraftID: id,
+		// Settlement can cancel this stream while it waits for the lock.
+		if ctx.Err() != nil {
+			unlock()
+			return
+		}
+		// Once dispatched, let the request reach a verdict before a reply
+		// posts. The Telegram client still bounds the request by its timeout.
+		err = r.bot.SendMessageDraft(context.WithoutCancel(ctx), tg.SendMessageDraftParams{ChatID: r.cfg.Bot.ChatID, DraftID: id,
 			MessageThreadID: thread, Text: text, CanStop: true})
+		unlock()
 		if err != nil && ctx.Err() == nil {
 			r.log.Info("relay: draft not shown", "thread", thread, "err", err)
 		}

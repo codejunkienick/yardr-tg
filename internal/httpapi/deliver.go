@@ -194,7 +194,15 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 			return fail(reasonNotSent)
 		}
 	}
-	ids, fallback, err := s.deliver(ctx, o, body, files)
+	unlock, err := s.relay.LockThreadPost(ctx, o.route.Thread)
+	var ids []string
+	var fallback string
+	if err != nil {
+		err = &tg.DeliveryError{Kind: tg.ErrNotSent, Method: "send", Err: err}
+	} else {
+		defer unlock()
+		ids, fallback, err = s.deliver(ctx, o, body, files)
+	}
 	// The client can disconnect while Telegram's outcome still needs saving.
 	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()

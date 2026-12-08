@@ -160,7 +160,8 @@ func TestStatusPinResumesRefresh(t *testing.T) {
 				if got := tr.r.aware.threads[0].turns[0].mid; got != 62 {
 					t.Fatalf("oldest after answer = %d, want 62", got)
 				}
-				tr.r.handleEvent(ctx, yard.Event{Seq: 15, Kind: "crew_status", Data: []byte(`{"crew":"c","status":"idle"}`)})
+				tr.r.handleEvent(ctx, yard.Event{Seq: 16, Kind: "crew_status", Data: []byte(`{"crew":"c","status":"idle"}`)})
+				tr.r.aware.Landed(ctx, Route{Conversation: "1", Crew: "c"}, 0, 64, 15, "late hook receipt")
 			}
 			tr.r.status.refreshAll(ctx)
 			if ts := tr.r.aware.threads[0]; ts == nil || len(ts.turns) != 1 || ts.turns[0].mid != 63 || pinned != "" {

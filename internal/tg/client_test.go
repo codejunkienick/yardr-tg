@@ -765,7 +765,7 @@ func TestReactionsOnOneMessageAreSerialized(t *testing.T) {
 
 func TestReactionWaitHonoursTheContext(t *testing.T) {
 	_, c := newFake(t, func(r recorded, w http.ResponseWriter) { reply(w, 200, `{"ok":true,"result":true}`) })
-	unlock, err := c.reactions.lock(context.Background(), msgKey{42, 1})
+	unlock, err := c.reactions.lock(context.Background(), callKey{42, 1})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -189,6 +189,11 @@ func (r *Relay) React(ctx context.Context, mid int64, emoji, key string) (store.
 	return r.reads.React(ctx, mid, emoji, key)
 }
 
+// LockThreadPost coordinates an outbound reply with the thread's draft stream.
+func (r *Relay) LockThreadPost(ctx context.Context, thread int64) (func(), error) {
+	return r.bot.LockThreadPost(ctx, r.cfg.Bot.ChatID, thread)
+}
+
 // TurnSent ends typing on conv and settles replyTo, or all turns on conv
 // when there is no reply target.
 func (r *Relay) TurnSent(conv string, replyTo int64) { r.aware.OnSend(conv, replyTo) }

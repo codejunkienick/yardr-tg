@@ -130,7 +130,20 @@ func TestReplyReferences(t *testing.T) {
 }
 
 func TestTellRotatesDraftUntilSend(t *testing.T) {
-	b := start(t)
+	draftStarted, releaseDraft := make(chan struct{}), make(chan struct{})
+	var hold atomic.Bool
+	b := startWith(t, `read = "✍"`, func(f *fakes) {
+		f.tg.Reply = func(_ http.ResponseWriter, c testutil.Call) bool {
+			if c.Method == "sendMessageDraft" && hold.CompareAndSwap(true, false) {
+				close(draftStarted)
+				select {
+				case <-releaseDraft:
+				case <-t.Context().Done():
+				}
+			}
+			return false
+		}
+	})
 	b.tg.Updates <- []map[string]any{message(50, 60, "please fix it", nil)}
 	drafts := func() []testutil.Call { return b.called("sendMessageDraft") }
 	testutil.Wait(t, "draft", func() bool { return len(drafts()) > 0 })
@@ -140,13 +153,26 @@ func TestTellRotatesDraftUntilSend(t *testing.T) {
 	}
 	testutil.Wait(t, "rotated draft", func() bool {
 		ds := drafts()
-		return len(ds) >= 3 && ds[len(ds)-2].Body["draft_id"] != first
+		return ds[len(ds)-1].Body["draft_id"] != first
 	})
-	if code, ans := b.post(t, "/v1/send", secret, map[string]any{"text": "fixed", "key": "send", "reply_to": 60}); code != 200 || ans["delivered"] != true {
-		t.Fatalf("send: %d %v", code, ans)
+	b.tg.Refuse.Store(true)
+	if code, ans := b.post(t, "/v1/send", secret, map[string]any{"text": "retry", "key": "retry", "reply_to": 60}); code != 200 || ans["delivered"] == true {
+		t.Fatalf("refused send: %d %v", code, ans)
 	}
-	time.Sleep(150 * time.Millisecond)
+	b.tg.Refuse.Store(false)
+	hold.Store(true)
+	testutil.Wait(t, "stoppable draft after refusal", func() bool { return !hold.Load() })
+	<-draftStarted
 	n := len(drafts())
+	overlapped := make(chan bool, 1)
+	time.AfterFunc(100*time.Millisecond, func() {
+		overlapped <- len(b.called("sendMessage")) != 1
+		close(releaseDraft)
+	})
+	code, ans := b.post(t, "/v1/send", secret, map[string]any{"text": "fixed", "key": "send", "reply_to": 60})
+	if early := <-overlapped; early || code != 200 || ans["delivered"] != true {
+		t.Fatalf("send reached Telegram with draft in flight=%v: %d %v", early, code, ans)
+	}
 	time.Sleep(150 * time.Millisecond)
 	if got := len(drafts()); got != n {
 		t.Fatalf("drafts continued after the send: %d -> %d", n, got)

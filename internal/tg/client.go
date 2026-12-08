@@ -50,6 +50,7 @@ type Client struct {
 	UploadTimeout time.Duration
 
 	reactions keyedMutex
+	posts     keyedMutex
 }
 
 // New returns a client for token against the public API with a pooled
@@ -522,7 +523,7 @@ func (c *Client) DeleteMessage(ctx context.Context, chatID, messageID int64) err
 // message. Calls for the same message are serialized in this process, so a
 // later reaction never loses a race to an earlier one.
 func (c *Client) SetMessageReaction(ctx context.Context, chatID, messageID int64, reactions ...ReactionType) error {
-	unlock, err := c.reactions.lock(ctx, msgKey{chatID, messageID})
+	unlock, err := c.reactions.lock(ctx, callKey{chatID, messageID})
 	if err != nil {
 		return &DeliveryError{Kind: ErrNotSent, Method: "setMessageReaction", Err: c.redact(err)}
 	}
@@ -601,13 +602,18 @@ func (c *Client) EditForumTopic(ctx context.Context, p EditForumTopicParams) err
 	return c.post(ctx, "editForumTopic", p, nil)
 }
 
-// msgKey names one message for the reaction lock.
-type msgKey struct{ chat, msg int64 }
+// LockThreadPost serializes draft requests and outbound replies on a thread.
+// A reply holds the lock until its turn state has been updated.
+func (c *Client) LockThreadPost(ctx context.Context, chat, thread int64) (func(), error) {
+	return c.posts.lock(ctx, callKey{chat, thread})
+}
 
-// keyedMutex is one lock per message, dropped when nobody holds or waits.
+type callKey struct{ chat, id int64 }
+
+// keyedMutex is one lock per key, dropped when nobody holds or waits.
 type keyedMutex struct {
 	mu sync.Mutex
-	m  map[msgKey]*refLock
+	m  map[callKey]*refLock
 }
 
 type refLock struct {
@@ -615,10 +621,10 @@ type refLock struct {
 	refs int
 }
 
-func (k *keyedMutex) lock(ctx context.Context, key msgKey) (func(), error) {
+func (k *keyedMutex) lock(ctx context.Context, key callKey) (func(), error) {
 	k.mu.Lock()
 	if k.m == nil {
-		k.m = map[msgKey]*refLock{}
+		k.m = map[callKey]*refLock{}
 	}
 	l := k.m[key]
 	if l == nil {
