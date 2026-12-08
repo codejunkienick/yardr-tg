@@ -82,7 +82,9 @@ func (r *Relay) agentTap(ctx context.Context, update int64, q *tg.CallbackQuery)
 		return r.relayTap(ctx, a, "act-"+strconv.FormatInt(update, 10), yard.KindAction, text)
 	}
 	if a.Answer != "" && a.Relayed {
-		r.editAsk(ctx, a, mid)
+		if !a.Superseded {
+			r.editAsk(ctx, a, mid)
+		}
 		r.answer(ctx, q, i18n.MustFor(r.cfg.Language).T("bridge.ask_already_answered", nil), false)
 		return nil
 	}
@@ -99,8 +101,10 @@ func (r *Relay) agentTap(ctx context.Context, update int64, q *tg.CallbackQuery)
 	if err := r.relayTap(ctx, a, "ask-"+id, yard.KindAnswer, text); err != nil {
 		return err
 	}
-	_ = r.st.MarkAgentAskRelayed(ctx, a.ID, r.now())
-	r.editAsk(ctx, a, mid)
+	superseded, _ := r.st.MarkAgentAskRelayed(ctx, a.ID, r.now())
+	if !a.Superseded && !superseded {
+		r.editAsk(ctx, a, mid)
+	}
 	return nil
 }
 
@@ -119,11 +123,17 @@ func (r *Relay) relayTap(ctx context.Context, a store.AgentAsk, provider, kind, 
 // editAsk shows an answered ask's choice under its question and takes its
 // buttons off, once (ledger ask:<id>:edit); its outcome holds nothing.
 func (r *Relay) editAsk(ctx context.Context, a store.AgentAsk, mid int64) {
+	unlock := r.LockMessageEdit(mid)
+	defer unlock()
+	cur, ok, err := r.st.AgentAskByID(ctx, a.ID)
+	if err != nil || !ok || cur.Superseded || (cur.MessageID != 0 && cur.MessageID != mid) {
+		return
+	}
 	text, parse := a.Question+"\n✓ "+a.Answer, tg.ParseModeNone
 	if a.Format == "html" {
 		text, parse = a.Question+"\n✓ "+tg.EscapeHTML(a.Answer), tg.ParseModeHTML
 	}
-	err := r.once(ctx, a.ID+":edit", []any{mid, text}, func() (string, error) {
+	err = r.once(ctx, a.ID+":edit", []any{mid, text}, func() (string, error) {
 		chat := r.cfg.Bot.ChatID
 		if a.Media != "text" {
 			_, err := r.bot.EditMessageCaption(ctx, tg.EditMessageCaptionParams{ChatID: chat, MessageID: mid, Caption: text, ParseMode: parse})

@@ -224,6 +224,33 @@ var migrations = []migration{{
 		`CREATE INDEX checklist_batches_due ON checklist_batches (due_at)`,
 		`CREATE UNIQUE INDEX checklist_batches_pending ON checklist_batches (message_id) WHERE sealed = 0`,
 	},
+}, {
+	version: 7,
+	name:    "agent asks video and superseded",
+	stmts: []string{
+		`CREATE TABLE agent_asks_v7 (
+			id              TEXT PRIMARY KEY CHECK (id GLOB 'ask:?*' OR id GLOB 'act:?*'),
+			message_id      INTEGER NOT NULL DEFAULT 0,
+			conversation_id TEXT NOT NULL,
+			thread_id       INTEGER NOT NULL DEFAULT 0,
+			question        TEXT NOT NULL,
+			format          TEXT NOT NULL CHECK (format IN ('plain', 'html')),
+			media           TEXT NOT NULL CHECK (media IN ('text', 'photo', 'document', 'video')),
+			options         TEXT NOT NULL,
+			answer          TEXT,
+			relayed         INTEGER NOT NULL DEFAULT 0 CHECK (relayed IN (0, 1)),
+			superseded      INTEGER NOT NULL DEFAULT 0 CHECK (superseded IN (0, 1)),
+			created_at      INTEGER NOT NULL,
+			updated_at      INTEGER NOT NULL
+		) STRICT`,
+		`INSERT INTO agent_asks_v7 (id, message_id, conversation_id, thread_id, question, format, media, options, answer, relayed, created_at, updated_at)
+			SELECT id, message_id, conversation_id, thread_id, question, format, media, options, answer, relayed, created_at, updated_at FROM agent_asks`,
+		`DROP TABLE agent_asks`,
+		`ALTER TABLE agent_asks_v7 RENAME TO agent_asks`,
+		`CREATE INDEX agent_asks_updated ON agent_asks (updated_at)`,
+		`ALTER TABLE deliveries ADD COLUMN conversation_id TEXT NOT NULL DEFAULT ''`,
+		`CREATE INDEX deliveries_receipt ON deliveries (receipt) WHERE receipt IS NOT NULL`,
+	},
 }}
 
 // foldTopic is the key configured topic names match and conflict by.

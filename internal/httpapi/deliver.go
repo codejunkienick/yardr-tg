@@ -42,6 +42,7 @@ type receipt struct {
 	FailureKind          string `json:"failure_kind,omitempty"`
 	Changed              *bool  `json:"changed,omitempty"`
 	Already              bool   `json:"already,omitempty"`
+	Replaced             bool   `json:"replaced,omitempty"`
 
 	retryAfter time.Duration
 }
@@ -62,9 +63,10 @@ type outbound struct {
 	silent      bool
 	notice      bool // a plain /v1/tell, whose prefix is presentation only
 	mirror      bool // a yardmail or peermail part
-	textOptions bool
-	replyTo     int64
-	files       []file
+	textOptions      bool
+	replyTo          int64
+	replaceMessageID int64
+	files            []file
 	keyboard    *tg.InlineKeyboardMarkup
 	asks        []store.AgentAsk // the ask: and act: ids the keyboard carries
 
@@ -139,6 +141,9 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 	if o.keyboard != nil { // so a key saved before keyboards keeps its fingerprint
 		what["keyboard"] = o.keyboard
 	}
+	if o.replaceMessageID > 0 {
+		what["replace_message_id"] = o.replaceMessageID
+	}
 	fp := fingerprint(what)
 	if needsKeyboard {
 		saved, ok, err := s.st.Delivery(ctx, o.key)
@@ -159,14 +164,21 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 		}
 		files = append(files, ob)
 	}
-	d, reserved, err := s.st.ReserveDelivery(ctx, o.key, fp, s.now())
+	d, reserved, err := s.st.ReserveDeliveryIn(ctx, o.key, fp, conv, s.now())
 	if errors.Is(err, store.ErrFingerprintMismatch) {
 		return fail("idempotency_key_conflict")
 	}
 	if err != nil || !reserved {
 		r := ledgerReceipt(d, err)
 		r.Conversation = conv
+		if r.Delivered && o.replaceMessageID > 0 {
+			r.Replaced = true
+		}
 		return r
+	}
+	if o.replaceMessageID > 0 {
+		unlock := s.relay.LockMessageEdit(o.replaceMessageID)
+		defer unlock()
 	}
 	media, format := "text", "plain"
 	if len(o.files) == 1 {
@@ -183,18 +195,25 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 		}
 	}
 	ids, fallback, err := s.deliver(ctx, o, body, files)
+	// The client can disconnect while Telegram's outcome still needs saving.
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	if err == nil {
+		if o.replaceMessageID > 0 {
+			keep := make([]string, len(o.asks))
+			for i, a := range o.asks {
+				keep[i] = a.ID
+			}
+			_ = s.st.SupersedeAgentAsks(save, o.replaceMessageID, keep)
+		}
 		for _, a := range o.asks {
 			if mid, _ := strconv.ParseInt(ids[0], 10, 64); mid > 0 {
-				_ = s.st.BindAgentAsk(ctx, a.ID, mid, s.now())
+				_ = s.st.BindAgentAsk(save, a.ID, mid, s.now())
 			}
 		}
 	}
 	r := telegramReceipt(err)
 	r.Conversation = conv
-	// The client can disconnect while Telegram's outcome still needs saving.
-	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
 	if ferr := s.st.FinishDelivery(save, o.key, statusOf(err), strings.Join(ids, ","), s.now()); ferr != nil {
 		s.log.Error("httpapi: delivery outcome not recorded", "err", ferr)
 	}
@@ -202,6 +221,7 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 		return r
 	}
 	r.MessageID = ids[0]
+	r.Replaced = o.replaceMessageID > 0
 	switch {
 	case fallback == tg.FallbackParseEntities:
 		r.FormatFallbackReason = "telegram_html_parse_rejected_400"
@@ -218,7 +238,7 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 	} else {
 		s.relay.TurnSent(conv, o.replyTo)
 	}
-	s.logSent(ctx, conv, ids[0], visible, o.files)
+	s.logSent(save, conv, ids[0], visible, o.files, o.replaceMessageID > 0)
 	return r
 }
 
@@ -297,6 +317,43 @@ func (s *Server) telegram(ctx context.Context, o outbound, body string, files []
 	parse := tg.ParseModeNone
 	if o.format != "plain" {
 		parse = tg.ParseModeHTML
+	}
+	if o.replaceMessageID > 0 {
+		var (
+			e   *tg.Edited
+			err error
+		)
+		if len(files) == 0 {
+			e, err = s.bot.EditMessageText(ctx, tg.EditMessageTextParams{
+				ChatID:             chat,
+				MessageID:          o.replaceMessageID,
+				Text:               body,
+				ParseMode:          parse,
+				LinkPreviewOptions: &tg.LinkPreviewOptions{IsDisabled: true},
+				PlainFallback:      true,
+				ReplyMarkup:        o.keyboard,
+			})
+		} else {
+			im := tg.InputMedia{Type: files[0].Kind, File: files[0].File}
+			if strings.TrimSpace(body) != "" {
+				im.Caption, im.ParseMode = body, parse
+			}
+			e, err = s.bot.EditMessageMedia(ctx, tg.EditMessageMediaParams{
+				ChatID:        chat,
+				MessageID:     o.replaceMessageID,
+				Media:         im,
+				PlainFallback: true,
+				ReplyMarkup:   o.keyboard,
+			})
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		fallback := ""
+		if e != nil && e.Message != nil {
+			fallback = e.Message.FormatFallback
+		}
+		return []string{strconv.FormatInt(o.replaceMessageID, 10)}, fallback, nil
 	}
 	var reply *tg.ReplyParameters
 	if o.replyTo > 0 {
@@ -393,7 +450,7 @@ func ledgerReceipt(d store.Delivery, err error) receipt {
 
 // logSent adds a confirmed send to the message log /v1/read serves: its
 // visible text, after its files' names.
-func (s *Server) logSent(ctx context.Context, conv, id, visible string, fs []file) {
+func (s *Server) logSent(ctx context.Context, conv, id, visible string, fs []file, replaced bool) {
 	if len(fs) > 0 {
 		names := make([]string, len(fs))
 		for i, f := range fs {
@@ -401,8 +458,15 @@ func (s *Server) logSent(ctx context.Context, conv, id, visible string, fs []fil
 		}
 		visible = strings.TrimRight("["+strings.Join(names, ", ")+"]\n"+visible, "\n")
 	}
-	if _, err := s.st.LogMessage(ctx, store.Message{ConversationID: conv, Direction: store.DirectionOut, MessageID: id,
-		Sender: s.cfg.Bot.AccountID, Text: visible, At: s.now()}); err != nil {
+	msg := store.Message{ConversationID: conv, Direction: store.DirectionOut, MessageID: id,
+		Sender: s.cfg.Bot.AccountID, Text: visible, At: s.now()}
+	var err error
+	if replaced {
+		err = s.st.ReplaceMessage(ctx, msg)
+	} else {
+		_, err = s.st.LogMessage(ctx, msg)
+	}
+	if err != nil {
 		s.log.Warn("httpapi: sent message not logged", "msg", id, "err", err)
 	}
 }

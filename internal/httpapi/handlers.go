@@ -124,11 +124,13 @@ func (s *Server) apiSend(ctx context.Context, req request, keyHeader string) (an
 	if err := reservedKey(key); err != nil {
 		return nil, err
 	}
-	rt, err := s.route(ctx, req)
-	if err != nil {
-		return nil, err
+	var replaceID int64
+	if _, ok := req["replace_message_id"]; ok {
+		if replaceID, err = req.positive("replace_message_id"); err != nil || replaceID <= 0 {
+			return nil, refuse("replace_message_id must be a positive integer")
+		}
 	}
-	o := outbound{route: rt, key: key, text: text}
+	o := outbound{key: key, text: text, replaceMessageID: replaceID}
 	if o.format, o.fallback, err = format(req, text); err != nil {
 		return nil, err
 	}
@@ -144,21 +146,110 @@ func (s *Server) apiSend(ctx context.Context, req request, keyHeader string) (an
 	if o.files, err = attachments(req); err != nil {
 		return nil, err
 	}
+	if o.replaceMessageID > 0 {
+		switch {
+		case o.replyTo > 0:
+			return nil, refuse("replace_message_id cannot be used with reply_to")
+		case len(o.files) > 1:
+			return nil, refuse("replace_message_id cannot be used with multiple attachments")
+		case len(o.files) == 1 && o.files[0].Kind != tg.KindPhoto && o.files[0].Kind != tg.KindVideo && o.files[0].Kind != tg.KindDocument:
+			return nil, refuse("replace_message_id supports only photo, video or document attachments")
+		}
+	}
+	if replaceID > 0 {
+		o.route, err = s.replaceRoute(ctx, req, key, replaceID)
+	} else {
+		o.route, err = s.route(ctx, req)
+	}
+	if err != nil {
+		return nil, err
+	}
 	if keyboard(req["keyboard"]) {
 		if reason := s.agentKeyboard(&o, req["keyboard"]); reason != "" {
-			return receipt{Conversation: rt.Conversation, Reason: reason, FailureKind: permanent}, nil
+			return receipt{Conversation: o.route.Conversation, Reason: reason, FailureKind: permanent}, nil
 		}
 	}
 	o.retryAmbiguous = len(o.asks) == 0
 	return s.send(ctx, o), nil
 }
 
+// replaceRoute establishes the target conversation for a replace_message_id
+// edit and refuses a conflicting or unverifiable route before dispatch.
+// An existing non-failed delivery preserves its receipt and fingerprint checks
+// across message-log eviction.
+func (s *Server) replaceRoute(ctx context.Context, req request, key string, replaceID int64) (relay.Route, error) {
+	topic, err := req.str("topic")
+	if err != nil {
+		return relay.Route{}, err
+	}
+	conv, err := req.str("conversation")
+	if err != nil {
+		return relay.Route{}, err
+	}
+	storedConv, known, err := s.st.OutboundConversation(ctx, strconv.FormatInt(replaceID, 10))
+	if err != nil {
+		return relay.Route{}, err
+	}
+	saved, hasSaved, err := s.st.Delivery(ctx, key)
+	if err != nil {
+		return relay.Route{}, err
+	}
+	liveSaved := hasSaved && saved.Status != store.DeliveryFailed
+	if topic == "" && conv == "" {
+		if !known && liveSaved && saved.ConversationID != "" {
+			storedConv, known = saved.ConversationID, true
+		}
+		if known {
+			rt, err := s.relay.Topics().Resolve(ctx, "", storedConv)
+			if errors.Is(err, relay.ErrUnresolved) || errors.Is(err, relay.ErrNoTopic) {
+				if liveSaved {
+					return relay.Route{Conversation: storedConv}, nil
+				}
+				return rt, refuse("%s", err.Error())
+			}
+			return rt, err
+		}
+		served, err := s.relay.Topics().Served(ctx)
+		if err != nil {
+			return relay.Route{}, err
+		}
+		if len(served) > 0 {
+			return relay.Route{}, refuse("replace_message_id conversation is unknown")
+		}
+		return s.route(ctx, req)
+	}
+	rt, err := s.route(ctx, req)
+	if err != nil {
+		return relay.Route{}, err
+	}
+	if conv != "" && rt.Conversation != conv {
+		return relay.Route{}, refuse("topic and conversation do not match")
+	}
+	if liveSaved {
+		return rt, nil
+	}
+	if known {
+		if rt.Conversation != storedConv {
+			return relay.Route{}, refuse("replace_message_id belongs to another conversation")
+		}
+		return rt, nil
+	}
+	served, err := s.relay.Topics().Served(ctx)
+	if err != nil {
+		return relay.Route{}, err
+	}
+	if len(served) > 0 {
+		return relay.Route{}, refuse("replace_message_id conversation is unknown")
+	}
+	return rt, nil
+}
+
 // agentKeyboard reads an agent's keyboard into o: its buttons are ask: or
 // act: buttons of this very send (relay.AskID of its key) or a [[command]]'s
 // callback prefix; any other data, the bridge's own prefixes among it, is
 // foreign_callback_data. Tap-to-copy buttons ride along with no callback
-// and no ask row. A keyboard goes on text, one photo or one
-// document, never on an album, a video, a voice note or a video note.
+// and no ask row. A keyboard goes on text, one photo or one document (plus
+// one video on replace_message_id), never on an album, a voice note or a video note.
 func (s *Server) agentKeyboard(o *outbound, v any) string {
 	if text, ok := v.(string); ok && json.Unmarshal([]byte(text), &v) != nil {
 		return "invalid_keyboard"
@@ -167,7 +258,7 @@ func (s *Server) agentKeyboard(o *outbound, v any) string {
 	if reason != "" {
 		return reason
 	}
-	if len(o.files) > 1 || len(o.files) == 1 && o.files[0].Kind != tg.KindPhoto && o.files[0].Kind != tg.KindDocument {
+	if len(o.files) > 1 || len(o.files) == 1 && o.files[0].Kind != tg.KindPhoto && o.files[0].Kind != tg.KindDocument && !(o.replaceMessageID > 0 && o.files[0].Kind == tg.KindVideo) {
 		return "invalid_keyboard"
 	}
 	seen, id := map[string]bool{}, relay.AskID(o.key)

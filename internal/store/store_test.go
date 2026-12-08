@@ -70,7 +70,7 @@ func TestOpenWALPragmasAndSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	s2.db.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&versions)
-	if versions != SchemaVersion() || SchemaVersion() != 6 {
+	if versions != SchemaVersion() || SchemaVersion() != 7 {
 		t.Fatalf("schema_migrations rows after reopen %d", versions)
 	}
 	// A newer schema than this binary knows is refused.

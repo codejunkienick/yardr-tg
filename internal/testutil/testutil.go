@@ -333,6 +333,10 @@ func (f *Telegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				doc = part.FileName() + ":" + string(b)
 			case part.FormName() == "chat_id":
 				fmt.Sscan(string(b), &c.Params.ChatID)
+			case part.FormName() == "message_id":
+				fmt.Sscan(string(b), &c.Params.MessageID)
+			case part.FormName() == "reply_markup":
+				json.Unmarshal(b, &c.Params.ReplyMarkup)
 			case part.FormName() == "reply_parameters":
 				json.Unmarshal(b, &c.Params.ReplyParameters)
 			}
@@ -397,13 +401,32 @@ func (f *Telegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch method {
-	case "sendMessage", "sendDocument", "sendWidget":
+	case "sendMessage", "sendPhoto", "sendVideo", "sendDocument", "sendWidget":
 		f.next++
 		m := &Message{ID: f.next, Chat: p.ChatID, Thread: p.MessageThreadID, Text: p.Text, Keyboard: kb, Document: doc}
 		if p.ReplyParameters != nil {
 			m.ReplyTo = p.ReplyParameters.MessageID
 		}
 		f.msgs[m.ID] = m
+		JSON(w, 200, sent(m.ID))
+	case "editMessageMedia":
+		m := f.msgs[p.MessageID]
+		if m == nil {
+			JSON(w, 400, failure(400, "Bad Request: message to edit not found"))
+			break
+		}
+		var mediaObj struct {
+			Caption string `json:"caption"`
+		}
+		if s, ok := c.Body["media"].(string); ok {
+			_ = json.Unmarshal([]byte(s), &mediaObj)
+		} else if raw, err := json.Marshal(c.Body["media"]); err == nil {
+			_ = json.Unmarshal(raw, &mediaObj)
+		}
+		m.Text, m.Keyboard = mediaObj.Caption, kb
+		if doc != "" {
+			m.Document = doc
+		}
 		JSON(w, 200, sent(m.ID))
 	case "editMessageText", "editMessageReplyMarkup":
 		m := f.msgs[p.MessageID]

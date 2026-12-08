@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -92,7 +93,41 @@ type Relay struct {
 
 	checklists checklists
 
+	editMu sync.Mutex
+	edits  map[int64]*msgLock
+
 	lastPoll atomic.Int64 // unix ms of the last good getUpdates
+}
+
+type msgLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// LockMessageEdit serializes Telegram edits and ask state updates for mid
+// across HTTP replacements and callback redraws.
+func (r *Relay) LockMessageEdit(mid int64) func() {
+	r.editMu.Lock()
+	if r.edits == nil {
+		r.edits = map[int64]*msgLock{}
+	}
+	l := r.edits[mid]
+	if l == nil {
+		l = &msgLock{}
+		r.edits[mid] = l
+	}
+	l.refs++
+	r.editMu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		r.editMu.Lock()
+		l.refs--
+		if l.refs == 0 {
+			delete(r.edits, mid)
+		}
+		r.editMu.Unlock()
+	}
 }
 
 // New is a Relay over o.

@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -16,10 +18,11 @@ type AgentAsk struct {
 	ThreadID       int64
 	Question       string
 	Format         string // plain or html
-	Media          string // text, photo or document
+	Media          string // text, photo, document or video
 	Options        []AskOption
 	Answer         string // the label an ask: was answered with, "" while open
 	Relayed        bool
+	Superseded     bool
 }
 
 // AskOption is one button of an agent ask.
@@ -47,15 +50,40 @@ func (s *Store) BindAgentAsk(ctx context.Context, id string, messageID int64, no
 	return err
 }
 
+// SupersedeAgentAsks removes prior open or already-relayed asks bound to
+// messageID other than keep, and marks answered-but-unrelayed asks superseded
+// so their owed relay still completes without redrawing the replaced message.
+func (s *Store) SupersedeAgentAsks(ctx context.Context, messageID int64, keep []string) error {
+	if messageID <= 0 {
+		return nil
+	}
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		where := `message_id = ?`
+		args := []any{messageID}
+		if len(keep) > 0 {
+			for _, id := range keep {
+				args = append(args, id)
+			}
+			ph := strings.TrimSuffix(strings.Repeat("?,", len(keep)), ",")
+			where += ` AND id NOT IN (` + ph + `)`
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM agent_asks WHERE `+where+` AND (answer IS NULL OR relayed = 1)`, args...); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE agent_asks SET superseded = 1 WHERE `+where+` AND answer IS NOT NULL AND relayed = 0`, args...)
+		return err
+	})
+}
+
 // AgentAskByID is the ask of that id.
 func (s *Store) AgentAskByID(ctx context.Context, id string) (AgentAsk, bool, error) {
 	var a AgentAsk
 	var opts string
 	var answer *string
-	var relayed int
+	var relayed, superseded int
 	err := s.db.QueryRowContext(ctx, `SELECT id, message_id, conversation_id, thread_id, question, format, media, options,
-		answer, relayed FROM agent_asks WHERE id = ?`, id).Scan(&a.ID, &a.MessageID, &a.ConversationID, &a.ThreadID,
-		&a.Question, &a.Format, &a.Media, &opts, &answer, &relayed)
+		answer, relayed, superseded FROM agent_asks WHERE id = ?`, id).Scan(&a.ID, &a.MessageID, &a.ConversationID, &a.ThreadID,
+		&a.Question, &a.Format, &a.Media, &opts, &answer, &relayed, &superseded)
 	ok, err := found(err)
 	if !ok || err != nil {
 		return a, ok, err
@@ -64,6 +92,7 @@ func (s *Store) AgentAskByID(ctx context.Context, id string) (AgentAsk, bool, er
 		a.Answer = *answer
 	}
 	a.Relayed = relayed == 1
+	a.Superseded = superseded == 1
 	if json.Unmarshal([]byte(opts), &a.Options) != nil {
 		return a, false, errors.New("store: agent ask options are not readable")
 	}
@@ -81,10 +110,13 @@ func (s *Store) AnswerAgentAsk(ctx context.Context, id, label string, now time.T
 	return n == 1, err
 }
 
-// MarkAgentAskRelayed records that the yard has an ask's answer.
-func (s *Store) MarkAgentAskRelayed(ctx context.Context, id string, now time.Time) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE agent_asks SET relayed = 1, updated_at = ? WHERE id = ?`, ms(now), id)
-	return err
+// MarkAgentAskRelayed records that the yard has an ask's answer and reports
+// whether the ask was already superseded by a replacement edit.
+func (s *Store) MarkAgentAskRelayed(ctx context.Context, id string, now time.Time) (bool, error) {
+	var sup int
+	ok, err := found(s.db.QueryRowContext(ctx, `UPDATE agent_asks SET relayed = 1, updated_at = ? WHERE id = ? RETURNING superseded`,
+		ms(now), id).Scan(&sup))
+	return !ok || sup == 1, err
 }
 
 // PutPeerMailOut records mail a listed crew member queued for a link.

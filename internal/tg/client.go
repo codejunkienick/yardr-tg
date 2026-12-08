@@ -453,6 +453,10 @@ func (c *Client) SendMessage(ctx context.Context, p SendMessageParams) (*Message
 func (c *Client) edit(ctx context.Context, method string, params any) (*Edited, error) {
 	var raw json.RawMessage
 	err := c.post(ctx, method, params, &raw)
+	return c.decodeEdit(method, raw, err)
+}
+
+func (c *Client) decodeEdit(method string, raw json.RawMessage, err error) (*Edited, error) {
 	if IsNotModified(err) {
 		return &Edited{NotModified: true}, nil
 	}

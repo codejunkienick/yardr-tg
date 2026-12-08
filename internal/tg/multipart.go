@@ -156,12 +156,77 @@ func (c *Client) sendMedia(ctx context.Context, kind string, p SendMediaParams) 
 	return &m, nil
 }
 
-// InputMedia is one album item: photo, video or document.
+// InputMedia is one album or editMessageMedia item: photo, video or document.
 type InputMedia struct {
 	Type      string
 	File      InputFile
 	Caption   string
 	ParseMode string
+}
+
+type inputMediaJSON struct {
+	Type      string `json:"type"`
+	Media     string `json:"media"`
+	Caption   string `json:"caption,omitempty"`
+	ParseMode string `json:"parse_mode,omitempty"`
+}
+
+// EditMessageMediaParams is editMessageMedia.
+type EditMessageMediaParams struct {
+	ChatID        int64
+	MessageID     int64
+	Media         InputMedia
+	PlainFallback bool
+	ReplyMarkup   *InlineKeyboardMarkup
+}
+
+// EditMessageMedia replaces a message's media, caption and keyboard; "message
+// is not modified" is a NotModified success.
+func (c *Client) EditMessageMedia(ctx context.Context, p EditMessageMediaParams) (*Edited, error) {
+	const method = "editMessageMedia"
+	if p.Media.Type != KindPhoto && p.Media.Type != KindVideo && p.Media.Type != KindDocument {
+		return nil, &ValidationError{Method: method, Reason: "media type is not photo, video or document"}
+	}
+	if err := p.Media.File.check(method, "media"); err != nil {
+		return nil, err
+	}
+	if err := checkKeyboard(method, p.ReplyMarkup); err != nil {
+		return nil, err
+	}
+	var e *Edited
+	once := func(caption, parseMode string) error {
+		const attach = "file0"
+		item := inputMediaJSON{
+			Type:      p.Media.Type,
+			Media:     p.Media.File.reference(attach),
+			Caption:   caption,
+			ParseMode: parseMode,
+		}
+		fields := map[string]any{
+			"chat_id":      p.ChatID,
+			"message_id":   p.MessageID,
+			"media":        item,
+			"reply_markup": p.ReplyMarkup,
+		}
+		var files []part
+		if p.Media.File.Open != nil {
+			files = []part{{field: attach, file: p.Media.File}}
+		}
+		var raw json.RawMessage
+		err := c.sendFields(ctx, method, fields, files, &raw)
+		e, err = c.decodeEdit(method, raw, err)
+		return err
+	}
+	reason, err := plainFallback(method, p.PlainFallback, p.Media.ParseMode, p.Media.Caption,
+		func() error { return once(p.Media.Caption, p.Media.ParseMode) },
+		func(plain string) error { return once(plain, ParseModeNone) })
+	if err != nil {
+		return nil, err
+	}
+	if reason != "" && e.Message != nil {
+		e.Message.FormatFallback = reason
+	}
+	return e, nil
 }
 
 // SendMediaGroupParams is sendMediaGroup: 2-10 items.
@@ -179,13 +244,7 @@ func (c *Client) SendMediaGroup(ctx context.Context, p SendMediaGroupParams) ([]
 	if n := len(p.Media); n < 2 || n > 10 {
 		return nil, &ValidationError{Method: method, Reason: fmt.Sprintf("an album holds 2 to 10 items, not %d", n)}
 	}
-	type item struct {
-		Type      string `json:"type"`
-		Media     string `json:"media"`
-		Caption   string `json:"caption,omitempty"`
-		ParseMode string `json:"parse_mode,omitempty"`
-	}
-	items := make([]item, len(p.Media))
+	items := make([]inputMediaJSON, len(p.Media))
 	var files []part
 	for i, m := range p.Media {
 		what := fmt.Sprintf("album item %d", i+1)
@@ -196,7 +255,7 @@ func (c *Client) SendMediaGroup(ctx context.Context, p SendMediaGroupParams) ([]
 			return nil, err
 		}
 		attach := fmt.Sprintf("file%d", i)
-		items[i] = item{Type: m.Type, Media: m.File.reference(attach), Caption: m.Caption, ParseMode: m.ParseMode}
+		items[i] = inputMediaJSON{Type: m.Type, Media: m.File.reference(attach), Caption: m.Caption, ParseMode: m.ParseMode}
 		if m.File.Open != nil {
 			files = append(files, part{field: attach, file: m.File})
 		}

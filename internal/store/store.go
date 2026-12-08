@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -166,21 +167,22 @@ const (
 
 // Delivery is one row of the idempotency ledger.
 type Delivery struct {
-	Key         string
-	Fingerprint string
-	Status      DeliveryStatus
-	Receipt     string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	Key            string
+	Fingerprint    string
+	Status         DeliveryStatus
+	Receipt        string
+	ConversationID string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
-const deliveryCols = `key, fingerprint, status, receipt, created_at, updated_at`
+const deliveryCols = `key, fingerprint, status, receipt, conversation_id, created_at, updated_at`
 
 func scanDelivery(row interface{ Scan(...any) error }) (Delivery, error) {
 	var d Delivery
 	var receipt sql.NullString
 	var created, updated int64
-	err := row.Scan(&d.Key, &d.Fingerprint, &d.Status, &receipt, &created, &updated)
+	err := row.Scan(&d.Key, &d.Fingerprint, &d.Status, &receipt, &d.ConversationID, &created, &updated)
 	d.Receipt, d.CreatedAt, d.UpdatedAt = receipt.String, fromMS(created), fromMS(updated)
 	return d, err
 }
@@ -190,6 +192,12 @@ func scanDelivery(row interface{ Scan(...any) error }) (Delivery, error) {
 // whose last attempt is known failed. Otherwise the saved row is returned.
 // The same key with another fingerprint is ErrFingerprintMismatch.
 func (s *Store) ReserveDelivery(ctx context.Context, key, fingerprint string, now time.Time) (Delivery, bool, error) {
+	return s.ReserveDeliveryIn(ctx, key, fingerprint, "", now)
+}
+
+// ReserveDeliveryIn is ReserveDelivery that also records conversationID on
+// the ledger row so outbound routing and replays survive message-log eviction.
+func (s *Store) ReserveDeliveryIn(ctx context.Context, key, fingerprint, conversationID string, now time.Time) (Delivery, bool, error) {
 	if key == "" || fingerprint == "" {
 		return Delivery{}, false, errors.New("store: delivery key and fingerprint are required")
 	}
@@ -199,21 +207,21 @@ func (s *Store) ReserveDelivery(ctx context.Context, key, fingerprint string, no
 		saved, err := scanDelivery(tx.QueryRowContext(ctx, `SELECT `+deliveryCols+` FROM deliveries WHERE key = ?`, key))
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
-			d = Delivery{Key: key, Fingerprint: fingerprint, Status: DeliveryPending, CreatedAt: fromMS(ms(now)), UpdatedAt: fromMS(ms(now))}
+			d = Delivery{Key: key, Fingerprint: fingerprint, Status: DeliveryPending, ConversationID: conversationID, CreatedAt: fromMS(ms(now)), UpdatedAt: fromMS(ms(now))}
 			reserved = true
-			_, err = tx.ExecContext(ctx, `INSERT INTO deliveries (`+deliveryCols+`) VALUES (?, ?, ?, NULL, ?, ?)`,
-				key, fingerprint, DeliveryPending, ms(now), ms(now))
+			_, err = tx.ExecContext(ctx, `INSERT INTO deliveries (`+deliveryCols+`) VALUES (?, ?, ?, NULL, ?, ?, ?)`,
+				key, fingerprint, DeliveryPending, conversationID, ms(now), ms(now))
 			return err
 		case err != nil:
 			return err
 		case saved.Fingerprint != fingerprint:
 			return ErrFingerprintMismatch
 		case saved.Status == DeliveryFailed:
-			saved.Status, saved.Receipt, saved.UpdatedAt = DeliveryPending, "", fromMS(ms(now))
+			saved.Status, saved.Receipt, saved.ConversationID, saved.UpdatedAt = DeliveryPending, "", conversationID, fromMS(ms(now))
 			reserved = true
 			d = saved
-			_, err = tx.ExecContext(ctx, `UPDATE deliveries SET status = ?, receipt = NULL, updated_at = ? WHERE key = ?`,
-				DeliveryPending, ms(now), key)
+			_, err = tx.ExecContext(ctx, `UPDATE deliveries SET status = ?, receipt = NULL, conversation_id = ?, updated_at = ? WHERE key = ?`,
+				DeliveryPending, conversationID, ms(now), key)
 			return err
 		default:
 			d = saved
@@ -311,6 +319,30 @@ func (s *Store) LogMessage(ctx context.Context, m Message) (bool, error) {
 	return inserted, err
 }
 
+// ReplaceMessage records or updates a logged message in place and trims its
+// conversation to the newest MessageLogKeep.
+func (s *Store) ReplaceMessage(ctx context.Context, m Message) error {
+	if m.ConversationID == "" || m.MessageID == "" {
+		return errors.New("store: message needs a conversation and a message id")
+	}
+	if m.Direction != DirectionIn && m.Direction != DirectionOut {
+		return fmt.Errorf("store: message direction %q is not in or out", m.Direction)
+	}
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO messages
+			(conversation_id, direction, message_id, sender, text, at) VALUES (?, ?, ?, ?, ?, ?)
+			ON CONFLICT (conversation_id, direction, message_id) DO UPDATE SET sender = excluded.sender, text = excluded.text, at = excluded.at`,
+			m.ConversationID, m.Direction, m.MessageID, m.Sender, m.Text, ms(m.At))
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `DELETE FROM messages WHERE conversation_id = ? AND seq <= (
+			SELECT seq FROM messages WHERE conversation_id = ? ORDER BY seq DESC LIMIT 1 OFFSET ?)`,
+			m.ConversationID, m.ConversationID, MessageLogKeep)
+		return err
+	})
+}
+
 // ReadMessages is the newest limit messages of a conversation, oldest first.
 func (s *Store) ReadMessages(ctx context.Context, conversationID string, limit int) ([]Message, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+messageCols+`
@@ -340,6 +372,32 @@ func (s *Store) MessageByID(ctx context.Context, conversationID, messageID strin
 		FROM messages WHERE conversation_id = ? AND message_id = ? ORDER BY seq DESC LIMIT 1`, conversationID, messageID))
 	ok, err := found(err)
 	return m, ok, err
+}
+
+// OutboundConversation returns the conversation an outbound message_id was
+// logged, bound as an ask, or recorded in the delivery ledger in, if known.
+func (s *Store) OutboundConversation(ctx context.Context, messageID string) (string, bool, error) {
+	var conv string
+	ok, err := found(s.db.QueryRowContext(ctx, `SELECT conversation_id FROM messages
+		WHERE direction = 'out' AND message_id = ? ORDER BY seq DESC LIMIT 1`, messageID).Scan(&conv))
+	if ok || err != nil {
+		return conv, ok, err
+	}
+	if mid, perr := strconv.ParseInt(messageID, 10, 64); perr == nil && mid > 0 {
+		ok, err = found(s.db.QueryRowContext(ctx, `SELECT conversation_id FROM agent_asks
+			WHERE message_id = ? ORDER BY updated_at DESC LIMIT 1`, mid).Scan(&conv))
+		if ok || err != nil {
+			return conv, ok, err
+		}
+	}
+	ok, err = found(s.db.QueryRowContext(ctx, `SELECT conversation_id FROM deliveries
+		WHERE status = 'sent' AND conversation_id != '' AND receipt = ? ORDER BY updated_at DESC LIMIT 1`, messageID).Scan(&conv))
+	if ok || err != nil {
+		return conv, ok, err
+	}
+	ok, err = found(s.db.QueryRowContext(ctx, `SELECT conversation_id FROM deliveries
+		WHERE status = 'sent' AND conversation_id != '' AND ',' || receipt || ',' LIKE '%,' || ? || ',%' ORDER BY updated_at DESC LIMIT 1`, messageID).Scan(&conv))
+	return conv, ok, err
 }
 
 // ---- topics ------------------------------------------------------------

@@ -82,6 +82,15 @@ yardr-tg react --settings "$S" --reaction done
 
 Statuses: `200` answered, `400` refused before anything was sent, `403` bad credential, `503` with `Retry-After` for a tell safe to retry, `500` "delivery unconfirmed".
 
+### In-place replacement on `/v1/send`
+
+`POST /v1/send` accepts an optional `replace_message_id` (positive integer or digits-only string) to edit an existing message in place instead of posting a new one:
+
+- With no attachments, the bridge calls Telegram `editMessageText` (updating text and `keyboard`).
+- With one `photo`, `video`, or `document` attachment, the bridge calls Telegram `editMessageMedia` (updating media, caption, and `keyboard`).
+- Combining `replace_message_id` with `reply_to`, multi-file `attachments` albums, or `voice`/`video_note` attachments is refused with `400`.
+- Replacing a message supersedes any prior open `agent_asks` bound to that `message_id`, updates the outbound message log for `/v1/read`, and returns `{"delivered": true, "message_id": "<id>", "conversation": "...", "replaced": true}` (preserving idempotency key semantics).
+
 ### Checklists
 
 `/v1/checklist` accepts a `title` and an ordered `tasks` list of `{id, text, done?}` objects. Task IDs are unique strings or positive integers. Set `interactive: true` to let the paired operator toggle tasks. Use `topic` or `conversation` for a topic, `silent` to suppress notifications, and an optional `key` or `Idempotency-Key` header to retry a send. Use the returned `message_id` with `/v1/checklist-edit` to change the title, replace the task list or set `interactive`. Operator taps edit the message immediately. The bridge sends one webhook with the net changes after the configured quiet window.

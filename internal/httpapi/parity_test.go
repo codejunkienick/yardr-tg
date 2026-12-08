@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"yardr-tg/internal/relay"
+	"yardr-tg/internal/store"
 	"yardr-tg/internal/testutil"
 )
 
@@ -343,4 +344,125 @@ func flaky(y *testutil.Yard, method, result string) {
 		}
 		io.WriteString(w, `{"result":`+result+`}`)
 	})
+}
+
+func TestSendReplaceMessageID(t *testing.T) {
+	type gate struct{ ent, rel chan struct{} }
+	var armed atomic.Pointer[gate]
+	armEdit := func() *gate { g := &gate{make(chan struct{}), make(chan struct{})}; armed.Store(g); return g }
+	b := startWith(t, `read = "✍"`, func(f *fakes) {
+		f.tg.Reply = func(_ http.ResponseWriter, c testutil.Call) bool {
+			if c.Method == "editMessageText" {
+				if g := armed.Swap(nil); g != nil {
+					close(g.ent)
+					<-g.rel
+				}
+			}
+			return false
+		}
+	})
+	_ = b.st.RecordTopic(t.Context(), "Ops", 55, "clerk", time.Now())
+	dir := t.TempDir()
+	img, ogg, vid := filepath.Join(dir, "pic.png"), filepath.Join(dir, "note.ogg"), filepath.Join(dir, "clip.mp4")
+	for p, data := range map[string]string{img: "PNG", ogg: "OGG", vid: "MP4"} {
+		_ = os.WriteFile(p, []byte(data), 0o600)
+	}
+	send := func(req map[string]any) (int, map[string]any) { return b.post(t, "/v1/send", secret, req) }
+	kb := func(data string) string { return `[[{"text":"Go","callback_data":"` + data + `"}]]` }
+	for name, req := range map[string]map[string]any{
+		"empty":      {"text": "x", "key": "r0", "replace_message_id": ""},
+		"null":       {"text": "x", "key": "r0", "replace_message_id": nil},
+		"non-digit":  {"text": "x", "key": "r0", "replace_message_id": "abc"},
+		"zero":       {"text": "x", "key": "r0", "replace_message_id": 0},
+		"reply_to":   {"text": "x", "key": "r0", "replace_message_id": 1, "reply_to": 2},
+		"album":      {"text": "x", "key": "r0", "replace_message_id": 1, "attachments": []string{img, img}},
+		"voice":      {"text": "x", "key": "r0", "replace_message_id": 1, "attachment": ogg, "attachment_kind": "voice"},
+		"video_note": {"key": "r0", "replace_message_id": 1, "attachment": img, "attachment_kind": "video_note"},
+	} {
+		if code, ans := send(req); code != 400 {
+			t.Fatalf("%s: %d %v, want 400", name, code, ans)
+		}
+	}
+	id1, id2, id3 := relay.AskID("init"), relay.AskID("rep-txt"), relay.AskID("rep-vid")
+	if code, ans := send(map[string]any{"text": "v", "key": "vid0", "attachment": vid, "attachment_kind": "video", "keyboard": kb("act:" + relay.AskID("vid0") + ":x")}); code != 200 || ans["reason"] != "invalid_keyboard" || len(b.called("sendMessage")) != 0 {
+		t.Fatalf("ordinary video/refusals: %d %v sends=%d", code, ans, len(b.called("sendMessage")))
+	}
+	code, ans := send(map[string]any{"text": "v1", "key": "init", "keyboard": kb("ask:" + id1 + ":a")})
+	mid := ans["message_id"].(string)
+	midN, _ := strconv.Atoi(mid)
+	if won, err := b.st.AnswerAgentAsk(t.Context(), "ask:"+id1, "Go", time.Now()); code != 200 || err != nil || !won {
+		t.Fatalf("init/answer: %d %v %v", code, won, err)
+	}
+	repReq := map[string]any{"text": "v2", "key": "rep-txt", "replace_message_id": mid, "keyboard": kb("ask:" + id2 + ":b")}
+	if code, ans = send(repReq); code != 200 || ans["delivered"] != true || ans["message_id"] != mid || ans["replaced"] != true || len(b.called("editMessageText")) != 1 {
+		t.Fatalf("replace text: %d %v", code, ans)
+	}
+	b.tg.Updates <- tap(50, midN, "ask:"+id1+":a")
+	b.drained(t, 50)
+	if ask, ok, _ := b.st.AgentAskByID(t.Context(), "ask:"+id1); !ok || !ask.Superseded || !ask.Relayed || len(b.called("hook")) != 1 || len(b.called("editMessageText")) != 1 {
+		t.Fatalf("superseded ask: %+v edits=%d", ask, len(b.called("editMessageText")))
+	}
+	cRep, aRep := send(repReq)
+	cCon, aCon := send(map[string]any{"text": "v2", "key": "rep-txt", "replace_message_id": 999, "topic": "general"})
+	if cRep != 200 || aRep["replaced"] != true || len(b.called("editMessageText")) != 1 || cCon != 200 || aCon["reason"] != "idempotency_key_conflict" {
+		t.Fatalf("replay/conflict: %d %v / %d %v", cRep, aRep, cCon, aCon)
+	}
+	if code, ans = send(map[string]any{"text": "vid v3", "key": "rep-vid", "replace_message_id": mid, "attachment": vid, "attachment_kind": "video", "keyboard": kb("act:" + id3 + ":next")}); code != 200 || ans["delivered"] != true || ans["replaced"] != true || len(b.called("editMessageMedia")) != 1 {
+		t.Fatalf("replace video: %d %v", code, ans)
+	}
+	_, openStill, _ := b.st.AgentAskByID(t.Context(), "ask:"+id2)
+	if ask, ok, _ := b.st.AgentAskByID(t.Context(), "act:"+id3); openStill || !ok || ask.Media != "video" || b.tg.Message(int64(midN)).Document != "clip.mp4:MP4" {
+		t.Fatalf("video ask/msg: open=%v %+v %+v", openStill, ask, b.tg.Message(int64(midN)))
+	}
+	// Topic edit after log eviction: refuses wrong/unknown routes, resolves Ops, preserves replay.
+	code, ans = send(map[string]any{"text": "ops1", "key": "ops-init", "topic": "Ops"})
+	opsMid, opsConv, opsAsk := ans["message_id"].(string), ans["conversation"].(string), relay.AskID("ops-rep")
+	evict := func(base int) {
+		for i := range store.MessageLogKeep + 1 {
+			_, _ = b.st.LogMessage(t.Context(), store.Message{ConversationID: opsConv, Direction: store.DirectionOut, MessageID: strconv.Itoa(base + i), Sender: "bot", Text: "fill", At: time.Now()})
+		}
+	}
+	evict(1000)
+	cBad, _ := send(map[string]any{"text": "bad", "key": "ops-bad", "replace_message_id": opsMid, "topic": "general"})
+	cUnk, _ := send(map[string]any{"text": "ghost", "key": "ops-ghost", "replace_message_id": 99999, "topic": "general"})
+	opsRepReq := map[string]any{"text": "ops2", "key": "ops-rep", "replace_message_id": opsMid, "keyboard": kb("act:" + opsAsk + ":ok")}
+	cOps, aOps := send(opsRepReq)
+	ask, ok, _ := b.st.AgentAskByID(t.Context(), "act:"+opsAsk)
+	if code, ans = b.post(t, "/v1/read", secret, map[string]any{"topic": "Ops", "message_id": opsMid}); cBad != 400 || cUnk != 400 || cOps != 200 || aOps["conversation"] != opsConv || code != 200 || !ok || ask.ConversationID != opsConv || ask.ThreadID != 55 || ans["messages"].([]any)[0].(map[string]any)["text"] != "ops2" {
+		t.Fatalf("topic replace: bad=%d unk=%d ops=%d %v ask=%+v read=%d %v", cBad, cUnk, cOps, aOps, ask, code, ans)
+	}
+	evict(2000)
+	cEvictRep, aEvictRep := send(opsRepReq)
+	cEvictCon, aEvictCon := send(map[string]any{"text": "ops3", "key": "ops-rep", "replace_message_id": opsMid})
+	if cEvictRep != 200 || aEvictRep["replaced"] != true || aEvictRep["conversation"] != opsConv || cEvictCon != 200 || aEvictCon["reason"] != "idempotency_key_conflict" {
+		t.Fatalf("post-eviction replay: rep=%d %v con=%d %v", cEvictRep, aEvictRep, cEvictCon, aEvictCon)
+	}
+	// In-flight callback redraw and concurrent HTTP replacements serialize per message.
+	cbID, cbRepID := relay.AskID("cb-init"), relay.AskID("cb-rep")
+	_, ans = send(map[string]any{"text": "cb-q", "key": "cb-init", "keyboard": kb("ask:" + cbID + ":a")})
+	cbMid := ans["message_id"].(string)
+	cbMidN, _ := strconv.Atoi(cbMid)
+	g, done := armEdit(), make(chan int, 2)
+	b.tg.Updates <- tap(51, cbMidN, "ask:"+cbID+":a")
+	<-g.ent
+	go func() { c, _ := send(map[string]any{"text": "cb-v2", "key": "cb-rep", "replace_message_id": cbMid, "keyboard": kb("act:" + cbRepID + ":b")}); done <- c }()
+	time.Sleep(20 * time.Millisecond)
+	close(g.rel)
+	b.drained(t, 51)
+	if <-done != 200 || b.tg.Message(int64(cbMidN)).Text != "cb-v2" || len(b.tg.Message(int64(cbMidN)).Keyboard) != 1 {
+		t.Fatalf("callback-vs-replace: msg=%+v", b.tg.Message(int64(cbMidN)))
+	}
+	g = armEdit()
+	r1, r2 := relay.AskID("race-1"), relay.AskID("race-2")
+	go func() { c, _ := send(map[string]any{"text": "race1", "key": "race-1", "replace_message_id": mid, "keyboard": kb("act:" + r1 + ":a")}); done <- c }()
+	<-g.ent
+	go func() { c, _ := send(map[string]any{"text": "race2", "key": "race-2", "replace_message_id": mid, "keyboard": kb("act:" + r2 + ":b")}); done <- c }()
+	time.Sleep(20 * time.Millisecond)
+	close(g.rel)
+	c1, c2 := <-done, <-done
+	_, ok1, _ := b.st.AgentAskByID(t.Context(), "act:"+r1)
+	_, ok2, _ := b.st.AgentAskByID(t.Context(), "act:"+r2)
+	if c1 != 200 || c2 != 200 || b.tg.Message(int64(midN)).Text != "race2" || ok1 || !ok2 {
+		t.Fatalf("serialized state mismatch: c=%d/%d tg=%q ok1=%v ok2=%v", c1, c2, b.tg.Message(int64(midN)).Text, ok1, ok2)
+	}
 }

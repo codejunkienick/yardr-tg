@@ -333,6 +333,52 @@ func TestMediaGroupAttachesUploadsByName(t *testing.T) {
 
 func media1() []InputMedia { return []InputMedia{{Type: KindPhoto, File: InputFile{FileID: "a"}}} }
 
+func TestEditMessageMedia(t *testing.T) {
+	var nextBody []string
+	f, c := newFake(t, func(r recorded, w http.ResponseWriter) {
+		body := okMessage(7)
+		if len(nextBody) > 0 {
+			body, nextBody = nextBody[0], nextBody[1:]
+		}
+		reply(w, map[bool]int{true: 200, false: 400}[strings.Contains(body, `"ok":true`)], body)
+	})
+	ctx, kb := context.Background(), &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{{{Text: "Next", CallbackData: "act:1:n"}}}}
+	e, err := c.EditMessageMedia(ctx, EditMessageMediaParams{ChatID: 42, MessageID: 7, ReplyMarkup: kb,
+		Media: InputMedia{Type: KindPhoto, File: FileBytes("p.png", []byte("PNG")), Caption: "<b>v2</b>", ParseMode: ParseModeHTML}})
+	var media, fb map[string]string
+	r := f.seen()[0]
+	_ = json.Unmarshal([]byte(r.Fields["media"]), &media)
+	if err != nil || e.NotModified || e.Message == nil || e.Message.MessageID != 7 || r.Method != "editMessageMedia" ||
+		r.Files["file0"] != "p.png:PNG" || r.Fields["chat_id"] != "42" || r.Fields["message_id"] != "7" ||
+		media["type"] != KindPhoto || media["media"] != "attach://file0" || media["caption"] != "<b>v2</b>" || media["parse_mode"] != ParseModeHTML ||
+		!strings.Contains(r.Fields["reply_markup"], `"callback_data":"act:1:n"`) {
+		t.Fatalf("multipart edit: %+v %v %+v %+v", e, err, r, media)
+	}
+	if _, err := c.EditMessageMedia(ctx, EditMessageMediaParams{ChatID: 42, MessageID: 7, Media: InputMedia{Type: KindDocument, File: InputFile{FileID: "DOC1"}}}); err != nil || f.seen()[1].JSON["message_id"] != float64(7) || f.seen()[1].JSON["media"].(map[string]any)["media"] != "DOC1" {
+		t.Fatalf("json edit: %v %+v", err, f.seen()[1].JSON)
+	}
+	nextBody = []string{refusal(400, "Bad Request: can't parse entities: bad tag"), okMessage(7), refusal(400, "Bad Request: message is not modified")}
+	e, err = c.EditMessageMedia(ctx, EditMessageMediaParams{ChatID: 42, MessageID: 7, PlainFallback: true,
+		Media: InputMedia{Type: KindPhoto, File: FileBytes("p.png", []byte("PNG")), Caption: "<b>hi</b>", ParseMode: ParseModeHTML}})
+	_ = json.Unmarshal([]byte(f.seen()[3].Fields["media"]), &fb)
+	if err != nil || e.Message == nil || e.Message.FormatFallback != FallbackParseEntities || fb["caption"] != "hi" || fb["parse_mode"] != "" || f.seen()[3].Files["file0"] != "p.png:PNG" {
+		t.Fatalf("fallback: %+v %v %+v", e, err, fb)
+	}
+	if e, err := c.EditMessageMedia(ctx, EditMessageMediaParams{ChatID: 42, MessageID: 7, Media: InputMedia{Type: KindVideo, File: InputFile{URL: "https://x.y/v.mp4"}}}); err != nil || !e.NotModified || e.Message != nil {
+		t.Fatalf("not modified: %+v %v", e, err)
+	}
+	before := len(f.seen())
+	for _, m := range []InputMedia{{Type: KindVoice, File: InputFile{FileID: "v"}}, {Type: KindVideoNote, File: InputFile{FileID: "v"}}, {Type: KindPhoto}} {
+		var ve *ValidationError
+		if _, err := c.EditMessageMedia(ctx, EditMessageMediaParams{ChatID: 42, MessageID: 7, Media: m}); !errors.As(err, &ve) {
+			t.Fatalf("refusal %+v: %v", m, err)
+		}
+	}
+	if len(f.seen()) != before {
+		t.Fatal("refused editMessageMedia reached Telegram")
+	}
+}
+
 func TestCallbackDataOver64BytesIsRefusedBeforeSending(t *testing.T) {
 	f, c := newFake(t, func(r recorded, w http.ResponseWriter) { reply(w, 200, okMessage(1)) })
 	ctx := context.Background()
