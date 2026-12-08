@@ -36,6 +36,7 @@ home     = "/home/operator/.yardr"           # yard home: yard.sock lives here
 operator = "operator"                        # acts as this operator over yard.sock
 cards    = true                              # enable this bridge's native cards
 # cards_push = false                         # default true with cards: post new cards unprompted
+# handoff_notices = false                    # default true: announce crew handoffs in the chat
 
 [topics]
 auto = true                                  # serve topics the user creates
@@ -79,7 +80,7 @@ A matching depot or asker is enough for either mode. Each configured list must c
 
 - **Private allowlist relay.** Only the paired user in the paired private chat (`bot.chat_id == bot.user_id`) is read; the allowlist is applied before anything an update names is read. Messages go to the yard's hook.
 - **Forum topics.** Configured `[[topic]]` tables are created once and routed to their crew; with `[topics] auto = true`, topics the user creates are picked up too.
-- **Bridge notices apart from agents.** Plain bridge notices, including `/v1/tell`, nudge offers, handoff starts, reply usage and errors, and failed commands, lead with `[telegram] system_prefix` (`⚙️ Yard:` by default, `""` for none). The bridge sends handoff notices silently to the crew's topic or to General when it serves the crew. Agents' messages, mail mirrors, cards, hub panels and button toasts keep their own presentation. A card redraws itself when it accepts a text reply.
+- **Bridge notices apart from agents.** Plain bridge notices, including `/v1/tell`, nudge offers, handoff starts, reply usage and errors, and failed commands, lead with `[telegram] system_prefix` (`⚙️ Yard:` by default, `""` for none). The bridge sends handoff notices silently to the crew's topic or to General when it serves the crew, unless `[yardr] handoff_notices = false` opts out. Agents' messages, mail mirrors, cards, hub panels and button toasts keep their own presentation. A card redraws itself when it accepts a text reply.
 - **Reactions, pins, typing and read states.** `/v1/react` sets an agent's own reaction (`seen`/`done` alias the `[reactions]` emoji, `none` clears); nothing reacts on its own. With `read`, the bridge follows the yard's event stream (landed → read → done), and `nudge_after` offers a nudge for a message left unread. `[typing]` shows typing while the crew works on one. The status pin shows the topic crew's context usage when available. `/v1/pin` keeps named pin slots.
 - **Operator hubs** (with `[yardr] home` + `operator`):
   - `/yard` — a tabbed yard status hub with bead controls, re-read from the yard on every open and tap.

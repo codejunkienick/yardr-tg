@@ -123,6 +123,9 @@ func (r *Relay) handoff(ctx context.Context, e yard.Event, d crewEvent) error {
 	if err != nil || int64(e.Seq) <= started {
 		return err
 	}
+	if !r.cfg.Yardr.SendHandoffNotices() {
+		return nil // opted out: the next crew_started still moves the cursor
+	}
 	routes, err := r.topics.crewRoutes(ctx, d.Crew)
 	if err != nil || len(routes) == 0 {
 		return err

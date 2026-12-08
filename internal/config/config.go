@@ -147,6 +147,7 @@ type Yardr struct {
 	SwitchCrews    []SwitchCrew `toml:"switch_crews"`
 	Mail           *struct{}    `toml:"mail"`
 	PeerMail       *PeerMail    `toml:"peer_mail"`
+	HandoffNotices *bool        `toml:"handoff_notices"`
 	Socket         string       `toml:"-"`
 
 	CardFilter
@@ -157,6 +158,10 @@ func (y Yardr) OperatorActs() bool { return y.Home != "" && y.Operator != "" }
 
 // OwnsCards reports whether this bridge owns the yard's native cards.
 func (y Yardr) OwnsCards() bool { return y.Cards != nil && *y.Cards }
+
+// SendHandoffNotices reports whether crew handoff notices go to Telegram;
+// true unless handoff_notices = false opts a clean-chat bridge out.
+func (y Yardr) SendHandoffNotices() bool { return y.HandoffNotices == nil || *y.HandoffNotices }
 
 // CardFilter selects native cards by depot or asker. A nil list is unset.
 type CardFilter struct {

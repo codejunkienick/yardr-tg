@@ -248,6 +248,22 @@ func TestCardsPushDefaultsToCards(t *testing.T) {
 	}
 }
 
+func TestHandoffNoticesDefault(t *testing.T) {
+	for _, tc := range []struct {
+		tbl  string
+		want bool
+	}{
+		{"", true},
+		{"[yardr]\nhandoff_notices = true", true},
+		{"[yardr]\nhandoff_notices = false", false},
+	} {
+		c := mustParse(t, set(tc.tbl))
+		if got := c.Yardr.SendHandoffNotices(); got != tc.want || len(c.Unknown) != 0 {
+			t.Fatalf("%q: SendHandoffNotices %v, want %v (unknown %v)", tc.tbl, got, tc.want, c.Unknown)
+		}
+	}
+}
+
 func TestCardsPushKinds(t *testing.T) {
 	yardr := "[yardr]\nhome = '/y'\noperator = 'op'\ncards = true\n"
 	c := mustParse(t, set(yardr+`cards_push_kinds = ["move", "decision", "run"]`))
