@@ -76,6 +76,18 @@ cards_exclude_askers = ["secretary"]
 
 A matching depot or asker is enough for either mode. Each configured list must contain one or more distinct names, and each bridge can use one mode. The filters apply to automatic card pushes, `/decide`, and the status pin's open asks.
 
+## Quota alerts
+
+`[yardr.quota]` optionally watches quota windows and sends the operator one Telegram message per provider window per reset cycle once its used percent reaches a threshold:
+
+```toml
+[yardr.quota]
+alert_pct = 98          # 1..100 (0 disables): alert when a window reaches this percent
+alert_interval = 300    # seconds between polls, at least 30 (default 300)
+```
+
+Each alert goes exactly once per provider, window and reset time (without a reset time, at most once a day); it re-arms when the window resets. The built-in `machine` source is skipped. Like `/quota`, alerts need `[yardr] home` + `operator`.
+
 ## Feature reference
 
 - **Private allowlist relay.** Only the paired user in the paired private chat (`bot.chat_id == bot.user_id`) is read; the allowlist is applied before anything an update names is read. Messages go to the yard's hook.

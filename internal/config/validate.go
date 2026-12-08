@@ -2,9 +2,11 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -88,6 +90,16 @@ func (c *Config) validateYardr(home string) error {
 		}
 		if len(q.Groups) > 16 || !distinctNames(q.Groups, nameRE) {
 			return fail("[yardr.quota] groups must be a list of at most 16 distinct group names")
+		}
+		if q.AlertPct < 0 || q.AlertPct > 100 {
+			return fail("[yardr.quota] alert_pct must be an integer from 0 to 100")
+		}
+		if !c.set("yardr", "quota", "alert_interval") {
+			if q.AlertPct > 0 {
+				q.AlertInterval = 300
+			}
+		} else if q.AlertInterval < 30 || int64(q.AlertInterval) > math.MaxInt64/int64(time.Second) {
+			return fail("[yardr.quota] alert_interval must be an integer of at least 30 seconds")
 		}
 	}
 	if s := y.SwitchModel; s != nil {

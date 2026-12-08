@@ -279,6 +279,8 @@
  "nudge_cards.notice.unreadable": "? Nudge outcome unreadable ({error}); look at the agent's pane.",
  "peer_mail.incoming": "Incoming · {peer} → {crew}",
  "peer_mail.outgoing": "Outgoing · {crew} → {peer}",
+ "quota.alert": "⚠️ <b>Quota alert:</b> <code>{provider}</code> <b>{window}</b> hit <b>{pct}%</b> (resets {when})",
+ "quota.alert_no_reset": "⚠️ <b>Quota alert:</b> <code>{provider}</code> <b>{window}</b> hit <b>{pct}%</b>",
  "quota.exited": "yardr exited {n}",
  "quota.internal_error": "internal error",
  "quota.menu": "Usage limits and time to each reset",

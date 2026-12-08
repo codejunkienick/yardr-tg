@@ -284,6 +284,9 @@ func (d *daemon) run(ctx context.Context, ln net.Listener, log *slog.Logger) err
 	if d.cards != nil {
 		goRun("native cards", func() error { return d.cards.Run(ctx, d.stream, d.cfg.LockDir, d.cfg.Yardr.Home) })
 	}
+	if d.hubs.QuotaAlertsEnabled() {
+		goRun("quota alerts", func() error { d.hubs.RunQuotaAlerts(ctx); return nil })
+	}
 	d.setMenu(ctx, log)
 	if d.cfg.Topics.Sidebar {
 		if err := d.bot.SetMySettings(ctx, true); err != nil {

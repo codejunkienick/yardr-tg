@@ -422,6 +422,49 @@ func TestLimitRowsSplitsGroupedWindowsIntoSections(t *testing.T) {
 	}
 }
 
+func TestQuotaAlertFiresOncePerResetCycle(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) {
+		c.Yardr.Quota = &config.Quota{Timeout: 5, AlertPct: 98, AlertInterval: 300}
+	})
+	limits := func(used float64, resets string) {
+		w := map[string]any{"label": "Weekly", "used_percent": used}
+		if resets != "" {
+			w["resets_at"] = resets
+		}
+		h.y.Result("Limits", map[string]any{
+			"limits":  []any{map[string]any{"provider": "codex", "limits": map[string]any{"windows": []any{w}}}},
+			"sources": []any{map[string]any{"source": "machine", "limits": map[string]any{"windows": []any{map[string]any{"label": "load", "used_percent": 99.9}}}}}})
+	}
+	sent := func() int { return len(h.tg.Called("sendMessage")) }
+	limits(98, "2026-12-10T07:40:00Z")
+	h.s.checkQuotaAlerts(h.ctx())
+	if sent() != 1 { // the machine at 99.9% stays silent
+		t.Fatalf("trigger: %d messages", sent())
+	}
+	first := h.tg.Called("sendMessage")[0].Params
+	if first.ChatID != chatID || first.ParseMode != tg.ParseModeHTML {
+		t.Fatalf("alert to %d as %q", first.ChatID, first.ParseMode)
+	}
+	h.contains(first.Text, "<code>codex</code>", "Weekly", "98%", "Thu 12:40")
+	h.s.checkQuotaAlerts(h.ctx())
+	if sent() != 1 {
+		t.Fatalf("same cycle: %d messages", sent())
+	}
+	limits(97.9, "2026-12-10T07:40:00Z")
+	h.s.checkQuotaAlerts(h.ctx())
+	limits(99, "2026-12-17T07:40:00Z") // the window reset: re-arms
+	h.s.checkQuotaAlerts(h.ctx())
+	if sent() != 2 {
+		t.Fatalf("re-arm: %d messages", sent())
+	}
+	limits(98, "") // without resets_at: once a day
+	h.s.checkQuotaAlerts(h.ctx())
+	h.s.checkQuotaAlerts(h.ctx())
+	if sent() != 3 {
+		t.Fatalf("no reset: %d messages", sent())
+	}
+}
+
 func TestViewTextFitsOneMessage(t *testing.T) {
 	v := view{}
 	for range 300 {

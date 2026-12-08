@@ -279,6 +279,8 @@
  "nudge_cards.notice.unreadable": "? Исход толчка нечитаем ({error}); посмотрите панель агента.",
  "peer_mail.incoming": "Входящее · {peer} → {crew}",
  "peer_mail.outgoing": "Исходящее · {crew} → {peer}",
+ "quota.alert": "⚠️ <b>Квота:</b> <code>{provider}</code> <b>{window}</b> — <b>{pct}%</b> (сброс {when})",
+ "quota.alert_no_reset": "⚠️ <b>Квота:</b> <code>{provider}</code> <b>{window}</b> — <b>{pct}%</b>",
  "quota.exited": "yardr завершился с кодом {n}",
  "quota.internal_error": "внутренняя ошибка",
  "quota.menu": "Лимиты использования и время до сброса",

@@ -275,6 +275,19 @@ func TestCardsPushKinds(t *testing.T) {
 	}
 }
 
+func TestQuotaAlertSettings(t *testing.T) {
+	yardr := "[yardr]\nhome=\"/y\"\noperator=\"op\"\ncards=false\n[yardr.quota]\n"
+	if q := mustParse(t, set(yardr+"alert_pct=98")).Yardr.Quota; q.AlertInterval != 300 {
+		t.Fatalf("default interval %d", q.AlertInterval)
+	}
+	if q := mustParse(t, set(yardr)).Yardr.Quota; q.AlertPct != 0 || q.AlertInterval != 0 {
+		t.Fatalf("unset alerts %+v", q)
+	}
+	for _, bad := range []string{"alert_pct=101", "alert_pct=-1", "alert_pct=98\nalert_interval=29", "alert_interval=29"} {
+		refuse(t, set(yardr+bad), "[yardr.quota] alert")
+	}
+}
+
 func TestUnknownKeysAreListedNotFatal(t *testing.T) {
 	c := mustParse(t, set("future_key = 1")+`
 [bot2]

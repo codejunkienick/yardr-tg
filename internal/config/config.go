@@ -181,10 +181,12 @@ func (f CardFilter) Active() bool {
 
 // Quota is [yardr.quota].
 type Quota struct {
-	Timeout      int      `toml:"timeout"`
-	Groups       []string `toml:"groups"`
-	MachineLogin bool     `toml:"machine_login"`
-	Machine      bool     `toml:"machine"`
+	Timeout       int      `toml:"timeout"`
+	Groups        []string `toml:"groups"`
+	MachineLogin  bool     `toml:"machine_login"`
+	Machine       bool     `toml:"machine"`
+	AlertPct      int      `toml:"alert_pct"`
+	AlertInterval int      `toml:"alert_interval"`
 }
 
 // SwitchModel is [yardr.switch_model].
