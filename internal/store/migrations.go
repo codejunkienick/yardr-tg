@@ -251,6 +251,28 @@ var migrations = []migration{{
 		`ALTER TABLE deliveries ADD COLUMN conversation_id TEXT NOT NULL DEFAULT ''`,
 		`CREATE INDEX deliveries_receipt ON deliveries (receipt) WHERE receipt IS NOT NULL`,
 	},
+}, {
+	version: 8,
+	name:    "carousels",
+	stmts: []string{
+		`CREATE TABLE carousels (
+			id              TEXT PRIMARY KEY,
+			conversation_id TEXT NOT NULL,
+			thread_id       INTEGER NOT NULL DEFAULT 0,
+			message_id      INTEGER NOT NULL CHECK (message_id > 0),
+			current_page    INTEGER NOT NULL DEFAULT 0 CHECK (current_page >= 0),
+			format          TEXT NOT NULL CHECK (format IN ('plain', 'html')),
+			pages_json      TEXT NOT NULL,
+			pick_label      TEXT NOT NULL DEFAULT '',
+			actions_json    TEXT NOT NULL DEFAULT '[]',
+			picked_value    TEXT NOT NULL DEFAULT '',
+			closed          INTEGER NOT NULL DEFAULT 0 CHECK (closed IN (0, 1)),
+			created_at      INTEGER NOT NULL,
+			updated_at      INTEGER NOT NULL
+		) STRICT`,
+		`CREATE INDEX carousels_updated ON carousels (updated_at)`,
+		`CREATE INDEX carousels_message ON carousels (message_id)`,
+	},
 }}
 
 // foldTopic is the key configured topic names match and conflict by.

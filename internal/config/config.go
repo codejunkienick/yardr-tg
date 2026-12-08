@@ -54,8 +54,11 @@ var (
 // ChecklistCallbackPrefix marks bridge-owned checklist buttons.
 const ChecklistCallbackPrefix = "cl1:"
 
+// CarouselCallbackPrefix marks bridge-owned carousel buttons.
+const CarouselCallbackPrefix = "car:"
+
 // A [[command]] prefix may not overlap a bridge-owned prefix.
-var reservedPrefixes = []string{"ask:", "act:", "runask:", "askcard:", "siding:", "cb1:", "rs1:", ChecklistCallbackPrefix}
+var reservedPrefixes = []string{"ask:", "act:", "runask:", "askcard:", "siding:", "cb1:", "rs1:", ChecklistCallbackPrefix, CarouselCallbackPrefix}
 
 // Config is one yard's validated settings. Paths are absolute with ~ expanded.
 type Config struct {

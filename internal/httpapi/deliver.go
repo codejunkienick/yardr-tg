@@ -205,6 +205,7 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 				keep[i] = a.ID
 			}
 			_ = s.st.SupersedeAgentAsks(save, o.replaceMessageID, keep)
+			_ = s.st.RetireCarouselByMessageID(save, o.replaceMessageID, s.now())
 		}
 		for _, a := range o.asks {
 			if mid, _ := strconv.ParseInt(ids[0], 10, 64); mid > 0 {

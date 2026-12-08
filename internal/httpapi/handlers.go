@@ -280,7 +280,9 @@ func (s *Server) agentKeyboard(o *outbound, v any) string {
 					return "invalid_keyboard"
 				}
 				o.asks = appendOption(o.asks, prefix+bid, b)
-			case strings.HasPrefix(b.CallbackData, config.ChecklistCallbackPrefix), commands.ForCallback(s.cfg, b.CallbackData) == nil:
+			case strings.HasPrefix(b.CallbackData, config.ChecklistCallbackPrefix),
+				strings.HasPrefix(b.CallbackData, config.CarouselCallbackPrefix),
+				commands.ForCallback(s.cfg, b.CallbackData) == nil:
 				return "foreign_callback_data"
 			}
 		}

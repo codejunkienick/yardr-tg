@@ -21,6 +21,7 @@ type GCResult struct {
 	ReadStates  int64
 	Asks        int64
 	PeerMailOut int64
+	Carousels   int64
 }
 
 // RunGC prunes, in one transaction, deliveries untouched for DeliveryTTL,
@@ -44,6 +45,7 @@ func (s *Store) RunGC(ctx context.Context, now time.Time) (GCResult, error) {
 			// An agent ask answers taps as long as its send's key is kept.
 			{`DELETE FROM agent_asks WHERE updated_at < ?`, DeliveryTTL, &r.Asks},
 			{`DELETE FROM peer_mail_out WHERE created_at < ?`, DeliveryTTL, &r.PeerMailOut},
+			{`DELETE FROM carousels WHERE updated_at < ?`, DeliveryTTL, &r.Carousels},
 		} {
 			res, err := tx.ExecContext(ctx, step.query, ms(now.Add(-step.ttl)))
 			if err != nil {

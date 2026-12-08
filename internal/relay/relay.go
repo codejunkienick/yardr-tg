@@ -308,7 +308,7 @@ func (r *Relay) gcLoop(ctx context.Context) {
 			r.log.Warn("relay: store gc", "err", err)
 		} else if err == nil {
 			r.log.Info("relay: store gc", "deliveries", res.Deliveries, "cards", res.Cards, "buttons", res.Buttons,
-				"read_states", res.ReadStates)
+				"read_states", res.ReadStates, "carousels", res.Carousels)
 		}
 		select {
 		case <-ctx.Done():
@@ -372,6 +372,10 @@ func (r *Relay) callback(ctx context.Context, update int64, q *tg.CallbackQuery)
 		err = r.reads.tap(ctx, q)
 	case strings.HasPrefix(q.Data, config.ChecklistCallbackPrefix):
 		return r.checklistTap(ctx, q)
+	case strings.HasPrefix(q.Data, config.CarouselCallbackPrefix):
+		if err := r.carouselTap(ctx, q); err != nil {
+			return fmt.Errorf("carousel tap not relayed: %w", err)
+		}
 	case strings.HasPrefix(q.Data, AskPrefix) || strings.HasPrefix(q.Data, ActPrefix):
 		if err := r.agentTap(ctx, update, q); err != nil {
 			return fmt.Errorf("agent tap not relayed: %w", err) // held: the tap is taken again

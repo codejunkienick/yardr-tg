@@ -76,6 +76,7 @@ yardr-tg react --settings "$S" --reaction done
 | `/v1/health` | `GET` — `{"ok", "bot", "last_poll_ok"}`, no auth |
 | `/v1/send`, `/v1/tell` | `POST` |
 | `/v1/checklist`, `/v1/checklist-edit` | `POST` |
+| `/v1/carousel` | `POST` |
 | `/v1/posted`, `/v1/read` | `GET` or `POST` |
 | `/v1/react`, `/v1/pin`, `/v1/unpin` | `POST` |
 | `/v1/ask-close`, `/v1/card`, `/v1/run-ask`, `/v1/ask-card`, `/v1/siding-card` | `POST` |
@@ -94,6 +95,17 @@ Statuses: `200` answered, `400` refused before anything was sent, `403` bad cred
 ### Checklists
 
 `/v1/checklist` accepts a `title` and an ordered `tasks` list of `{id, text, done?}` objects. Task IDs are unique strings or positive integers. Set `interactive: true` to let the paired operator toggle tasks. Use `topic` or `conversation` for a topic, `silent` to suppress notifications, and an optional `key` or `Idempotency-Key` header to retry a send. Use the returned `message_id` with `/v1/checklist-edit` to change the title, replace the task list or set `interactive`. Operator taps edit the message immediately. The bridge sends one webhook with the net changes after the configured quiet window.
+
+### Carousels
+
+`POST /v1/carousel` sends a 2–20 slide bridge-owned carousel and handles `◀️` / `▶️` page flips in-process with zero hook round-trips:
+
+- `pages`: JSON array (or JSON-encoded string) of 2–20 items `{attachment?, kind?, text?}`. All pages must be either media (`attachment` set; `kind` is `photo`, `video`, or `document`, inferred from extension when omitted) or all text (`attachment` absent).
+- `pick_label`: optional single-line button label for picking the currently displayed slide.
+- `actions`: optional JSON array (or JSON-encoded string) of up to 4 extra buttons `[{text, value}]`.
+- `topic` / `conversation`, `format` (`auto`, `plain`, `html`, `markdown`), `silent`, and `key` (or `Idempotency-Key` header) follow `/v1/send` routing and idempotency rules.
+- Returns `{"delivered": true, "message_id": "<id>", "carousel_id": "<id>", "pages": N, "conversation": "..."}`.
+- Page flips (`◀️` / `▶️`) wrap around `0 <-> N-1`, cache Telegram `file_id`s on first upload so revisits never re-upload, and do not wake the yard. Tapping `pick_label` or an action button closes the carousel, clears its keyboard (appending `✓ <label>` when it fits), and delivers one hook message `[carousel pick | page: <i+1>/<N> | value: <value> | message: <msg_id>] <slide text>`.
 
 ### Siding cards
 

@@ -379,9 +379,26 @@ func (f *Telegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if p.ReplyMarkup != nil {
 		kb = p.ReplyMarkup.InlineKeyboard
 	}
-	sent := func(id int64) map[string]any {
-		return map[string]any{"ok": true, "result": map[string]any{"message_id": id, "date": 1,
-			"chat": map[string]any{"id": p.ChatID, "type": "private"}}}
+	sent := func(id int64, extra ...map[string]any) map[string]any {
+		res := map[string]any{"message_id": id, "date": 1, "chat": map[string]any{"id": p.ChatID, "type": "private"}}
+		for _, kv := range extra {
+			for k, v := range kv {
+				res[k] = v
+			}
+		}
+		return map[string]any{"ok": true, "result": res}
+	}
+	mediaExtra := func(kind, tag string) map[string]any {
+		fid := "fid-" + kind + "-" + tag
+		switch kind {
+		case "photo":
+			return map[string]any{"photo": []map[string]any{{"file_id": fid, "file_unique_id": "u-" + fid, "width": 10, "height": 10}}}
+		case "video":
+			return map[string]any{"video": map[string]any{"file_id": fid, "file_unique_id": "u-" + fid}}
+		case "document":
+			return map[string]any{"document": map[string]any{"file_id": fid, "file_unique_id": "u-" + fid}}
+		}
+		return nil
 	}
 	if method == "getUpdates" {
 		if f.Conflict.Load() {
@@ -403,12 +420,25 @@ func (f *Telegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch method {
 	case "sendMessage", "sendPhoto", "sendVideo", "sendDocument", "sendWidget":
 		f.next++
-		m := &Message{ID: f.next, Chat: p.ChatID, Thread: p.MessageThreadID, Text: p.Text, Keyboard: kb, Document: doc}
+		text := p.Text
+		if capStr, ok := c.Body["caption"].(string); ok && text == "" {
+			text = capStr
+		}
+		m := &Message{ID: f.next, Chat: p.ChatID, Thread: p.MessageThreadID, Text: text, Keyboard: kb, Document: doc}
 		if p.ReplyParameters != nil {
 			m.ReplyTo = p.ReplyParameters.MessageID
 		}
 		f.msgs[m.ID] = m
-		JSON(w, 200, sent(m.ID))
+		var extra map[string]any
+		switch method {
+		case "sendPhoto":
+			extra = mediaExtra("photo", fmt.Sprintf("%d", m.ID))
+		case "sendVideo":
+			extra = mediaExtra("video", fmt.Sprintf("%d", m.ID))
+		case "sendDocument":
+			extra = mediaExtra("document", fmt.Sprintf("%d", m.ID))
+		}
+		JSON(w, 200, sent(m.ID, extra))
 	case "editMessageMedia":
 		m := f.msgs[p.MessageID]
 		if m == nil {
@@ -416,6 +446,8 @@ func (f *Telegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		var mediaObj struct {
+			Type    string `json:"type"`
+			Media   string `json:"media"`
 			Caption string `json:"caption"`
 		}
 		if s, ok := c.Body["media"].(string); ok {
@@ -427,6 +459,19 @@ func (f *Telegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if doc != "" {
 			m.Document = doc
 		}
+		tag := doc
+		if tag == "" {
+			tag = mediaObj.Media
+		}
+		JSON(w, 200, sent(m.ID, mediaExtra(mediaObj.Type, tag)))
+	case "editMessageCaption":
+		m := f.msgs[p.MessageID]
+		if m == nil {
+			JSON(w, 400, failure(400, "Bad Request: message to edit not found"))
+			break
+		}
+		capStr, _ := c.Body["caption"].(string)
+		m.Text, m.Keyboard = capStr, kb
 		JSON(w, 200, sent(m.ID))
 	case "editMessageText", "editMessageReplyMarkup":
 		m := f.msgs[p.MessageID]
