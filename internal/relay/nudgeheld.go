@@ -71,8 +71,12 @@ func (r *Relay) nudgeHeld(ctx context.Context, e yard.Event) error {
 		ChatID: r.cfg.Bot.ChatID, MessageThreadID: routes[0].Thread, Text: text, ParseMode: tg.ParseModeHTML,
 		LinkPreviewOptions: &tg.LinkPreviewOptions{IsDisabled: true},
 	}
+	// --clear refuses at a dialog or login screen by design, so those
+	// alerts go out buttonless; anything else keeps both buttons.
+	clearable := d.Reason != "dialog" && d.Reason != "not_logged_in" &&
+		!strings.HasPrefix(d.Reason, "the agent is at a dialog")
 	callback := config.NudgeHeldCallbackPrefix + d.Crew + ":" + seq + ":"
-	if len(callback+"dismiss") <= tg.MaxCallbackDataBytes {
+	if clearable && len(callback+"dismiss") <= tg.MaxCallbackDataBytes {
 		p.ReplyMarkup = &tg.InlineKeyboardMarkup{InlineKeyboard: [][]tg.InlineKeyboardButton{{
 			{Text: r.cat.T("bridge.nudge_held_clear", nil), CallbackData: callback + "clear"},
 			{Text: r.cat.T("bridge.nudge_held_dismiss", nil), CallbackData: callback + "dismiss"},
@@ -188,6 +192,9 @@ func nudgeHeldField(s string, limit int) string {
 	return html.EscapeString(s)
 }
 
+// nudgeHeldClearWait exceeds yardr's own 30s wait for session_nudged.
+const nudgeHeldClearWait = 35 * time.Second
+
 // nudgeHeldTap is called after the paired private chat and user check.
 func (r *Relay) nudgeHeldTap(ctx context.Context, q *tg.CallbackQuery) {
 	stale := r.cat.T("bridge.nudge_held_stale", nil)
@@ -220,7 +227,7 @@ func (r *Relay) nudgeHeldTap(ctx context.Context, q *tg.CallbackQuery) {
 	}
 	result := "bridge.nudge_held_dismissed"
 	if action == "clear" {
-		runCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		runCtx, cancel := context.WithTimeout(ctx, nudgeHeldClearWait)
 		err := r.runNudge(runCtx, y.Bin, "--home", y.Home, "--actor", y.Operator, "session", "nudge", crew, "--clear")
 		cancel()
 		result = "bridge.nudge_held_cleared"

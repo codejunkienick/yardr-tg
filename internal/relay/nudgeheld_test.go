@@ -43,6 +43,16 @@ func TestNudgeHeldDelivery(t *testing.T) {
 		kb[0][0].CallbackData != "nh:c:5:clear" || kb[0][1].CallbackData != "nh:c:5:dismiss" {
 		t.Fatalf("keyboard = %+v", kb)
 	}
+	held := []string{`{"crew":"c","reason":"dialog"}`, `{"crew":"c","reason":"not_logged_in"}`,
+		`{"crew":"c","reason":"the agent is at a dialog, so a nudge is not typed there: its Enter would answer the dialog. It is typed once the dialog is gone. Answer it in its pane"}`}
+	for _, d := range held {
+		e.Seq++
+		e.Data = []byte(d)
+		tr.r.handleEvent(ctx, e)
+		if kb := tr.tg.Last().Keyboard; len(kb) != 0 {
+			t.Fatalf("held keyboard = %+v", kb)
+		}
+	}
 }
 
 func TestNudgeHeldCallback(t *testing.T) {
@@ -77,7 +87,7 @@ func TestNudgeHeldCallback(t *testing.T) {
 				runs++
 				want := []string{"--home", "/yard", "--actor", "nick", "session", "nudge", "c", "--clear"}
 				deadline, ok := ctx.Deadline()
-				if bin != "/yardr" || !slices.Equal(args, want) || !ok || time.Until(deadline) > 15*time.Second {
+				if bin != "/yardr" || !slices.Equal(args, want) || !ok || time.Until(deadline) > 35*time.Second || time.Until(deadline) < 30*time.Second {
 					t.Fatalf("nudge command = %q %q, deadline = %v", bin, args, deadline)
 				}
 				if tc.fail {

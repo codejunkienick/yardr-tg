@@ -18,7 +18,8 @@ poll, the yard's event stream, native cards and the loopback `/v1/*` HTTP API
   Compare secrets with `config.EqualSecret`; check outbound file paths with
   `IsProtectedPath`.
 - Talk to Telegram over HTTP and to the yard over its socket from Go; never
-  spawn `yardr`, `curl` or a shell.
+  spawn `yardr`, `curl` or a shell — except one fixed-argv
+  `yardr session nudge --clear` exec tapped by the operator.
 - User-facing text lives in `internal/i18n/{en,ru}.json`; both files carry
   the same keys and placeholders (the test enforces it).
 - Commit subjects: `<type>(<scope>): <imperative summary>`, at most 72 chars.

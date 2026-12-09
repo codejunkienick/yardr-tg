@@ -2,7 +2,7 @@
 
 ## Design overview
 
-- **One daemon, not a pipeline.** A single compiled process holds the Telegram long poll, the yard's event stream, the card renderer and the loopback API. It never spawns `yardr`, `curl` or a shell to do its job.
+- **One daemon, not a pipeline.** A single compiled process holds the Telegram long poll, the yard's event stream, the card renderer and the loopback API. It never spawns `yardr`, `curl` or a shell to do its job — except one fixed-argv `yardr session nudge <crew> --clear` exec, run only when the operator taps the held-nudge alert's button.
 - **Talks to Telegram directly.** A native Bot API client on `net/http`, with `net/http/httptrace` telling a request that never left the process apart from one whose answer was lost.
 - **Talks to the yard directly.** Typed calls (`POST /call/<Method>`) and one shared event stream (`GET /events?after=<seq>`, `application/x-ndjson`) over the yard's unix socket, `yard.sock`.
 - **Durable by default.** Poll cursor, stream cursor, delivery ledger, topics and card buttons live in one SQLite database in WAL mode (`modernc.org/sqlite`, no cgo), with versioned migrations.
