@@ -214,6 +214,45 @@ func (t *Topics) Delete(ctx context.Context, topic, conversation string, threadI
 	return rt.Thread, t.st.MarkTopicDeleted(save, rt.Thread, t.now())
 }
 
+// Edit renames a served dynamic topic or changes its icon, updating the
+// stored name when a new one is given.
+func (t *Topics) Edit(ctx context.Context, topic, conversation string, threadID int64, name, iconCustomEmojiID string) (Route, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if threadID > 0 {
+		conversation = yard.Conversation(t.cfg.Bot.ChatID, threadID)
+	}
+	rt, err := t.Resolve(ctx, topic, conversation)
+	if err != nil {
+		return Route{}, err
+	}
+	row, ok, err := t.st.TopicByThread(ctx, rt.Thread)
+	if err != nil {
+		return Route{}, err
+	}
+	if !ok || row.Kind != store.TopicAuto {
+		return Route{}, ErrNotDynamic
+	}
+	p := tg.EditForumTopicParams{ChatID: t.cfg.Bot.ChatID, MessageThreadID: rt.Thread, Name: name}
+	if iconCustomEmojiID != "" {
+		p.IconCustomEmojiID = &iconCustomEmojiID
+	}
+	if err := t.bot.EditForumTopic(ctx, p); err != nil {
+		return Route{}, errors.New("Telegram topic edit unconfirmed")
+	}
+	if name == "" {
+		return rt, nil
+	}
+	// Finish recording a confirmed mutation even if the caller disconnected.
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if _, err := t.st.SetAutoTopicName(save, rt.Thread, name, false, false, t.now()); err != nil {
+		return Route{}, err
+	}
+	rt.Topic = name
+	return rt, nil
+}
+
 // autoNames are the auto topics' display names: Telegram's name with [, ]
 // and | and control characters made spaces, "thread <id>" when empty, and
 // " #<id>" on every name that meets a configured or another auto name

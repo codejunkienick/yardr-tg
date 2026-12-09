@@ -75,10 +75,12 @@ yardr call <source> send text="Shipped" effect=fire --json
 ```sh
 yardr call <source> topic_create name="Build 42" --json
 yardr call <source> topic_delete topic="Build 42" --json
+yardr call <source> topic_edit topic="Build 42" name="Build 42 ✅" --json
 ```
 
 - `topic_create` takes `name` (1–128 chars) plus optional `icon_color` (RGB int), `icon_custom_emoji_id` and `crew`; it returns `thread_id` and `conversation` — use `conversation` for replies.
 - `topic_delete` takes exactly one of `topic`, `thread_id` or `conversation`, and deletes served dynamic topics only (never configured topics or the main chat).
+- `topic_edit` takes exactly one of `topic`, `thread_id` or `conversation` plus `name` (1–128 chars) and/or `icon_custom_emoji_id`; served dynamic topics only.
 
 ## Polls
 

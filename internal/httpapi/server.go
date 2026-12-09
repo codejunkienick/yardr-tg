@@ -148,7 +148,7 @@ func (s *Server) Handler() http.Handler {
 		"/v1/react": s.apiReact, "/v1/pin": s.apiPin, "/v1/unpin": s.apiUnpin, "/v1/ask-close": s.apiAskClose,
 		"/v1/card": s.apiCard, "/v1/run-ask": s.apiAskCard, "/v1/ask-card": s.apiAskCard,
 		"/v1/siding-card": s.apiSidingCard, "/v1/widget": s.apiWidget, "/v1/rich": s.apiRich, "/v1/poll": s.apiPoll, "/v1/widget/data": s.apiWidgetData,
-		"/v1/topic-create": s.apiTopicCreate, "/v1/topic-delete": s.apiTopicDelete,
+		"/v1/topic-create": s.apiTopicCreate, "/v1/topic-delete": s.apiTopicDelete, "/v1/topic-edit": s.apiTopicEdit,
 	}
 	gets := map[string]bool{"/v1/posted": true, "/v1/read": true}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

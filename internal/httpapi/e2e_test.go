@@ -727,6 +727,39 @@ func TestDynamicTopicLifecycle(t *testing.T) {
 	}
 }
 
+// Editing a served dynamic topic edits it in Telegram and stores the new
+// name; anything else is refused without calling Telegram.
+func TestTopicEdit(t *testing.T) {
+	b := start(t)
+	b.post(t, "/v1/topic-create", secret, map[string]any{"name": "Dialog"})
+	code, ans := b.post(t, "/v1/topic-edit", secret, map[string]any{"topic": "dialog", "name": "Dialog ✅", "icon_custom_emoji_id": "789"})
+	if code != 200 || !reflect.DeepEqual(ans, map[string]any{"edited": true, "thread_id": 77.0, "name": "Dialog ✅"}) {
+		t.Fatalf("edit: %d %v", code, ans)
+	}
+	calls := b.called("editForumTopic")
+	if len(calls) != 1 || calls[0].Body["name"] != "Dialog ✅" || calls[0].Body["icon_custom_emoji_id"] != "789" || calls[0].Body["message_thread_id"] != 77.0 {
+		t.Fatalf("edit calls: %v", calls)
+	}
+	if row, _, _ := b.st.TopicByThread(t.Context(), 77); row.Name != "Dialog ✅" {
+		t.Fatalf("stored name: %+v", row)
+	}
+	if code, _ := b.post(t, "/v1/send", secret, map[string]any{"text": "x", "key": "e1", "topic": "Dialog ✅"}); code != 200 {
+		t.Fatalf("send by new name = %d", code)
+	}
+	for name, req := range map[string]map[string]any{
+		"no selector": {"name": "x"}, "two selectors": {"topic": "Dialog ✅", "thread_id": 77, "name": "x"},
+		"no changes": {"topic": "Dialog ✅"}, "blank name": {"topic": "Dialog ✅", "name": "  "},
+		"configured": {"topic": "Ops", "name": "x"}, "unknown": {"topic": "nope", "name": "x"},
+	} {
+		if code, _ := b.post(t, "/v1/topic-edit", secret, req); code != 400 {
+			t.Fatalf("%s: %d", name, code)
+		}
+	}
+	if len(b.called("editForumTopic")) != 1 {
+		t.Fatalf("a refused edit called Telegram")
+	}
+}
+
 // While the crew works, typing shows; a message left unread past
 // nudge_after gets an offer, and its Nudge tap nudges the crew member.
 func TestTypingAndNudgeOffer(t *testing.T) {
