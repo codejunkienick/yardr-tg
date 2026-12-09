@@ -318,6 +318,12 @@ type EditForumTopicParams struct {
 	IconCustomEmojiID *string `json:"icon_custom_emoji_id,omitempty"`
 }
 
+// TopicIcon is one of Telegram's free forum topic icon stickers.
+type TopicIcon struct {
+	Emoji         string `json:"emoji"`
+	CustomEmojiID string `json:"custom_emoji_id"`
+}
+
 // apiResponse is Telegram's envelope.
 type apiResponse struct {
 	OK          bool            `json:"ok"`

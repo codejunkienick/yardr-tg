@@ -47,26 +47,9 @@ func (s *Server) apiTopicCreate(ctx context.Context, req request, _ string) (any
 }
 
 func (s *Server) apiTopicDelete(ctx context.Context, req request, _ string) (any, error) {
-	topic, err := req.str("topic")
+	topic, conversation, threadID, err := topicSelector(req)
 	if err != nil {
 		return nil, err
-	}
-	conversation, err := req.str("conversation")
-	if err != nil {
-		return nil, err
-	}
-	threadID, err := req.positive("thread_id")
-	if err != nil {
-		return nil, err
-	}
-	selectors := 0
-	for _, present := range []bool{topic != "", conversation != "", threadID > 0} {
-		if present {
-			selectors++
-		}
-	}
-	if selectors != 1 {
-		return nil, refuse("provide exactly one of topic, conversation or thread_id")
 	}
 	id, err := s.relay.Topics().Delete(ctx, topic, conversation, threadID)
 	switch {
@@ -80,26 +63,9 @@ func (s *Server) apiTopicDelete(ctx context.Context, req request, _ string) (any
 }
 
 func (s *Server) apiTopicEdit(ctx context.Context, req request, _ string) (any, error) {
-	topic, err := req.str("topic")
+	topic, conversation, threadID, err := topicSelector(req)
 	if err != nil {
 		return nil, err
-	}
-	conversation, err := req.str("conversation")
-	if err != nil {
-		return nil, err
-	}
-	threadID, err := req.positive("thread_id")
-	if err != nil {
-		return nil, err
-	}
-	selectors := 0
-	for _, present := range []bool{topic != "", conversation != "", threadID > 0} {
-		if present {
-			selectors++
-		}
-	}
-	if selectors != 1 {
-		return nil, refuse("provide exactly one of topic, conversation or thread_id")
 	}
 	name, err := req.str("name")
 	if err != nil {
@@ -124,4 +90,66 @@ func (s *Server) apiTopicEdit(ctx context.Context, req request, _ string) (any, 
 	default:
 		return map[string]any{"edited": true, "thread_id": rt.Thread, "name": rt.Topic}, nil
 	}
+}
+
+// topicSelector reads exactly one of topic, conversation or thread_id.
+func topicSelector(req request) (topic, conversation string, threadID int64, err error) {
+	if topic, err = req.str("topic"); err != nil {
+		return
+	}
+	if conversation, err = req.str("conversation"); err != nil {
+		return
+	}
+	if threadID, err = req.positive("thread_id"); err != nil {
+		return
+	}
+	selectors := 0
+	for _, present := range []bool{topic != "", conversation != "", threadID > 0} {
+		if present {
+			selectors++
+		}
+	}
+	if selectors != 1 {
+		err = refuse("provide exactly one of topic, conversation or thread_id")
+	}
+	return
+}
+
+func (s *Server) apiTopicClose(ctx context.Context, req request, _ string) (any, error) {
+	return s.topicSetClosed(ctx, req, true)
+}
+
+func (s *Server) apiTopicReopen(ctx context.Context, req request, _ string) (any, error) {
+	return s.topicSetClosed(ctx, req, false)
+}
+
+func (s *Server) topicSetClosed(ctx context.Context, req request, closed bool) (any, error) {
+	topic, conversation, threadID, err := topicSelector(req)
+	if err != nil {
+		return nil, err
+	}
+	id, err := s.relay.Topics().SetClosed(ctx, closed, topic, conversation, threadID)
+	switch {
+	case errors.Is(err, relay.ErrUnresolved), errors.Is(err, relay.ErrNoTopic), errors.Is(err, relay.ErrNotDynamic):
+		return nil, refuse("selector must identify a served dynamic topic")
+	case err != nil:
+		return nil, err
+	}
+	key := "reopened"
+	if closed {
+		key = "closed"
+	}
+	return map[string]any{key: true, "thread_id": id}, nil
+}
+
+// apiTopicIcons is GET /v1/topic-icons: Telegram's free topic icon stickers.
+func (s *Server) apiTopicIcons(ctx context.Context, _ request, _ string) (any, error) {
+	icons, err := s.bot.GetForumTopicIconStickers(ctx)
+	if err != nil {
+		return nil, errors.New("Telegram topic icons unavailable")
+	}
+	if icons == nil {
+		icons = []tg.TopicIcon{}
+	}
+	return map[string]any{"icons": icons}, nil
 }

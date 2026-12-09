@@ -59,6 +59,7 @@ yardr call <source> rich \
 
 - Media `type` is `photo`, `video`, `document` or `audio`; `attachments` maps 1–10 names to absolute paths. Reference uploads inline as `tg://photo|video|document|audio?id=<id>` inside `markdown` (`![shot](tg://photo?id=shot)`) or `html` (`<img src="tg://photo?id=shot"/>`).
 - Ideas (non-limiting): structured summaries and tables, visual reports with inline screenshots or PDFs, option comparisons with collapsible `<details>` sections, multi-image galleries.
+- `replace_message_id=<message_id>` edits a previously sent rich message in place (live dashboards, "Show more"); `keyboard` is allowed, `effect`, `silent`, `protect_content` and `attachments` are refused. An identical edit returns `changed: false`.
 - Routing (`topic`/`conversation`), `silent`, `key`, `keyboard` and `effect` work as on `send`.
 
 ## Message effects
@@ -76,11 +77,16 @@ yardr call <source> send text="Shipped" effect=fire --json
 yardr call <source> topic_create name="Build 42" --json
 yardr call <source> topic_delete topic="Build 42" --json
 yardr call <source> topic_edit topic="Build 42" name="Build 42 ✅" --json
+yardr call <source> topic_close topic="Build 42" --json
+yardr call <source> topic_reopen topic="Build 42" --json
+yardr call <source> topic_icons --json
 ```
 
 - `topic_create` takes `name` (1–128 chars) plus optional `icon_color` (RGB int), `icon_custom_emoji_id` and `crew`; it returns `thread_id` and `conversation` — use `conversation` for replies.
 - `topic_delete` takes exactly one of `topic`, `thread_id` or `conversation`, and deletes served dynamic topics only (never configured topics or the main chat).
 - `topic_edit` takes exactly one of `topic`, `thread_id` or `conversation` plus `name` (1–128 chars) and/or `icon_custom_emoji_id`; served dynamic topics only.
+- `topic_close` / `topic_reopen` take exactly one of `topic`, `thread_id` or `conversation` (served dynamic topics only) and return `closed` / `reopened` with `thread_id`.
+- `topic_icons` lists Telegram's free icon stickers as `icons: [{emoji, custom_emoji_id}]`; pass a `custom_emoji_id` as `icon_custom_emoji_id`.
 
 ## Polls
 

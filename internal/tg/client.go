@@ -616,6 +616,24 @@ func (c *Client) EditForumTopic(ctx context.Context, p EditForumTopicParams) err
 	return c.post(ctx, "editForumTopic", p, nil)
 }
 
+// GetForumTopicIconStickers lists the stickers allowed as topic icons.
+func (c *Client) GetForumTopicIconStickers(ctx context.Context) ([]TopicIcon, error) {
+	var icons []TopicIcon
+	if err := c.post(ctx, "getForumTopicIconStickers", struct{}{}, &icons); err != nil {
+		return nil, err
+	}
+	return icons, nil
+}
+
+// CloseForumTopic closes a topic; ReopenForumTopic reopens it.
+func (c *Client) CloseForumTopic(ctx context.Context, chatID, messageThreadID int64) error {
+	return c.post(ctx, "closeForumTopic", map[string]int64{"chat_id": chatID, "message_thread_id": messageThreadID}, nil)
+}
+
+func (c *Client) ReopenForumTopic(ctx context.Context, chatID, messageThreadID int64) error {
+	return c.post(ctx, "reopenForumTopic", map[string]int64{"chat_id": chatID, "message_thread_id": messageThreadID}, nil)
+}
+
 // LockThreadPost serializes draft requests and outbound replies on a thread.
 // A reply holds the lock until its turn state has been updated.
 func (c *Client) LockThreadPost(ctx context.Context, chat, thread int64) (func(), error) {

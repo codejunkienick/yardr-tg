@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -757,6 +758,59 @@ func TestTopicEdit(t *testing.T) {
 	}
 	if len(b.called("editForumTopic")) != 1 {
 		t.Fatalf("a refused edit called Telegram")
+	}
+}
+
+// Close/reopen act on served dynamic topics only; icons are read-only.
+func TestTopicCloseReopenIcons(t *testing.T) {
+	b := start(t)
+	b.post(t, "/v1/topic-create", secret, map[string]any{"name": "Dialog"})
+	for path, key := range map[string]string{"/v1/topic-close": "closed", "/v1/topic-reopen": "reopened"} {
+		code, ans := b.post(t, path, secret, map[string]any{"topic": "dialog"})
+		if code != 200 || !reflect.DeepEqual(ans, map[string]any{key: true, "thread_id": 77.0}) {
+			t.Fatalf("%s: %d %v", path, code, ans)
+		}
+		for name, req := range map[string]map[string]any{"none": {}, "configured": {"topic": "Ops"}, "unknown": {"topic": "nope"}} {
+			if code, _ := b.post(t, path, secret, req); code != 400 {
+				t.Fatalf("%s %s: %d", path, name, code)
+			}
+		}
+	}
+	if c, r := len(b.called("closeForumTopic")), len(b.called("reopenForumTopic")); c != 1 || r != 1 {
+		t.Fatalf("calls close=%d reopen=%d", c, r)
+	}
+	req, _ := http.NewRequest(http.MethodGet, b.api.URL+"/v1/topic-icons", nil)
+	if code, ans := b.request(t, req, secret); code != 200 ||
+		!reflect.DeepEqual(ans, map[string]any{"icons": []any{map[string]any{"emoji": "🔥", "custom_emoji_id": "5312"}}}) {
+		t.Fatalf("icons: %d %v", code, ans)
+	}
+}
+
+// replace_message_id edits a rich message in place, treating an identical
+// edit as a no-op success and refusing send-only options.
+func TestRichReplace(t *testing.T) {
+	b := start(t)
+	rich := map[string]any{"markdown": "one"}
+	_, sent := b.post(t, "/v1/rich", secret, map[string]any{"rich_message": rich, "key": "p1"})
+	id, _ := strconv.Atoi(sent["message_id"].(string))
+	edit := map[string]any{"rich_message": map[string]any{"markdown": "two"}, "replace_message_id": id}
+	code, ans := b.post(t, "/v1/rich", secret, edit)
+	if code != 200 || ans["delivered"] != true || ans["replaced"] != true || ans["changed"] != true || ans["message_id"] != sent["message_id"] {
+		t.Fatalf("edit: %d %v", code, ans)
+	}
+	if code, ans = b.post(t, "/v1/rich", secret, edit); code != 200 || ans["delivered"] != true || ans["changed"] != false {
+		t.Fatalf("not modified: %d %v", code, ans)
+	}
+	for name, extra := range map[string]map[string]any{"effect": {"effect": "fire"}, "silent": {"silent": true},
+		"protect": {"protect_content": true}, "attachments": {"attachments": `{"a":"/x"}`}, "zero": {"replace_message_id": 0}, "bad": {"replace_message_id": "x"}} {
+		req := map[string]any{"rich_message": rich, "replace_message_id": id}
+		maps.Copy(req, extra)
+		if code, _ := b.post(t, "/v1/rich", secret, req); code != 400 {
+			t.Fatalf("%s: %d", name, code)
+		}
+	}
+	if n := len(b.called("editMessageText")); n != 2 {
+		t.Fatalf("editMessageText calls = %d", n)
 	}
 }
 

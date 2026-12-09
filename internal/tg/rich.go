@@ -65,3 +65,21 @@ func (c *Client) SendRichMessage(ctx context.Context, p SendRichMessageParams) (
 	}
 	return m, nil
 }
+
+// EditMessageRichMessageParams is editMessageText carrying rich_message.
+type EditMessageRichMessageParams struct {
+	ChatID      int64           `json:"chat_id"`
+	MessageID   int64           `json:"message_id"`
+	RichMessage json.RawMessage `json:"rich_message"`
+	ReplyMarkup any             `json:"reply_markup,omitempty"`
+}
+
+// EditMessageRichMessage replaces a rich message in place; "message is not
+// modified" is a NotModified success.
+func (c *Client) EditMessageRichMessage(ctx context.Context, p EditMessageRichMessageParams) (*Edited, error) {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(bytes.TrimSpace(p.RichMessage), &obj); err != nil || len(obj) == 0 {
+		return nil, &ValidationError{Method: "editMessageText", Reason: "rich_message must be a non-empty JSON object"}
+	}
+	return c.edit(ctx, "editMessageText", p)
+}

@@ -475,6 +475,9 @@ func (f *Telegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		JSON(w, 200, sent(m.ID))
 	case "editMessageText", "editMessageReplyMarkup":
 		m := f.msgs[p.MessageID]
+		if rich, ok := c.Body["rich_message"]; ok {
+			p.Text = fmt.Sprint(rich)
+		}
 		if m != nil && method == "editMessageReplyMarkup" {
 			p.Text = m.Text
 		}
@@ -487,7 +490,9 @@ func (f *Telegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			m.Text, m.Keyboard = p.Text, kb
 			JSON(w, 200, sent(m.ID))
 		}
-	case "setMessageReaction", "deleteForumTopic":
+	case "getForumTopicIconStickers":
+		JSON(w, 200, map[string]any{"ok": true, "result": []map[string]any{{"emoji": "🔥", "custom_emoji_id": "5312"}}})
+	case "setMessageReaction", "deleteForumTopic", "closeForumTopic", "reopenForumTopic":
 		JSON(w, 200, map[string]any{"ok": true, "result": true})
 	case "createForumTopic":
 		JSON(w, 200, map[string]any{"ok": true, "result": map[string]any{"message_thread_id": 77, "name": c.Body["name"]}})

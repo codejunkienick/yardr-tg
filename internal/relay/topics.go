@@ -187,38 +187,8 @@ func (t *Topics) Create(ctx context.Context, p tg.CreateForumTopicParams, crew s
 		Conversation: yard.Conversation(p.ChatID, ft.MessageThreadID)}, nil
 }
 
-// Delete removes a served dynamic topic. Keep its thread ID so late Telegram
-// updates cannot recreate the route or fall back to the main conversation.
-func (t *Topics) Delete(ctx context.Context, topic, conversation string, threadID int64) (int64, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if threadID > 0 {
-		conversation = yard.Conversation(t.cfg.Bot.ChatID, threadID)
-	}
-	rt, err := t.Resolve(ctx, topic, conversation)
-	if err != nil {
-		return 0, err
-	}
-	row, ok, err := t.st.TopicByThread(ctx, rt.Thread)
-	if err != nil {
-		return 0, err
-	}
-	if !ok || row.Kind != store.TopicAuto {
-		return 0, ErrNotDynamic
-	}
-	if err := t.bot.DeleteForumTopic(ctx, t.cfg.Bot.ChatID, rt.Thread); err != nil {
-		return 0, errors.New("Telegram topic deletion unconfirmed")
-	}
-	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	return rt.Thread, t.st.MarkTopicDeleted(save, rt.Thread, t.now())
-}
-
-// Edit renames a served dynamic topic or changes its icon, updating the
-// stored name when a new one is given.
-func (t *Topics) Edit(ctx context.Context, topic, conversation string, threadID int64, name, iconCustomEmojiID string) (Route, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+// dynamic resolves the selector to a served dynamic topic's route.
+func (t *Topics) dynamic(ctx context.Context, topic, conversation string, threadID int64) (Route, error) {
 	if threadID > 0 {
 		conversation = yard.Conversation(t.cfg.Bot.ChatID, threadID)
 	}
@@ -232,6 +202,53 @@ func (t *Topics) Edit(ctx context.Context, topic, conversation string, threadID 
 	}
 	if !ok || row.Kind != store.TopicAuto {
 		return Route{}, ErrNotDynamic
+	}
+	return rt, nil
+}
+
+// Delete removes a served dynamic topic. Keep its thread ID so late Telegram
+// updates cannot recreate the route or fall back to the main conversation.
+func (t *Topics) Delete(ctx context.Context, topic, conversation string, threadID int64) (int64, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	rt, err := t.dynamic(ctx, topic, conversation, threadID)
+	if err != nil {
+		return 0, err
+	}
+	if err := t.bot.DeleteForumTopic(ctx, t.cfg.Bot.ChatID, rt.Thread); err != nil {
+		return 0, errors.New("Telegram topic deletion unconfirmed")
+	}
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return rt.Thread, t.st.MarkTopicDeleted(save, rt.Thread, t.now())
+}
+
+// SetClosed closes or reopens a served dynamic topic.
+func (t *Topics) SetClosed(ctx context.Context, closed bool, topic, conversation string, threadID int64) (int64, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	rt, err := t.dynamic(ctx, topic, conversation, threadID)
+	if err != nil {
+		return 0, err
+	}
+	call := t.bot.ReopenForumTopic
+	if closed {
+		call = t.bot.CloseForumTopic
+	}
+	if err := call(ctx, t.cfg.Bot.ChatID, rt.Thread); err != nil {
+		return 0, errors.New("Telegram topic state change unconfirmed")
+	}
+	return rt.Thread, nil
+}
+
+// Edit renames a served dynamic topic or changes its icon, updating the
+// stored name when a new one is given.
+func (t *Topics) Edit(ctx context.Context, topic, conversation string, threadID int64, name, iconCustomEmojiID string) (Route, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	rt, err := t.dynamic(ctx, topic, conversation, threadID)
+	if err != nil {
+		return Route{}, err
 	}
 	p := tg.EditForumTopicParams{ChatID: t.cfg.Bot.ChatID, MessageThreadID: rt.Thread, Name: name}
 	if iconCustomEmojiID != "" {

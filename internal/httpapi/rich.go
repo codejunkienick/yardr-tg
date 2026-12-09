@@ -52,6 +52,13 @@ func (s *Server) apiRich(ctx context.Context, req request, keyHeader string) (an
 	if err != nil {
 		return nil, err
 	}
+	replaceID, err := req.positive("replace_message_id")
+	if err != nil {
+		return nil, err
+	}
+	if replaceID == 0 && req["replace_message_id"] != nil && req["replace_message_id"] != "" {
+		return nil, refuse("replace_message_id must be a positive integer")
+	}
 	p := tg.SendRichMessageParams{ChatID: s.cfg.Bot.ChatID, RichMessage: raw}
 	if p.DisableNotification, err = req.flag("silent"); err != nil {
 		return nil, err
@@ -61,6 +68,9 @@ func (s *Server) apiRich(ctx context.Context, req request, keyHeader string) (an
 	}
 	if p.MessageEffectID, err = resolveEffect(req); err != nil {
 		return nil, err
+	}
+	if replaceID > 0 && (len(atts) > 0 || p.DisableNotification || p.ProtectContent || p.MessageEffectID != "") {
+		return nil, refuse("replace_message_id cannot be combined with effect, silent, protect_content or attachments")
 	}
 	tid, err := req.positive("message_thread_id")
 	if err != nil {
@@ -88,6 +98,17 @@ func (s *Server) apiRich(ctx context.Context, req request, keyHeader string) (an
 			return receipt{Conversation: conv, Reason: reason, FailureKind: permanent}, nil
 		}
 		p.ReplyMarkup = o.keyboard
+	}
+	if replaceID > 0 {
+		e, err := s.bot.EditMessageRichMessage(ctx, tg.EditMessageRichMessageParams{
+			ChatID: p.ChatID, MessageID: replaceID, RichMessage: raw, ReplyMarkup: p.ReplyMarkup})
+		r := telegramReceipt(err)
+		r.Conversation = conv
+		if err == nil {
+			changed := !e.NotModified
+			r.MessageID, r.Replaced, r.Changed = strconv.FormatInt(replaceID, 10), true, &changed
+		}
+		return r, nil
 	}
 	what := map[string]any{"conversation": conv, "rich": obj, "silent": p.DisableNotification,
 		"protect": p.ProtectContent, "keyboard": p.ReplyMarkup}
