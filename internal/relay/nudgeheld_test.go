@@ -104,9 +104,16 @@ func TestNudgeHeldCallback(t *testing.T) {
 
 func TestNudgeHeldPaneTail(t *testing.T) {
 	tail := "l1\nl2\n\n───\n\x1b[32ml3\x1b[0m\nl4 & <l5>\nl6\nl7\n" + strings.Repeat("x", 500)
-	want := "<pre>l2\nl3\nl4 &amp; &lt;l5&gt;\nl6\nl7\n" + strings.Repeat("x", 427) + "…</pre>"
+	want := "<pre>…" + strings.Repeat("x", 449) + "</pre>"
+	long := strings.Repeat("b", 100)
+	kept := strings.Repeat(long+"\n", 5) + "› draft"
+	keptWant := "<pre>" + strings.Repeat(long+"\n", 4) + "› draft</pre>"
 	for _, tc := range []struct{ name, screen, refuse, want string }{
 		{"tail", tail, "", want},
+		{"newest kept", kept, "", keptWant},
+		{"head clamp", strings.Repeat("x", 500), "", want},
+		{"indented and rounded borders", "  ───\n\t──\n╭───╮\nhi\n╰───╯\n", "", "<pre>hi</pre>"},
+		{"border only", "╭───╮\n╰───╯\n", "", ""},
 		{"error", "", "boom", ""},
 		{"blank", "───\n\n", "", ""},
 		{"secret", "› draft\nBOT_TOKEN=SYNTHETIC_VALUE\n", "", ""},

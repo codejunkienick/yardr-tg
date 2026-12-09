@@ -140,7 +140,7 @@ func (r *Relay) nudgeHeldTail(ctx context.Context, crew string) string {
 	var lines []string
 	for _, ln := range strings.Split(ansi.ReplaceAllString(screen, ""), "\n") {
 		ln = strings.TrimRight(strings.Map(nudgeHeldRune, strings.TrimSuffix(ln, "\r")), " \t")
-		if ln == "" || strings.Trim(ln, "─━―‐‑‒–—-_=*#│┃┌┐└┘├┤┬┴┼") == "" {
+		if ln == "" || strings.Trim(strings.TrimSpace(ln), "─━―‐‑‒–—-_=*#│┃┌┐└┘├┤┬┴┼╭╮╰╯") == "" {
 			continue
 		}
 		lines = append(lines, ln)
@@ -159,8 +159,14 @@ func (r *Relay) nudgeHeldTail(ctx context.Context, crew string) string {
 		return ""
 	}
 	s := strings.Join(lines, "\n")
+	// Drop oldest lines first so the newest text survives; a single
+	// over-long line clamps from the head instead of the tail.
+	for len(lines) > 1 && len([]rune(s)) > nudgeHeldTailRunes {
+		lines = lines[1:]
+		s = strings.Join(lines, "\n")
+	}
 	if runes := []rune(s); len(runes) > nudgeHeldTailRunes {
-		s = string(runes[:nudgeHeldTailRunes-1]) + "…"
+		s = "…" + string(runes[len(runes)-nudgeHeldTailRunes+1:])
 	}
 	return html.EscapeString(s)
 }
