@@ -264,6 +264,28 @@ func TestHandoffNoticesDefault(t *testing.T) {
 	}
 }
 
+func TestMailEnabledDefault(t *testing.T) {
+	yardr := "[yardr]\nhome = '/y'\noperator = 'op'\ncards = true\n"
+	for _, tc := range []struct {
+		tbl  string
+		want bool
+	}{
+		{"", true},
+		{"[yardr.mail]", true},
+		{"[yardr.mail]\nenabled = true", true},
+		{"[yardr.mail]\nenabled = false", false},
+	} {
+		c := mustParse(t, set(yardr+tc.tbl))
+		if got := c.Yardr.MailEnabled(); got != tc.want || len(c.Unknown) != 0 {
+			t.Fatalf("%q: MailEnabled %v, want %v (unknown %v)", tc.tbl, got, tc.want, c.Unknown)
+		}
+	}
+	if c := mustParse(t, set("[yardr.mail]\nenabled = false")); c.Yardr.MailEnabled() {
+		t.Fatal("opt-out must parse without an operator")
+	}
+	refuse(t, set("[yardr.mail]"), "[yardr.mail] needs")
+}
+
 func TestCardsPushKinds(t *testing.T) {
 	yardr := "[yardr]\nhome = '/y'\noperator = 'op'\ncards = true\n"
 	c := mustParse(t, set(yardr+`cards_push_kinds = ["move", "decision", "run"]`))

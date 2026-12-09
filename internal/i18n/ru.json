@@ -184,7 +184,7 @@
  "mail.files": "файлы: {names} (в yard)",
  "mail.files_more": " и ещё {rest}",
  "mail.files_none": "файлы: {rest} (в yard)",
- "mail.header": "{kind} от {sender}",
+ "mail.header": "📬 {kind} от {sender}",
  "mail.kind.mail": "письмо",
  "mail.kind.timer": "таймер",
  "mail.not_read": "(письмо не прочитано целиком: {reason})",

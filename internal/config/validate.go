@@ -151,7 +151,7 @@ func (c *Config) validateYardr(home string) error {
 			}
 		}
 	}
-	if y.Mail != nil {
+	if y.Mail != nil && y.MailEnabled() {
 		if err := needsOperator("[yardr.mail]"); err != nil {
 			return err
 		}

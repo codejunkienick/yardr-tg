@@ -16,10 +16,11 @@ import (
 	"yardr-tg/internal/yard"
 )
 
-// Mail mirrors: whole mail ([yardr.mail], yardmail:<seq>:<part>) before each
-// tell, and linked-yard crew mail ([yardr.peer_mail], peermail:<seq>:<part>)
-// as the yard's stream says it came or went. Each part goes once through the
-// delivery ledger under its key, so a replay sends nothing twice.
+// Mail mirrors: whole mail (yardmail:<seq>:<part>) before each tell, on with
+// yard RPC unless [yardr.mail] enabled = false opts out, and linked-yard
+// crew mail ([yardr.peer_mail], peermail:<seq>:<part>) as the yard's stream
+// says it came or went. Each part goes once through the delivery ledger
+// under its key, so a replay sends nothing twice.
 const (
 	mailWindow   = 6 * time.Hour   // the yard tells nothing older
 	mailRead     = 3 * time.Second // the inbox read before a tell
@@ -120,19 +121,27 @@ func (s *Server) sendParts(ctx context.Context, rt relay.Route, prefix string, p
 	return first, receipt{Delivered: true}
 }
 
+// mailOn reports whether whole mail mirrors: the yard answers RPC with an
+// operator inbox to read, unless [yardr.mail] enabled = false opts out.
+func (s *Server) mailOn() bool {
+	return s.yard != nil && s.cfg.Yardr.Operator != "" && s.cfg.Yardr.MailEnabled()
+}
+
 // wholeMail sends the operator's unread mail of the window whole, before a
-// tell; false when the yard did not answer or a part was not sent for now
-// (503: the yard tells again and the ledger resumes). A letter that cannot
-// go (already mirrored in another conversation, refused, maybe sent) is
-// ended, as in v1; a read the yard refuses sends the tell as it came.
-func (s *Server) wholeMail(ctx context.Context, rt relay.Route) bool {
-	if s.cfg.Yardr.Mail == nil || s.yard == nil {
-		return true
+// tell. It reports whether the tell may go and whether whole mail covered
+// it: mailed is true only with whole mail on and the inbox read. False
+// (503: the yard tells again and the ledger resumes) when the yard did not
+// answer or a part was not sent for now. A letter that cannot go (already
+// mirrored in another conversation, refused, maybe sent) is ended, as in
+// v1; a read the yard refuses sends the tell as it came.
+func (s *Server) wholeMail(ctx context.Context, rt relay.Route) (proceed, mailed bool) {
+	if !s.mailOn() {
+		return true, false
 	}
 	now := s.now()
 	start, err := s.st.SetCursorOnce(ctx, mailStart, now.UnixMilli(), now)
 	if err != nil {
-		return false
+		return false, false
 	}
 	rctx, cancel := context.WithTimeout(ctx, mailRead)
 	box, err := s.yard.UserInbox(rctx, s.cfg.Yardr.Operator, 0)
@@ -141,13 +150,13 @@ func (s *Server) wholeMail(ctx context.Context, rt relay.Route) bool {
 	switch {
 	case errors.As(err, &ce):
 		s.log.Warn("httpapi: whole mail not read; tell sent as it came", "err", err)
-		return true
+		return true, false
 	case err != nil:
-		return false
+		return false, false
 	}
 	floor := now.Add(-mailWindow)
 	if t := time.UnixMilli(start); t.After(floor) {
-		floor = t // no backfill from before [yardr.mail] was first on
+		floor = t // no backfill from before whole mail was first on
 	}
 	cat := i18n.MustFor(s.cfg.Language)
 	for _, m := range box.Mail {
@@ -157,10 +166,10 @@ func (s *Server) wholeMail(ctx context.Context, rt relay.Route) bool {
 		head := cat.T("mail.header", map[string]any{"kind": cat.T("mail.kind.mail", nil), "sender": m.From})
 		parts := mailParts(cat, letter{seq: m.Seq, header: head, text: m.Text, files: m.Files})
 		if _, r := s.sendParts(ctx, rt, "yardmail:", parts, m.Seq); !r.Delivered && r.FailureKind == transient {
-			return false
+			return false, false
 		}
 	}
-	return true
+	return true, true
 }
 
 // mailData is the part of a mail or peer_message_* event the mirror reads.
@@ -185,7 +194,7 @@ type mailData struct {
 // from before it was first listed (its floor, the yard's head then, or at
 // its first event while the yard did not answer) is never mirrored.
 func (s *Server) StartMail(ctx context.Context, stream *yard.Stream) (*yard.Subscription, error) {
-	if s.cfg.Yardr.Mail != nil {
+	if s.mailOn() {
 		if _, err := s.st.SetCursorOnce(ctx, mailStart, s.now().UnixMilli(), s.now()); err != nil {
 			s.log.Warn("httpapi: whole mail start not set", "err", err)
 		}

@@ -184,7 +184,7 @@
  "mail.files": "files: {names} (in the yard)",
  "mail.files_more": " and {rest} more",
  "mail.files_none": "files: {rest} (in the yard)",
- "mail.header": "{kind} from {sender}",
+ "mail.header": "📬 {kind} from {sender}",
  "mail.kind.mail": "mail",
  "mail.kind.timer": "timer",
  "mail.not_read": "(whole mail not read: {reason})",

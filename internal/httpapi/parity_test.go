@@ -162,21 +162,24 @@ func TestCommandHandler(t *testing.T) {
 	}
 }
 
-// [yardr.mail] sends the operator's unread mail whole, once, before a tell.
-// A letter that cannot go again ends; it never holds later tells.
+// [yardr.mail] sends the operator's unread mail whole, once, before a tell,
+// and the mail's own tell is then redundant: mail and timer tells are
+// delivered no-ops while the full letter is mirrored. A letter that cannot
+// go again ends; it never holds later tells.
 func TestWholeMailBeforeTell(t *testing.T) {
 	b := startWith(t, "[yardr.mail]")
 	at := time.Now().UTC().Format(time.RFC3339Nano) // came after the start, before the first tell
 	b.y.Result("UserInbox", `{"mail":[{"seq":14,"at":"`+at+`","from":"yardmaster","to":"nick","text":"The shed <is> painted.","read":false,"new":1},
 		{"seq":9,"at":"`+at+`","from":"jo","to":"nick","text":"old","read":true}],"unread":1,"last":14}`)
 	for range 2 {
-		if code, ans := b.post(t, "/v1/tell", secret, map[string]any{"title": "mail from yardmaster", "text": "The shed"}); code != 200 || ans["delivered"] != true {
-			t.Fatalf("tell %d %v", code, ans)
+		for _, title := range []string{"mail from yardmaster", "timer from yardmaster"} {
+			if code, ans := b.post(t, "/v1/tell", secret, map[string]any{"title": title, "text": "The shed"}); code != 200 || ans["delivered"] != true || ans["message_id"] != nil {
+				t.Fatalf("tell %d %v", code, ans)
+			}
 		}
 	}
 	sent := b.called("sendMessage")
-	if len(sent) != 2 || sent[0].Body["text"] != "mail from yardmaster\n<blockquote>The shed &lt;is&gt; painted.</blockquote>" ||
-		sent[1].Body["text"] != "⚙️ Yard: mail from yardmaster\nThe shed" {
+	if len(sent) != 1 || sent[0].Body["text"] != "📬 mail from yardmaster\n<blockquote>The shed &lt;is&gt; painted.</blockquote>" {
 		t.Fatalf("sends %v", sent)
 	}
 	// Mirrored once already: a tell to another conversation is not held by it.
@@ -184,8 +187,32 @@ func TestWholeMailBeforeTell(t *testing.T) {
 		t.Fatal(err)
 	}
 	if code, ans := b.post(t, "/v1/tell", secret, map[string]any{"text": "ops", "topic": "ops"}); code != 200 || ans["delivered"] != true ||
-		len(b.called("sendMessage")) != 3 {
+		len(b.called("sendMessage")) != 2 {
 		t.Fatalf("tell to a topic %d %v", code, ans)
+	}
+}
+
+// Whole mail is on by default with yard RPC: a mail tell is then a delivered
+// no-op while its letter is mirrored. Only enabled = false or a refused
+// inbox read sends the tell as plain text.
+func TestWholeMailTellFallback(t *testing.T) {
+	on := start(t)
+	at := time.Now().UTC().Format(time.RFC3339Nano)
+	on.y.Result("UserInbox", `{"mail":[{"seq":21,"at":"`+at+`","from":"yardmaster","to":"nick","text":"Default on.","read":false}],"unread":1,"last":21}`)
+	if code, ans := on.post(t, "/v1/tell", secret, map[string]any{"title": "mail from yardmaster", "text": "Default"}); code != 200 ||
+		ans["delivered"] != true || ans["message_id"] != nil || len(on.called("sendMessage")) != 1 {
+		t.Fatalf("default on %d %v", code, ans)
+	}
+	off := startWith(t, "[yardr.mail]\nenabled = false")
+	if code, ans := off.post(t, "/v1/tell", secret, map[string]any{"title": "mail from yardmaster", "text": "The shed"}); code != 200 ||
+		ans["delivered"] != true || lastText(off, "sendMessage") != "⚙️ Yard: mail from yardmaster\nThe shed" {
+		t.Fatalf("mail off %d %v", code, ans)
+	}
+	refused := startWith(t, "[yardr.mail]")
+	refused.y.Refuse("UserInbox", "forbidden")
+	if code, ans := refused.post(t, "/v1/tell", secret, map[string]any{"title": "timer from yardmaster", "text": "Tick"}); code != 200 ||
+		ans["delivered"] != true || lastText(refused, "sendMessage") != "⚙️ Yard: timer from yardmaster\nTick" {
+		t.Fatalf("refused read %d %v", code, ans)
 	}
 }
 

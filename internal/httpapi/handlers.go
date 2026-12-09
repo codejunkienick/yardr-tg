@@ -46,6 +46,8 @@ var (
 	askBatchRE  = regexp.MustCompile(`^[1-9][0-9]* new in yardr$`)
 	askKeyedRE  = regexp.MustCompile(`(?s)^.+ asks$`)
 	askNativeRE = regexp.MustCompile(`^ask:[0-9a-f]{32}$`)
+	// The core's mail and timer tell titles, as whole mail's headers.
+	mailTellRE = regexp.MustCompile(`^(?:mail|timer) from \S`)
 )
 
 // reservedKey refuses the bridge's own key spaces.
@@ -456,7 +458,8 @@ func (s *Server) apiTell(ctx context.Context, req request, keyHeader string) (an
 	if err != nil {
 		return nil, err
 	}
-	if !s.wholeMail(ctx, rt) {
+	proceed, mailed := s.wholeMail(ctx, rt)
+	if !proceed {
 		return nil, &unavailable{}
 	}
 	native := askNativeRE.MatchString(given)
@@ -466,6 +469,11 @@ func (s *Server) apiTell(ctx context.Context, req request, keyHeader string) (an
 		// The ask's pushed card already shows it: the plain-text tell
 		// would only duplicate it. A delivered no-op keeps the yard's
 		// notify hook from retrying.
+		return receipt{Delivered: true, Conversation: rt.Conversation}, nil
+	}
+	if mailed && mailTellRE.MatchString(title) {
+		// Whole mail already mirrored the full letter above: the
+		// truncated plain-text tell would only duplicate it.
 		return receipt{Delivered: true, Conversation: rt.Conversation}, nil
 	}
 	if askWorded && s.cards != nil {

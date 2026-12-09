@@ -151,7 +151,7 @@ type Yardr struct {
 	Quota          *Quota       `toml:"quota"`
 	SwitchModel    *SwitchModel `toml:"switch_model"`
 	SwitchCrews    []SwitchCrew `toml:"switch_crews"`
-	Mail           *struct{}    `toml:"mail"`
+	Mail           *Mail        `toml:"mail"`
 	PeerMail       *PeerMail    `toml:"peer_mail"`
 	HandoffNotices *bool        `toml:"handoff_notices"`
 	Socket         string       `toml:"-"`
@@ -168,6 +168,15 @@ func (y Yardr) OwnsCards() bool { return y.Cards != nil && *y.Cards }
 // SendHandoffNotices reports whether crew handoff notices go to Telegram;
 // true unless handoff_notices = false opts a clean-chat bridge out.
 func (y Yardr) SendHandoffNotices() bool { return y.HandoffNotices == nil || *y.HandoffNotices }
+
+// MailEnabled reports whether whole mail mirrors the operator's unread mail;
+// on unless [yardr.mail] enabled = false opts out.
+func (y Yardr) MailEnabled() bool { return y.Mail == nil || y.Mail.Enabled == nil || *y.Mail.Enabled }
+
+// Mail is [yardr.mail].
+type Mail struct {
+	Enabled *bool `toml:"enabled"`
+}
 
 // CardFilter selects native cards by depot or asker. A nil list is unset.
 type CardFilter struct {
