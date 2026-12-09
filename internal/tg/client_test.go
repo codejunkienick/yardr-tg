@@ -876,6 +876,22 @@ func TestWidgetPassthroughSizeGuardAndSettings(t *testing.T) {
 	}
 }
 
+func TestSendPollPostsPollJSON(t *testing.T) {
+	f, c := newFake(t, func(r recorded, w http.ResponseWriter) { reply(w, 200, okMessage(9)) })
+	correct := 1
+	m, err := c.SendPoll(context.Background(), SendPollParams{ChatID: 42, Question: "Ship?",
+		Options: []InputPollOption{{Text: "Yes"}, {Text: "No"}}, Type: PollQuiz, CorrectOptionID: &correct,
+		Explanation: "why", MessageEffectID: "5104841245755180586"})
+	r := f.seen()[0]
+	opts := r.JSON["options"].([]any)
+	if err != nil || m.MessageID != 9 || r.Method != "sendPoll" || r.JSON["question"] != "Ship?" ||
+		len(opts) != 2 || opts[1].(map[string]any)["text"] != "No" || r.JSON["type"] != "quiz" ||
+		r.JSON["correct_option_id"] != 1.0 || r.JSON["explanation"] != "why" ||
+		r.JSON["is_anonymous"] != false || r.JSON["message_effect_id"] != "5104841245755180586" {
+		t.Fatalf("sendPoll %+v %v %v", m, err, r.JSON)
+	}
+}
+
 func TestSendRichMessagePassthroughAndGuard(t *testing.T) {
 	f, c := newFake(t, func(r recorded, w http.ResponseWriter) { reply(w, 200, okMessage(9)) })
 	rich := json.RawMessage(`{"blocks":[{"type":"table","future":1}]}`)

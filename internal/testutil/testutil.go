@@ -418,7 +418,7 @@ func (f *Telegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch method {
-	case "sendMessage", "sendPhoto", "sendVideo", "sendDocument", "sendWidget", "sendRichMessage":
+	case "sendMessage", "sendPhoto", "sendVideo", "sendDocument", "sendWidget", "sendRichMessage", "sendPoll":
 		f.next++
 		text := p.Text
 		if capStr, ok := c.Body["caption"].(string); ok && text == "" {

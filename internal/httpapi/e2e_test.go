@@ -893,3 +893,70 @@ func TestRichRoute(t *testing.T) {
 		t.Fatalf("foreign keyboard: %v", ans)
 	}
 }
+
+// /v1/poll sends a native poll once per key; effect names resolve to ids on
+// /v1/poll, /v1/send and /v1/rich, and unknown names are refused by field.
+func TestPollRouteAndEffects(t *testing.T) {
+	b := start(t)
+	opts := []any{"Yes", "No"}
+	code, ans := b.post(t, "/v1/poll", secret, map[string]any{"question": "Ship?", "options": opts, "key": "p1"})
+	body := b.called("sendPoll")
+	if code != 200 || ans["delivered"] != true || ans["message_id"] == nil || ans["conversation"] == nil || len(body) != 1 ||
+		body[0].Body["question"] != "Ship?" || body[0].Body["is_anonymous"] != false || body[0].Body["type"] != nil {
+		t.Fatalf("poll %d %v %v", code, ans, body)
+	}
+	if code, ans = b.post(t, "/v1/poll", secret, map[string]any{"question": "Ship?", "options": opts, "key": "p1"}); code != 200 ||
+		ans["delivered"] != true || len(b.called("sendPoll")) != 1 {
+		t.Fatalf("replayed key resent: %d %v", code, ans)
+	}
+	if _, ans = b.post(t, "/v1/poll", secret, map[string]any{"question": "Other?", "options": opts, "key": "p1"}); ans["reason"] != "idempotency_key_conflict" {
+		t.Fatalf("changed payload under one key: %v", ans)
+	}
+	quiz := map[string]any{"question": "2+2?", "options": []any{"3", "4"}, "key": "p2", "quiz": true,
+		"correct_option": 1, "explanation": "math", "effect": "fire", "open_period": 60, "silent": true}
+	if code, ans = b.post(t, "/v1/poll", secret, quiz); code != 200 || ans["delivered"] != true {
+		t.Fatalf("quiz: %d %v", code, ans)
+	}
+	q := b.called("sendPoll")[1].Body
+	if q["type"] != "quiz" || q["correct_option_id"] != 1.0 || q["explanation"] != "math" ||
+		q["message_effect_id"] != "5104841245755180586" || q["open_period"] != 60.0 || q["disable_notification"] != true {
+		t.Fatalf("quiz body %v", q)
+	}
+	for name, req := range map[string]map[string]any{
+		"no question":   {"options": opts, "key": "p3"},
+		"one option":    {"question": "q", "options": []any{"a"}, "key": "p3"},
+		"blank option":  {"question": "q", "options": []any{"a", " "}, "key": "p3"},
+		"quiz no key":   {"question": "q", "options": opts, "key": "p3", "quiz": true},
+		"bad correct":   {"question": "q", "options": opts, "key": "p3", "quiz": true, "correct_option": 2},
+		"correct plain": {"question": "q", "options": opts, "key": "p3", "correct_option": 0},
+		"quiz multi":    {"question": "q", "options": opts, "key": "p3", "quiz": true, "correct_option": 0, "multiple": true},
+		"bad period":    {"question": "q", "options": opts, "key": "p3", "open_period": 4},
+		"bad effect":    {"question": "q", "options": opts, "key": "p3", "effect": "sparkles"},
+	} {
+		if code, _ := b.post(t, "/v1/poll", secret, req); code != 400 {
+			t.Fatalf("%s: %d", name, code)
+		}
+	}
+	if len(b.called("sendPoll")) != 2 {
+		t.Fatal("refused poll reached Telegram")
+	}
+	if code, _ := b.post(t, "/v1/send", secret, map[string]any{"text": "hi", "key": "e1", "effect": "like"}); code != 200 ||
+		b.called("sendMessage")[0].Body["message_effect_id"] != "5107584321108051014" {
+		t.Fatal("send effect not resolved")
+	}
+	for name, req := range map[string]map[string]any{
+		"unknown": {"text": "hi", "key": "e2", "effect": "sparkles"},
+		"media":   {"key": "e3", "effect": "fire", "attachment": "/nonexistent.png"},
+	} {
+		if code, ans := b.post(t, "/v1/send", secret, req); code != 400 {
+			t.Fatalf("%s: %d %v", name, code, ans)
+		} else if s, _ := ans["error"].(string); strings.Contains(s, "sparkles") {
+			t.Fatalf("%s echoed the name: %v", name, ans)
+		}
+	}
+	rich := map[string]any{"blocks": []any{map[string]any{"type": "paragraph"}}}
+	if code, _ := b.post(t, "/v1/rich", secret, map[string]any{"rich_message": rich, "key": "e4", "effect": "heart"}); code != 200 ||
+		b.called("sendRichMessage")[0].Body["message_effect_id"] != "5159385139981059251" {
+		t.Fatal("rich effect not resolved")
+	}
+}

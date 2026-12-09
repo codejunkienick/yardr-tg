@@ -148,6 +148,12 @@ func (s *Server) apiSend(ctx context.Context, req request, keyHeader string) (an
 	if o.files, err = attachments(req); err != nil {
 		return nil, err
 	}
+	if o.effect, err = resolveEffect(req); err != nil {
+		return nil, err
+	}
+	if o.effect != "" && len(o.files) > 0 {
+		return nil, refuse("effect needs a text message")
+	}
 	if o.replaceMessageID > 0 {
 		switch {
 		case o.replyTo > 0:

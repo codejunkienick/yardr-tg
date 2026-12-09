@@ -52,6 +52,9 @@ func (s *Server) apiRich(ctx context.Context, req request, keyHeader string) (an
 	if p.ProtectContent, err = req.flag("protect_content"); err != nil {
 		return nil, err
 	}
+	if p.MessageEffectID, err = resolveEffect(req); err != nil {
+		return nil, err
+	}
 	tid, err := req.positive("message_thread_id")
 	if err != nil {
 		return nil, err
@@ -79,8 +82,12 @@ func (s *Server) apiRich(ctx context.Context, req request, keyHeader string) (an
 		}
 		p.ReplyMarkup = o.keyboard
 	}
-	fp := fingerprint(map[string]any{"conversation": conv, "rich": obj, "silent": p.DisableNotification,
-		"protect": p.ProtectContent, "keyboard": p.ReplyMarkup})
+	what := map[string]any{"conversation": conv, "rich": obj, "silent": p.DisableNotification,
+		"protect": p.ProtectContent, "keyboard": p.ReplyMarkup}
+	if p.MessageEffectID != "" {
+		what["effect"] = p.MessageEffectID
+	}
+	fp := fingerprint(what)
 	d, reserved, err := s.st.ReserveDeliveryIn(ctx, key, fp, conv, s.now())
 	if errors.Is(err, store.ErrFingerprintMismatch) {
 		return receipt{Conversation: conv, Reason: "idempotency_key_conflict", FailureKind: permanent}, nil

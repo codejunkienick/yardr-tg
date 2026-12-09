@@ -61,7 +61,8 @@ type outbound struct {
 	format      string // plain, html or markdown
 	fallback    string // auto format's reason the text went plain
 	silent      bool
-	notice      bool // a plain /v1/tell, whose prefix is presentation only
+	effect      string // a resolved message_effect_id, "" when none
+	notice      bool   // a plain /v1/tell, whose prefix is presentation only
 	mirror      bool // a yardmail or peermail part
 	textOptions      bool
 	replyTo          int64
@@ -143,6 +144,9 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 	}
 	if o.replaceMessageID > 0 {
 		what["replace_message_id"] = o.replaceMessageID
+	}
+	if o.effect != "" { // so a key saved before effects keeps its fingerprint
+		what["effect"] = o.effect
 	}
 	fp := fingerprint(what)
 	if needsKeyboard {
@@ -373,7 +377,8 @@ func (s *Server) telegram(ctx context.Context, o outbound, body string, files []
 	case 0:
 		m, err := s.bot.SendMessage(ctx, tg.SendMessageParams{ChatID: chat, MessageThreadID: thread, Text: body,
 			ParseMode: parse, LinkPreviewOptions: &tg.LinkPreviewOptions{IsDisabled: true},
-			DisableNotification: o.silent, ReplyParameters: reply, PlainFallback: true, ReplyMarkup: o.keyboard})
+			DisableNotification: o.silent, ReplyParameters: reply, PlainFallback: true, ReplyMarkup: o.keyboard,
+			MessageEffectID: o.effect})
 		if err != nil {
 			return nil, "", err
 		}

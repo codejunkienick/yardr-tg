@@ -238,6 +238,7 @@ type SendMessageParams struct {
 	DisableNotification bool                  `json:"disable_notification,omitempty"`
 	ReplyParameters     *ReplyParameters      `json:"reply_parameters,omitempty"`
 	ReplyMarkup         *InlineKeyboardMarkup `json:"reply_markup,omitempty"`
+	MessageEffectID     string                `json:"message_effect_id,omitempty"`
 	// PlainFallback opts in to one plain-text resend of the visible text when
 	// Telegram refuses the markup ("can't parse entities").
 	PlainFallback bool `json:"-"`

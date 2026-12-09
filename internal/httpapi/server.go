@@ -147,7 +147,7 @@ func (s *Server) Handler() http.Handler {
 		"/v1/checklist": s.apiChecklist, "/v1/checklist-edit": s.apiChecklistEdit, "/v1/carousel": s.apiCarousel,
 		"/v1/react": s.apiReact, "/v1/pin": s.apiPin, "/v1/unpin": s.apiUnpin, "/v1/ask-close": s.apiAskClose,
 		"/v1/card": s.apiCard, "/v1/run-ask": s.apiAskCard, "/v1/ask-card": s.apiAskCard,
-		"/v1/siding-card": s.apiSidingCard, "/v1/widget": s.apiWidget, "/v1/rich": s.apiRich, "/v1/widget/data": s.apiWidgetData,
+		"/v1/siding-card": s.apiSidingCard, "/v1/widget": s.apiWidget, "/v1/rich": s.apiRich, "/v1/poll": s.apiPoll, "/v1/widget/data": s.apiWidgetData,
 		"/v1/topic-create": s.apiTopicCreate, "/v1/topic-delete": s.apiTopicDelete,
 	}
 	gets := map[string]bool{"/v1/posted": true, "/v1/read": true}
