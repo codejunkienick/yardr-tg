@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -19,19 +20,23 @@ import (
 
 // Resolve's refusals, worded as the Python bridge's.
 var (
-	ErrUnresolved = errors.New("conversation ID is not the paired private chat or a configured topic")
-	ErrNoTopic    = errors.New("topic is not configured, created or served")
+	ErrUnresolved   = errors.New("conversation ID is not the paired private chat or a configured topic")
+	ErrNoTopic      = errors.New("topic is not configured, created or served")
+	ErrTopicDeleted = errors.New("topic has been deleted")
+	ErrNotDynamic   = errors.New("topic must be a served dynamic topic")
 )
 
 // Topics maps the paired chat's forum topics: configured [[topic]] tables
-// created once and recorded by name, and, with [topics] auto, topics the
-// user creates, recorded by thread id with their Telegram name.
+// created once and recorded by name, and dynamic topics recorded by thread ID.
 type Topics struct {
 	cfg *config.Config
 	bot *tg.Client
 	st  *store.Store
 	log *slog.Logger
 	now func() time.Time
+
+	// Keep poll discovery behind the bridge's topic mutations.
+	mu sync.Mutex
 }
 
 // NewTopics is the topic map of cfg's chat over st; bot may be nil for a
@@ -71,6 +76,11 @@ func (t *Topics) route(ctx context.Context, thread int64) (Route, error) {
 	if err != nil {
 		return Route{}, err
 	}
+	for _, row := range rows {
+		if row.ThreadID == thread && row.Deleted {
+			return Route{}, ErrTopicDeleted
+		}
+	}
 	for _, rt := range t.served(rows) {
 		if rt.Thread == thread {
 			rt.Prefix = "[topic: " + rt.Topic + "]\n"
@@ -84,17 +94,19 @@ func (t *Topics) route(ctx context.Context, thread int64) (Route, error) {
 }
 
 // served are the topics a send may name: every configured topic recorded
-// and, with auto on, every auto topic under its display name.
+// and dynamic topics under their display names.
 func (t *Topics) served(rows []store.Topic) []Route {
 	var out []Route
 	var autos []store.Topic
 	for _, row := range rows {
 		switch {
+		case row.Deleted:
+			continue
 		case row.Kind == store.TopicConfigured && t.cfg.TopicByName(row.Name) != nil:
 			c := t.cfg.TopicByName(row.Name)
 			out = append(out, Route{Conversation: yard.Conversation(t.cfg.Bot.ChatID, row.ThreadID),
 				Thread: row.ThreadID, Topic: c.Name, Crew: c.Crew})
-		case row.Kind == store.TopicAuto && t.auto():
+		case row.Kind == store.TopicAuto && (row.OnDemand || t.auto()):
 			autos = append(autos, row)
 		}
 	}
@@ -153,6 +165,55 @@ func (t *Topics) Resolve(ctx context.Context, topic, conversation string) (Route
 	return Route{}, ErrUnresolved
 }
 
+// Create adds an explicitly served topic in the paired chat.
+func (t *Topics) Create(ctx context.Context, p tg.CreateForumTopicParams, crew string) (Route, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	p.ChatID = t.cfg.Bot.ChatID
+	if crew == "" {
+		crew = t.cfg.Crew
+	}
+	ft, err := t.bot.CreateForumTopic(ctx, p)
+	if err != nil || ft.MessageThreadID <= 0 || ft.Name == "" {
+		return Route{}, errors.New("Telegram topic creation unconfirmed")
+	}
+	// Finish recording a confirmed mutation even if the caller disconnected.
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := t.st.RecordOnDemandTopic(save, ft.MessageThreadID, ft.Name, crew, t.now()); err != nil {
+		return Route{}, err
+	}
+	return Route{Thread: ft.MessageThreadID, Topic: ft.Name, Crew: crew,
+		Conversation: yard.Conversation(p.ChatID, ft.MessageThreadID)}, nil
+}
+
+// Delete removes a served dynamic topic. Keep its thread ID so late Telegram
+// updates cannot recreate the route or fall back to the main conversation.
+func (t *Topics) Delete(ctx context.Context, topic, conversation string, threadID int64) (int64, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if threadID > 0 {
+		conversation = yard.Conversation(t.cfg.Bot.ChatID, threadID)
+	}
+	rt, err := t.Resolve(ctx, topic, conversation)
+	if err != nil {
+		return 0, err
+	}
+	row, ok, err := t.st.TopicByThread(ctx, rt.Thread)
+	if err != nil {
+		return 0, err
+	}
+	if !ok || row.Kind != store.TopicAuto {
+		return 0, ErrNotDynamic
+	}
+	if err := t.bot.DeleteForumTopic(ctx, t.cfg.Bot.ChatID, rt.Thread); err != nil {
+		return 0, errors.New("Telegram topic deletion unconfirmed")
+	}
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return rt.Thread, t.st.MarkTopicDeleted(save, rt.Thread, t.now())
+}
+
 // autoNames are the auto topics' display names: Telegram's name with [, ]
 // and | and control characters made spaces, "thread <id>" when empty, and
 // " #<id>" on every name that meets a configured or another auto name
@@ -175,7 +236,7 @@ func autoNames(rows []store.Topic, configured []config.Topic) map[int64]string {
 		}
 		names[row.ThreadID] = n
 	}
-	taken := map[string]bool{}
+	taken := map[string]bool{"general": true}
 	for _, c := range configured {
 		taken[strings.ToLower(c.Name)] = true
 	}
@@ -197,17 +258,22 @@ func autoNames(rows []store.Topic, configured []config.Topic) map[int64]string {
 	}
 }
 
-// observe records what a topic message says of its thread, with auto on:
-// a thread first seen becomes an auto topic (a configured one never), and
+// observe records what a topic message says of its thread. With auto on,
+// a thread first seen becomes an auto topic, and
 // forum_topic_created (on the message or its root) names it once,
 // forum_topic_edited renames it.
 func (t *Topics) observe(ctx context.Context, thread int64, m *tg.Message, in inbound) error {
-	if !t.auto() {
-		return nil
-	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	row, ok, err := t.st.TopicByThread(ctx, thread)
-	if err != nil || (ok && row.Kind != store.TopicAuto) {
+	if err != nil {
 		return err
+	}
+	if row.Deleted {
+		return ErrTopicDeleted
+	}
+	if (ok && row.Kind != store.TopicAuto) || (!t.auto() && !row.OnDemand) {
+		return nil
 	}
 	now := t.now()
 	if in.Edited != nil {

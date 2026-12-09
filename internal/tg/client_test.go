@@ -179,6 +179,7 @@ func TestEveryMethodHitsItsEndpoint(t *testing.T) {
 		c.AnswerCallbackQuery(ctx, AnswerCallbackQueryParams{CallbackQueryID: "q", Text: "ok"}),
 		c.SetMyCommands(ctx, SetMyCommandsParams{Commands: []BotCommand{{Command: "yard", Description: "Yard"}}}),
 		c.EditForumTopic(ctx, EditForumTopicParams{ChatID: 42, MessageThreadID: 55, Name: "ops2", IconCustomEmojiID: &icon}),
+		c.DeleteForumTopic(ctx, 42, 55),
 	} {
 		if err != nil {
 			t.Fatal(err)
@@ -186,7 +187,7 @@ func TestEveryMethodHitsItsEndpoint(t *testing.T) {
 	}
 	want := []string{"getMe", "getFile", "createForumTopic", "editMessageReplyMarkup", "deleteMessage",
 		"setMessageReaction", "setMessageReaction", "pinChatMessage", "unpinChatMessage", "sendChatAction", "sendMessageDraft",
-		"answerCallbackQuery", "setMyCommands", "editForumTopic"}
+		"answerCallbackQuery", "setMyCommands", "editForumTopic", "deleteForumTopic"}
 	calls := f.seen()
 	for i, m := range want {
 		if calls[i].Method != m {
@@ -207,6 +208,9 @@ func TestEveryMethodHitsItsEndpoint(t *testing.T) {
 	}
 	if v, ok := calls[13].JSON["icon_custom_emoji_id"]; !ok || v != "" {
 		t.Fatalf("editForumTopic must send an explicit empty icon to clear it: %+v", calls[12].JSON)
+	}
+	if d := calls[14].JSON; d["chat_id"] != 42.0 || d["message_thread_id"] != 55.0 {
+		t.Fatalf("deleteForumTopic %+v", d)
 	}
 	if _, ok := calls[3].JSON["reply_markup"]; ok {
 		t.Fatalf("removing a keyboard sent one: %+v", calls[3].JSON)

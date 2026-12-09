@@ -189,7 +189,7 @@ func (r *Relay) deliverChecklistBatch(ctx context.Context, b store.ChecklistBatc
 		return err
 	}
 	rt, err := r.topics.route(ctx, b.ThreadID)
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrTopicDeleted) {
 		return err
 	}
 	// A removed topic no longer has an agent destination for this checklist.

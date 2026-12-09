@@ -382,10 +382,17 @@ func (r *Relay) callback(ctx context.Context, update int64, q *tg.CallbackQuery)
 		return r.checklistTap(ctx, q)
 	case strings.HasPrefix(q.Data, config.CarouselCallbackPrefix):
 		if err := r.carouselTap(ctx, q); err != nil {
+			if errors.Is(err, ErrTopicDeleted) {
+				r.answer(ctx, q, "", false)
+				return nil
+			}
 			return fmt.Errorf("carousel tap not relayed: %w", err)
 		}
 	case strings.HasPrefix(q.Data, AskPrefix) || strings.HasPrefix(q.Data, ActPrefix):
 		if err := r.agentTap(ctx, update, q); err != nil {
+			if errors.Is(err, ErrTopicDeleted) {
+				return nil
+			}
 			return fmt.Errorf("agent tap not relayed: %w", err) // held: the tap is taken again
 		}
 	case command != nil:
@@ -454,7 +461,9 @@ func (r *Relay) message(ctx context.Context, update int64, m *tg.Message) error 
 	}
 	thread := topicThread(m)
 	if thread > 0 {
-		if err := r.topics.observe(ctx, thread, m, extra); err != nil {
+		if err := r.topics.observe(ctx, thread, m, extra); errors.Is(err, ErrTopicDeleted) {
+			return nil
+		} else if err != nil {
 			return err
 		}
 	}
@@ -525,6 +534,9 @@ func (r *Relay) message(ctx context.Context, update int64, m *tg.Message) error 
 		quote = media.CleanLine(quoteDelimiters.Replace(*extra.Quote.Text), quoteMax)
 	}
 	route, err := r.topics.route(ctx, thread)
+	if errors.Is(err, ErrTopicDeleted) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -576,6 +588,9 @@ func (r *Relay) replyExcerpt(ctx context.Context, conversation, id string, paren
 // conversation of the thread the note was written in.
 func (r *Relay) RelayTranscript(ctx context.Context, t media.Transcript) error {
 	route, err := r.topics.route(ctx, t.ThreadID)
+	if errors.Is(err, ErrTopicDeleted) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

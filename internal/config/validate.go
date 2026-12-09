@@ -319,6 +319,9 @@ func (c *Config) validateCommands(home string) error {
 	return nil
 }
 
+// ValidCrewName reports whether a name has the syntax of a routing crew.
+func ValidCrewName(name string) bool { return nameRE.MatchString(name) }
+
 func (c *Config) validateTopics() error {
 	if len(c.Topic) > 50 {
 		return fail("more than 50 [[topic]] tables")
@@ -346,7 +349,7 @@ func (c *Config) validateTopics() error {
 			return fail("topic entry %d: name repeats topic entry %d (names differ in more than case)", i+1, prev)
 		}
 		seen[fold] = i + 1
-		if t.Crew = def(t.Crew, c.Crew); !nameRE.MatchString(t.Crew) {
+		if t.Crew = def(t.Crew, c.Crew); !ValidCrewName(t.Crew) {
 			return fail("topic entry %d: crew is missing or malformed", i+1)
 		}
 	}

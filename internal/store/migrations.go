@@ -273,6 +273,13 @@ var migrations = []migration{{
 		`CREATE INDEX carousels_updated ON carousels (updated_at)`,
 		`CREATE INDEX carousels_message ON carousels (message_id)`,
 	},
+}, {
+	version: 9,
+	name:    "dynamic topic lifecycle",
+	stmts: []string{
+		`ALTER TABLE topics ADD COLUMN on_demand INTEGER NOT NULL DEFAULT 0 CHECK (on_demand IN (0, 1))`,
+		`ALTER TABLE topics ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1))`,
+	},
 }}
 
 // foldTopic is the key configured topic names match and conflict by.

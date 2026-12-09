@@ -1,0 +1,25 @@
+  topic_create:
+    kind: update
+    about: Create a Telegram topic and return its conversation for replies
+    params:
+      name: { type: string, max: 128 }
+      icon_color: { type: int, optional: true }
+      icon_custom_emoji_id: { type: string, optional: true }
+      crew: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$', optional: true }
+    request:
+      method: POST
+      path: /v1/topic-create
+      body: { name: "{name}", icon_color: "{icon_color}", icon_custom_emoji_id: "{icon_custom_emoji_id}", crew: "{crew}" }
+    answer: { select: [created, name, thread_id, conversation] }
+  topic_delete:
+    kind: update
+    about: Delete a served dynamic Telegram topic and all its messages using exactly one selector
+    params:
+      topic: { type: string, optional: true }
+      thread_id: { type: int, optional: true }
+      conversation: { type: string, pattern: '^[1-9][0-9]*:topic:[1-9][0-9]*$', optional: true }
+    request:
+      method: POST
+      path: /v1/topic-delete
+      body: { topic: "{topic}", thread_id: "{thread_id}", conversation: "{conversation}" }
+    answer: { select: [deleted, thread_id] }

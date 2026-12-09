@@ -415,17 +415,20 @@ type Topic struct {
 	Kind         string
 	Crew         string
 	NameImplicit bool
+	OnDemand     bool
+	Deleted      bool
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
 }
 
 const topicCols = `thread_id, name, kind, crew, name_implicit, created_at, updated_at`
+const topicFields = topicCols + `, on_demand, deleted`
 
 func scanTopic(row interface{ Scan(...any) error }) (Topic, error) {
 	var t Topic
 	var name sql.NullString
 	var created, updated int64
-	err := row.Scan(&t.ThreadID, &name, &t.Kind, &t.Crew, &t.NameImplicit, &created, &updated)
+	err := row.Scan(&t.ThreadID, &name, &t.Kind, &t.Crew, &t.NameImplicit, &created, &updated, &t.OnDemand, &t.Deleted)
 	t.Name, t.CreatedAt, t.UpdatedAt = name.String, fromMS(created), fromMS(updated)
 	return t, err
 }
@@ -439,14 +442,14 @@ func (s *Store) RecordTopic(ctx context.Context, name string, threadID int64, cr
 	}
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		fold := foldTopic(name)
-		held, err := scanTopic(tx.QueryRowContext(ctx, `SELECT `+topicCols+` FROM topics
+		held, err := scanTopic(tx.QueryRowContext(ctx, `SELECT `+topicFields+` FROM topics
 			WHERE kind = 'configured' AND name_fold = ?`, fold))
 		if err == nil && held.ThreadID != threadID {
 			return ErrTopicNameTaken
 		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		other, err := scanTopic(tx.QueryRowContext(ctx, `SELECT `+topicCols+` FROM topics WHERE thread_id = ?`, threadID))
+		other, err := scanTopic(tx.QueryRowContext(ctx, `SELECT `+topicFields+` FROM topics WHERE thread_id = ?`, threadID))
 		if err == nil && (other.Kind != TopicConfigured || foldTopic(other.Name) != fold) {
 			return ErrThreadTaken
 		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -457,6 +460,31 @@ func (s *Store) RecordTopic(ctx context.Context, name string, threadID int64, cr
 			threadID, name, crew, ms(now), ms(now), fold)
 		return err
 	})
+}
+
+// RecordOnDemandTopic registers a topic created via the bridge, claiming any
+// auto-discovery row for the same thread.
+func (s *Store) RecordOnDemandTopic(ctx context.Context, threadID int64, name, crew string, now time.Time) error {
+	res, err := s.db.ExecContext(ctx, `INSERT INTO topics (`+topicCols+`, on_demand)
+		VALUES (?, ?, 'auto', ?, 0, ?, ?, 1)
+		ON CONFLICT(thread_id) DO UPDATE SET name = excluded.name, crew = excluded.crew,
+			name_implicit = 0, on_demand = 1, updated_at = excluded.updated_at
+		WHERE kind = 'auto' AND on_demand = 0 AND deleted = 0`, threadID, name, crew, ms(now), ms(now))
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return ErrThreadTaken
+	}
+	return err
+}
+
+// MarkTopicDeleted keeps a tombstone for late updates to a deleted thread.
+func (s *Store) MarkTopicDeleted(ctx context.Context, threadID int64, now time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE topics SET deleted = 1, updated_at = ? WHERE thread_id = ? AND kind = 'auto'`,
+		ms(now), threadID)
+	return err
 }
 
 // AddAutoTopic records a topic the user created, once; true when this call
@@ -477,7 +505,7 @@ func (s *Store) AddAutoTopic(ctx context.Context, threadID int64, crew string, n
 // SetAutoTopicName sets an auto topic's Telegram name; with unnamedOnly only
 // while it has none. False when no row changed.
 func (s *Store) SetAutoTopicName(ctx context.Context, threadID int64, name string, implicit, unnamedOnly bool, now time.Time) (bool, error) {
-	q := `UPDATE topics SET name = ?, name_implicit = ?, updated_at = ? WHERE thread_id = ? AND kind = 'auto'`
+	q := `UPDATE topics SET name = ?, name_implicit = ?, updated_at = ? WHERE thread_id = ? AND kind = 'auto' AND deleted = 0`
 	if unnamedOnly {
 		q += ` AND name IS NULL`
 	}
@@ -491,14 +519,14 @@ func (s *Store) SetAutoTopicName(ctx context.Context, threadID int64, name strin
 
 // TopicByThread is the topic of a thread id.
 func (s *Store) TopicByThread(ctx context.Context, threadID int64) (Topic, bool, error) {
-	t, err := scanTopic(s.db.QueryRowContext(ctx, `SELECT `+topicCols+` FROM topics WHERE thread_id = ?`, threadID))
+	t, err := scanTopic(s.db.QueryRowContext(ctx, `SELECT `+topicFields+` FROM topics WHERE thread_id = ?`, threadID))
 	ok, err := found(err)
 	return t, ok, err
 }
 
 // ConfiguredTopic is the configured topic of a name, ignoring case.
 func (s *Store) ConfiguredTopic(ctx context.Context, name string) (Topic, bool, error) {
-	t, err := scanTopic(s.db.QueryRowContext(ctx, `SELECT `+topicCols+` FROM topics
+	t, err := scanTopic(s.db.QueryRowContext(ctx, `SELECT `+topicFields+` FROM topics
 		WHERE kind = 'configured' AND name_fold = ?`, foldTopic(name)))
 	ok, err := found(err)
 	return t, ok, err
@@ -506,7 +534,7 @@ func (s *Store) ConfiguredTopic(ctx context.Context, name string) (Topic, bool, 
 
 // Topics lists every topic by thread id.
 func (s *Store) Topics(ctx context.Context) ([]Topic, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+topicCols+` FROM topics ORDER BY thread_id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+topicFields+` FROM topics ORDER BY thread_id`)
 	if err != nil {
 		return nil, err
 	}

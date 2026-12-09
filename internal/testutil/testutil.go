@@ -487,7 +487,7 @@ func (f *Telegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			m.Text, m.Keyboard = p.Text, kb
 			JSON(w, 200, sent(m.ID))
 		}
-	case "setMessageReaction":
+	case "setMessageReaction", "deleteForumTopic":
 		JSON(w, 200, map[string]any{"ok": true, "result": true})
 	case "createForumTopic":
 		JSON(w, 200, map[string]any{"ok": true, "result": map[string]any{"message_thread_id": 77, "name": c.Body["name"]}})

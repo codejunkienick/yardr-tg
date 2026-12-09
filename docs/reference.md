@@ -77,11 +77,31 @@ yardr-tg react --settings "$S" --reaction done
 | `/v1/send`, `/v1/tell` | `POST` |
 | `/v1/checklist`, `/v1/checklist-edit` | `POST` |
 | `/v1/carousel` | `POST` |
+| `/v1/topic-create`, `/v1/topic-delete` | `POST` |
 | `/v1/posted`, `/v1/read` | `GET` or `POST` |
 | `/v1/react`, `/v1/pin`, `/v1/unpin` | `POST` |
 | `/v1/ask-close`, `/v1/card`, `/v1/run-ask`, `/v1/ask-card`, `/v1/siding-card` | `POST` |
 
 Statuses: `200` answered, `400` refused before anything was sent, `403` bad credential, `503` with `Retry-After` for a tell safe to retry, `500` "delivery unconfirmed".
+
+### Dynamic topics
+
+`POST /v1/topic-create` takes a `name` of 1–128 characters, optional Telegram
+`icon_color` and `icon_custom_emoji_id`, and an optional `crew` that defaults
+to the bridge's crew. It returns
+`{"created":true,"name":"Build","thread_id":77,"conversation":"1001:topic:77"}`.
+The bridge routes the topic immediately, including when `[topics].auto` is
+disabled. Use the returned `conversation` for replies when names repeat or
+the bridge normalizes a name. Each successful create makes a new topic.
+
+`POST /v1/topic-delete` takes exactly one selector, either the served
+`topic` name, positive `thread_id`, or `conversation` returned by creation.
+It deletes the served dynamic topic and its Telegram messages and returns
+`{"deleted":true,"thread_id":77}`. Configured topics and the main
+conversation are outside this route's scope.
+
+The [yardr source call definitions](tgbridge-topic-calls.yaml) fit under
+`calls:` in the `tgbridge` source pack.
 
 ### In-place replacement on `/v1/send`
 

@@ -597,6 +597,20 @@ func (c *Client) CreateForumTopic(ctx context.Context, p CreateForumTopicParams)
 	return &t, nil
 }
 
+// DeleteForumTopic deletes a topic and its messages.
+func (c *Client) DeleteForumTopic(ctx context.Context, chatID, messageThreadID int64) error {
+	var deleted bool
+	if err := c.post(ctx, "deleteForumTopic", map[string]int64{
+		"chat_id": chatID, "message_thread_id": messageThreadID,
+	}, &deleted); err != nil {
+		return err
+	}
+	if !deleted {
+		return errors.New("deleteForumTopic: result did not confirm deletion")
+	}
+	return nil
+}
+
 // EditForumTopic renames a topic or changes its icon.
 func (c *Client) EditForumTopic(ctx context.Context, p EditForumTopicParams) error {
 	return c.post(ctx, "editForumTopic", p, nil)

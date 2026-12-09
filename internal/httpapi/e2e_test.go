@@ -659,6 +659,72 @@ func TestTopicRouting(t *testing.T) {
 	if c, _ := b.post(t, "/v1/send", secret, map[string]any{"text": "x", "key": "t2", "conversation": "1001:topic:99"}); c != 400 {
 		t.Fatalf("send to an unserved thread: %d", c)
 	}
+	if c, _ := b.post(t, "/v1/topic-delete", secret, map[string]any{"topic": "Ops"}); c != 400 || len(b.called("deleteForumTopic")) != 0 {
+		t.Fatalf("delete configured topic: %d", c)
+	}
+}
+
+func TestDynamicTopicLifecycle(t *testing.T) {
+	const create, remove, conv = "/v1/topic-create", "/v1/topic-delete", "1001:topic:77"
+	for i, selector := range []map[string]any{{"topic": "dialog"}, {"thread_id": 77}, {"conversation": conv}} {
+		settings := `read = "✍"`
+		if i == 2 {
+			settings += "\n[topics]\nauto = true"
+		}
+		b := startWith(t, settings)
+		req := map[string]any{"name": "Dialog", "icon_color": 7322096, "icon_custom_emoji_id": "123"}
+		crew := b.cfg.Crew
+		if i == 0 {
+			crew, req["crew"] = "clerk", "clerk"
+		}
+		if code, _ := b.post(t, create, "", req); code != 403 {
+			t.Fatalf("unauthorized create = %d", code)
+		}
+		code, ans := b.post(t, create, secret, req)
+		if code != 200 || !reflect.DeepEqual(ans, map[string]any{"created": true, "name": "Dialog", "thread_id": 77.0, "conversation": conv}) {
+			t.Fatalf("create: %d %v", code, ans)
+		}
+		if calls := b.called("createForumTopic"); len(calls) != 1 || calls[0].Body["icon_color"] != 7322096.0 || calls[0].Body["icon_custom_emoji_id"] != "123" {
+			t.Fatalf("create calls: %v", calls)
+		}
+		send := map[string]any{"text": "reply", "conversation": conv, "key": "dialog"}
+		if code, ans := b.post(t, "/v1/send", secret, send); code != 200 || ans["conversation"] != conv {
+			t.Fatalf("send: %d %v", code, ans)
+		}
+		if sent := b.called("sendMessage"); len(sent) != 1 || sent[0].Body["message_thread_id"] != 77.0 {
+			t.Fatalf("send calls: %v", sent)
+		}
+		fields := map[string]any{"is_topic_message": true, "message_thread_id": 77}
+		b.tg.Updates <- []map[string]any{message(30, 40, "hello", fields)}
+		b.drained(t, 30)
+		if h := b.called("hook"); len(h) != 1 || h[0].Body["conversation"] != conv || h[0].Body["topic"] != "Dialog" {
+			t.Fatalf("inbound calls: %v", h)
+		}
+		if row, ok, err := b.st.ReadStateOf(t.Context(), 40); err != nil || !ok || row.Crew != crew {
+			t.Fatalf("inbound crew: %+v %t %v", row, ok, err)
+		}
+		if code, _ := b.post(t, remove, secret, map[string]any{"conversation": "1002:topic:77"}); code != 400 {
+			t.Fatalf("delete foreign topic = %d", code)
+		}
+		if i == 0 {
+			b.tg.Refuse.Store(true)
+			code, _ := b.post(t, remove, secret, selector)
+			b.tg.Refuse.Store(false)
+			if row, ok, err := b.st.TopicByThread(t.Context(), 77); code != 500 || err != nil || !ok || row.Deleted {
+				t.Fatalf("refused deletion changed registry: %d %+v %t %v", code, row, ok, err)
+			}
+		}
+		code, ans = b.post(t, remove, secret, selector)
+		if code != 200 || !reflect.DeepEqual(ans, map[string]any{"deleted": true, "thread_id": 77.0}) || len(b.called("deleteForumTopic")) != 1 {
+			t.Fatalf("delete by %v: %d %v", selector, code, ans)
+		}
+		b.tg.Updates <- []map[string]any{message(31, 41, "late update", fields)}
+		b.drained(t, 31)
+		send["key"] = "deleted-dialog"
+		if code, _ := b.post(t, "/v1/send", secret, send); code != 400 || len(b.called("hook")) != 1 {
+			t.Fatalf("deleted route: send = %d, inbound calls = %d", code, len(b.called("hook")))
+		}
+	}
 }
 
 // While the crew works, typing shows; a message left unread past
