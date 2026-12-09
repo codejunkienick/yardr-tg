@@ -100,8 +100,8 @@ It deletes the served dynamic topic and its Telegram messages and returns
 `{"deleted":true,"thread_id":77}`. Configured topics and the main
 conversation are outside this route's scope.
 
-The [yardr source call definitions](tgbridge-topic-calls.yaml) fit under
-`calls:` in the `tgbridge` source pack.
+The `yardr-tg init` connector template ships both calls under `calls:`
+(see `renderSourceDeclaration` in `cmd/yardr-tg/init_assets.go`).
 
 ### In-place replacement on `/v1/send`
 

@@ -1,6 +1,6 @@
 ---
 name: telegram-formatting
-description: Send and format Telegram messages through the yard's bridge (replies, posts, topics, reactions, pins, delivery receipts, HTML/Markdown gotchas). Use before sending a Telegram message or reply; use telegram-run-asks for native --run approval cards.
+description: Send and format Telegram messages through the yard's bridge (replies, posts, topics, rich messages, polls, reactions, pins, effects, delivery receipts, HTML/Markdown gotchas). Use before sending a Telegram message or reply; use telegram-run-asks for native --run approval cards.
 ---
 
 # Telegram formatting & sending
@@ -39,6 +39,56 @@ yardr call <source> send text="$(cat body.html)" format=html topic=<name> --json
 - Escape `&`, `<`, `>` as `&amp;`, `&lt;`, `&gt;` in all text (including `<placeholders>`, shell `&&`, and URLs); bridge refuses unescaped chars or disallowed tags/nesting (`html_text_not_escaped`, `html_tag_not_allowed`, `html_nesting_not_allowed`).
 - Supported extras: `<blockquote expandable>` (put long logs/details here), `<tg-spoiler>`. Limits: 4096 visible UTF-16 units for messages, 1024 for captions. Link previews are off.
 - Put copyable terminal commands or forwardable text in a standalone `<pre>`-only message so it copies cleanly.
+
+## Rich messages
+
+Send Bot API rich content (tables, collapsible sections, inline media) through `rich`:
+
+```sh
+yardr call <source> rich rich_message='{"markdown": "# Title\n\n- one\n- two"}' --json
+yardr call <source> rich rich_message='{"html": "<b>Done</b><details><summary>log</summary>...</details>"}' --json
+```
+
+Local files ride along as named uploads referenced with `attach://`, then shown inline:
+
+```sh
+yardr call <source> rich \
+  rich_message='{"media": [{"id": "shot", "media": {"type": "photo", "media": "attach://shot"}}], "markdown": "![shot](tg://photo?id=shot)"}' \
+  attachments='{"shot": "/abs/path/shot.png"}' --json
+```
+
+- Media `type` is `photo`, `video`, `document` or `audio`; `attachments` maps 1–10 names to absolute paths. Reference uploads inline as `tg://photo|video|document|audio?id=<id>` inside `markdown` (`![shot](tg://photo?id=shot)`) or `html` (`<img src="tg://photo?id=shot"/>`).
+- Ideas (non-limiting): structured summaries and tables, visual reports with inline screenshots or PDFs, option comparisons with collapsible `<details>` sections, multi-image galleries.
+- Routing (`topic`/`conversation`), `silent`, `key`, `keyboard` and `effect` work as on `send`.
+
+## Message effects
+
+```sh
+yardr call <source> send text="Shipped" effect=fire --json
+```
+
+- `effect` is `fire`, `party`/`confetti`, `heart`, `thumbs_up`/`like`, `thumbs_down`/`dislike`, `poop`, or a raw numeric Telegram effect id. Also accepted on `rich` and `poll`.
+- Effects land in private chats only, need a text message (no attachments on `send`), and must be omitted on edits (`replace_message_id`).
+
+## Dynamic topics
+
+```sh
+yardr call <source> topic_create name="Build 42" --json
+yardr call <source> topic_delete topic="Build 42" --json
+```
+
+- `topic_create` takes `name` (1–128 chars) plus optional `icon_color` (RGB int), `icon_custom_emoji_id` and `crew`; it returns `thread_id` and `conversation` — use `conversation` for replies.
+- `topic_delete` takes exactly one of `topic`, `thread_id` or `conversation`, and deletes served dynamic topics only (never configured topics or the main chat).
+
+## Polls
+
+```sh
+yardr call <source> poll question="Ship today?" options='["Yes", "No"]' --json
+yardr call <source> poll question="2+2?" options='["3", "4"]' quiz=true correct_option=1 --json
+```
+
+- `options` is a JSON array of 2–12 non-empty strings. `multiple` allows several answers (regular polls only); `quiz` needs `correct_option` (0-based index into `options`).
+- `anonymous`, `explanation` (quiz only), `open_period` (5–600 s), `silent` and `effect` are optional; routing and `key` work as on `send`.
 
 ## Reactions
 
