@@ -894,6 +894,55 @@ func TestRichRoute(t *testing.T) {
 	}
 }
 
+// /v1/rich uploads local files as attach:// parts through the /v1/send path
+// policy, and the attachments are part of the key's fingerprint.
+func TestRichAttachments(t *testing.T) {
+	b := start(t)
+	png := filepath.Join(t.TempDir(), "s.png")
+	if err := os.WriteFile(png, []byte("PNG"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rich := map[string]any{"blocks": []any{map[string]any{"image": "attach://shot"}}}
+	req := map[string]any{"rich_message": rich, "key": "a1", "attachments": map[string]any{"shot": png}}
+	if code, ans := b.post(t, "/v1/rich", secret, req); code != 200 || ans["delivered"] != true {
+		t.Fatalf("upload: %d %v", code, ans)
+	}
+	call := b.called("sendRichMessage")[0]
+	if call.Body["shot"] != "PNG" || !strings.Contains(call.Body["rich_message"].(string), "attach://shot") {
+		t.Fatalf("form %v", call.Body)
+	}
+	req["attachments"] = `{"shot":"` + png + `"}`
+	if _, ans := b.post(t, "/v1/rich", secret, req); ans["delivered"] != true || len(b.called("sendRichMessage")) != 1 {
+		t.Fatalf("replay: %v", ans)
+	}
+	req["attachments"] = map[string]any{"other": png}
+	if _, ans := b.post(t, "/v1/rich", secret, req); ans["reason"] != "idempotency_key_conflict" {
+		t.Fatalf("changed attachments under one key: %v", ans)
+	}
+	req["key"] = "a2"
+	req["attachments"] = map[string]any{"shot": b.cfg.Path}
+	if _, ans := b.post(t, "/v1/rich", secret, req); ans["reason"] != "attachment_path_is_a_bridge_credential" {
+		t.Fatalf("protected path: %v", ans)
+	}
+	for name, v := range map[string]any{"list": []any{png}, "empty": map[string]any{}, "reserved": map[string]any{"chat_id": png},
+		"bad name": map[string]any{"a/b": png}, "relative": map[string]any{"x": "s.png"}, "not a path": map[string]any{"x": 5},
+		"eleven": map[string]any{"a": png, "b": png, "c": png, "d": png, "e": png, "f": png, "g": png, "h": png, "i": png, "j": png, "k": png}} {
+		req["key"] = "a3"
+		req["attachments"] = v
+		code, ans := b.post(t, "/v1/rich", secret, req)
+		if name == "relative" {
+			if ans["reason"] != "attachment_path_must_be_absolute" {
+				t.Fatalf("%s: %d %v", name, code, ans)
+			}
+		} else if code != 400 {
+			t.Fatalf("%s: %d", name, code)
+		}
+	}
+	if len(b.called("sendRichMessage")) != 1 {
+		t.Fatal("refused request reached Telegram")
+	}
+}
+
 // /v1/poll sends a native poll once per key; effect names resolve to ids on
 // /v1/poll, /v1/send and /v1/rich, and unknown names are refused by field.
 func TestPollRouteAndEffects(t *testing.T) {

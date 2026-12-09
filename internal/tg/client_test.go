@@ -910,4 +910,16 @@ func TestSendRichMessagePassthroughAndGuard(t *testing.T) {
 	if len(f.seen()) != 1 {
 		t.Fatal("invalid rich_message reached Telegram")
 	}
+	// Attachments turn the call into a multipart form with attach:// parts.
+	m, err = c.SendRichMessage(context.Background(), SendRichMessageParams{ChatID: 42, MessageThreadID: 3, RichMessage: json.RawMessage(`{"a":"attach://shot"}`),
+		DisableNotification: true, MessageEffectID: "E1", Attachments: []RichAttachment{{Name: "shot", File: FileBytes("s.png", []byte("PNG"))}}})
+	r := f.seen()[1]
+	if err != nil || m.MessageID != 9 || r.Files["shot"] != "s.png:PNG" || r.Fields["chat_id"] != "42" || r.Fields["message_thread_id"] != "3" ||
+		r.Fields["rich_message"] != `{"a":"attach://shot"}` || r.Fields["disable_notification"] != "true" || r.Fields["message_effect_id"] != "E1" {
+		t.Fatalf("multipart rich %+v %v %+v", m, err, r)
+	}
+	var ve *ValidationError
+	if _, err := c.SendRichMessage(context.Background(), SendRichMessageParams{ChatID: 42, RichMessage: rich, Attachments: []RichAttachment{{Name: "x", File: InputFile{FileID: "f"}}}}); !errors.As(err, &ve) || len(f.seen()) != 2 {
+		t.Fatalf("non-upload attachment: %v", err)
+	}
 }

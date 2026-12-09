@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"yardr-tg/internal/media"
 	"yardr-tg/internal/store"
 	"yardr-tg/internal/tg"
 	"yardr-tg/internal/yard"
@@ -43,6 +46,10 @@ func (s *Server) apiRich(ctx context.Context, req request, keyHeader string) (an
 		return nil, refuse("key must be non-blank and at most %d bytes", maxKey)
 	}
 	if err := reservedKey(key); err != nil {
+		return nil, err
+	}
+	atts, err := richAttachments(req)
+	if err != nil {
 		return nil, err
 	}
 	p := tg.SendRichMessageParams{ChatID: s.cfg.Bot.ChatID, RichMessage: raw}
@@ -87,6 +94,22 @@ func (s *Server) apiRich(ctx context.Context, req request, keyHeader string) (an
 	if p.MessageEffectID != "" {
 		what["effect"] = p.MessageEffectID
 	}
+	// Every path passes the /v1/send policy before the ledger is touched.
+	if len(atts) > 0 {
+		paths := map[string]string{}
+		for _, a := range atts {
+			ob, err := media.PrepareOutbound(s.cfg, "", a.path)
+			var oe *media.OutboundError
+			if errors.As(err, &oe) {
+				return receipt{Conversation: conv, Reason: oe.Reason, FailureKind: permanent}, nil
+			} else if err != nil {
+				return receipt{Conversation: conv, Reason: "attachment_file_unreadable", FailureKind: permanent}, nil
+			}
+			p.Attachments = append(p.Attachments, tg.RichAttachment{Name: a.name, File: ob.File})
+			paths[a.name] = a.path
+		}
+		what["attachments"] = paths
+	}
 	fp := fingerprint(what)
 	d, reserved, err := s.st.ReserveDeliveryIn(ctx, key, fp, conv, s.now())
 	if errors.Is(err, store.ErrFingerprintMismatch) {
@@ -123,4 +146,50 @@ func (s *Server) apiRich(ctx context.Context, req request, keyHeader string) (an
 		s.relay.OutboundPosted(rt.Thread, conv)
 	}
 	return r, nil
+}
+
+type richAttachment struct{ name, path string }
+
+var (
+	attachNameRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	richFormKeys = map[string]bool{"chat_id": true, "message_thread_id": true, "rich_message": true,
+		"disable_notification": true, "protect_content": true, "message_effect_id": true, "reply_markup": true}
+)
+
+// richAttachments reads attachments: {"name": "/abs/path"} (an object or its
+// JSON text, 1 to 10 entries) naming the attach://<name> uploads, sorted by name.
+func richAttachments(req request) ([]richAttachment, error) {
+	const usage = "attachments must be a JSON object of 1 to 10 names to absolute file paths"
+	var m map[string]string
+	switch v := req["attachments"].(type) {
+	case nil:
+		return nil, nil
+	case string:
+		if json.Unmarshal([]byte(v), &m) != nil {
+			return nil, refuse(usage)
+		}
+	case map[string]any:
+		m = map[string]string{}
+		for k, p := range v {
+			ps, ok := p.(string)
+			if !ok {
+				return nil, refuse(usage)
+			}
+			m[k] = ps
+		}
+	default:
+		return nil, refuse(usage)
+	}
+	if len(m) == 0 || len(m) > 10 {
+		return nil, refuse(usage)
+	}
+	out := make([]richAttachment, 0, len(m))
+	for k, p := range m {
+		if !attachNameRE.MatchString(k) || richFormKeys[k] {
+			return nil, refuse("attachment names must match [A-Za-z0-9_-]{1,64} and not be a form field")
+		}
+		out = append(out, richAttachment{k, p})
+	}
+	slices.SortFunc(out, func(a, b richAttachment) int { return strings.Compare(a.name, b.name) })
+	return out, nil
 }

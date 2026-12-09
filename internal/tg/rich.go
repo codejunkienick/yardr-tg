@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 )
 
 // SendRichMessageParams is sendRichMessage. RichMessage is the InputRichMessage
@@ -17,6 +18,15 @@ type SendRichMessageParams struct {
 	ProtectContent      bool            `json:"protect_content,omitempty"`
 	MessageEffectID     string          `json:"message_effect_id,omitempty"`
 	ReplyMarkup         any             `json:"reply_markup,omitempty"`
+	// Attachments are local uploads the rich_message names as attach://<Name>;
+	// with any, the call goes as a multipart form.
+	Attachments []RichAttachment `json:"-"`
+}
+
+// RichAttachment is one uploaded file, sent as the form part Name.
+type RichAttachment struct {
+	Name string
+	File InputFile
 }
 
 // SendRichMessage sends a rich message; rich_message must be a JSON object.
@@ -26,7 +36,31 @@ func (c *Client) SendRichMessage(ctx context.Context, p SendRichMessageParams) (
 		return Message{}, &ValidationError{Method: "sendRichMessage", Reason: "rich_message must be a non-empty JSON object"}
 	}
 	var m Message
-	if err := c.post(ctx, "sendRichMessage", p, &m); err != nil {
+	var err error
+	if len(p.Attachments) == 0 {
+		err = c.post(ctx, "sendRichMessage", p, &m)
+	} else {
+		files := make([]part, len(p.Attachments))
+		for i, a := range p.Attachments {
+			if a.Name == "" || a.File.Open == nil {
+				return Message{}, &ValidationError{Method: "sendRichMessage", Reason: fmt.Sprintf("attachment %d needs a name and an upload", i+1)}
+			}
+			if err := a.File.check("sendRichMessage", "attachment"); err != nil {
+				return Message{}, err
+			}
+			files[i] = part{field: a.Name, file: a.File}
+		}
+		err = c.sendFields(ctx, "sendRichMessage", map[string]any{
+			"chat_id":              p.ChatID,
+			"message_thread_id":    nonZero(p.MessageThreadID),
+			"rich_message":         p.RichMessage,
+			"disable_notification": p.DisableNotification,
+			"protect_content":      p.ProtectContent,
+			"message_effect_id":    nonEmpty(p.MessageEffectID),
+			"reply_markup":         p.ReplyMarkup,
+		}, files, &m)
+	}
+	if err != nil {
 		return Message{}, err
 	}
 	return m, nil
