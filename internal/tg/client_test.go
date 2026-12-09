@@ -176,6 +176,7 @@ func TestEveryMethodHitsItsEndpoint(t *testing.T) {
 		c.UnpinChatMessage(ctx, 42, 5),
 		c.SendChatAction(ctx, 42, 3, "typing"),
 		c.SendMessageDraft(ctx, SendMessageDraftParams{ChatID: 42, DraftID: 4, MessageThreadID: 3, CanStop: true}),
+		c.SendRichMessageDraft(ctx, SendRichMessageDraftParams{ChatID: 42, DraftID: 4, RichMessage: json.RawMessage(`{"blocks":[]}`), CanStop: true}),
 		c.AnswerCallbackQuery(ctx, AnswerCallbackQueryParams{CallbackQueryID: "q", Text: "ok"}),
 		c.SetMyCommands(ctx, SetMyCommandsParams{Commands: []BotCommand{{Command: "yard", Description: "Yard"}}}),
 		c.EditForumTopic(ctx, EditForumTopicParams{ChatID: 42, MessageThreadID: 55, Name: "ops2", IconCustomEmojiID: &icon}),
@@ -186,7 +187,7 @@ func TestEveryMethodHitsItsEndpoint(t *testing.T) {
 		}
 	}
 	want := []string{"getMe", "getFile", "createForumTopic", "editMessageReplyMarkup", "deleteMessage",
-		"setMessageReaction", "setMessageReaction", "pinChatMessage", "unpinChatMessage", "sendChatAction", "sendMessageDraft",
+		"setMessageReaction", "setMessageReaction", "pinChatMessage", "unpinChatMessage", "sendChatAction", "sendMessageDraft", "sendRichMessageDraft",
 		"answerCallbackQuery", "setMyCommands", "editForumTopic", "deleteForumTopic"}
 	calls := f.seen()
 	for i, m := range want {
@@ -206,10 +207,14 @@ func TestEveryMethodHitsItsEndpoint(t *testing.T) {
 	if d := calls[10].JSON; d["text"] != "" || d["can_stop"] != true || d["draft_id"] != 4.0 || d["message_thread_id"] != 3.0 {
 		t.Fatalf("draft %+v", d) // an empty text is sent, not dropped
 	}
-	if v, ok := calls[13].JSON["icon_custom_emoji_id"]; !ok || v != "" {
-		t.Fatalf("editForumTopic must send an explicit empty icon to clear it: %+v", calls[12].JSON)
+	if v, ok := calls[14].JSON["icon_custom_emoji_id"]; !ok || v != "" {
+		t.Fatalf("editForumTopic must send an explicit empty icon to clear it: %+v", calls[14].JSON)
 	}
-	if d := calls[14].JSON; d["chat_id"] != 42.0 || d["message_thread_id"] != 55.0 {
+	var ve *ValidationError
+	if d := calls[11].JSON; d["can_stop"] != true || d["rich_message"] == nil || !errors.As(c.SendRichMessageDraft(ctx, SendRichMessageDraftParams{ChatID: 42}), &ve) {
+		t.Fatalf("rich draft %+v", d)
+	}
+	if d := calls[15].JSON; d["chat_id"] != 42.0 || d["message_thread_id"] != 55.0 {
 		t.Fatalf("deleteForumTopic %+v", d)
 	}
 	if _, ok := calls[3].JSON["reply_markup"]; ok {

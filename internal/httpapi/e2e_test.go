@@ -135,7 +135,7 @@ func TestTellRotatesDraftUntilSend(t *testing.T) {
 	var hold atomic.Bool
 	b := startWith(t, `read = "✍"`, func(f *fakes) {
 		f.tg.Reply = func(_ http.ResponseWriter, c testutil.Call) bool {
-			if c.Method == "sendMessageDraft" && hold.CompareAndSwap(true, false) {
+			if c.Method == "sendRichMessageDraft" && hold.CompareAndSwap(true, false) {
 				close(draftStarted)
 				select {
 				case <-releaseDraft:
@@ -146,7 +146,7 @@ func TestTellRotatesDraftUntilSend(t *testing.T) {
 		}
 	})
 	b.tg.Updates <- []map[string]any{message(50, 60, "please fix it", nil)}
-	drafts := func() []testutil.Call { return b.called("sendMessageDraft") }
+	drafts := func() []testutil.Call { return b.called("sendRichMessageDraft") }
 	testutil.Wait(t, "draft", func() bool { return len(drafts()) > 0 })
 	first := drafts()[0].Body["draft_id"]
 	if code, ans := b.post(t, "/v1/tell", secret, map[string]any{"text": "background notice", "key": "tell"}); code != 200 || ans["delivered"] != true {
@@ -235,19 +235,19 @@ func TestExplicitReact(t *testing.T) {
 func TestReactSettlesDraft(t *testing.T) {
 	b := start(t)
 	b.tg.Updates <- []map[string]any{message(50, 60, "please fix it", nil)}
-	testutil.Wait(t, "draft", func() bool { return len(b.called("sendMessageDraft")) > 0 })
+	testutil.Wait(t, "draft", func() bool { return len(b.called("sendRichMessageDraft")) > 0 })
 	if code, ans := b.post(t, "/v1/react", secret, map[string]any{"reaction": "none", "message_id": 60, "key": "rx0"}); code != 200 || ans["delivered"] != true {
 		t.Fatalf("react none: %d %v", code, ans)
 	}
-	n := len(b.called("sendMessageDraft"))
-	testutil.Wait(t, "draft continues", func() bool { return len(b.called("sendMessageDraft")) > n+1 })
+	n := len(b.called("sendRichMessageDraft"))
+	testutil.Wait(t, "draft continues", func() bool { return len(b.called("sendRichMessageDraft")) > n+1 })
 	if code, ans := b.post(t, "/v1/react", secret, map[string]any{"reaction": "done", "key": "rx1"}); code != 200 || ans["delivered"] != true || ans["message_id"] != "60" {
 		t.Fatalf("react done: %d %v", code, ans)
 	}
 	time.Sleep(150 * time.Millisecond)
-	n = len(b.called("sendMessageDraft"))
+	n = len(b.called("sendRichMessageDraft"))
 	time.Sleep(150 * time.Millisecond)
-	if got := len(b.called("sendMessageDraft")); got != n {
+	if got := len(b.called("sendRichMessageDraft")); got != n {
 		t.Fatalf("drafts continued after the react: %d -> %d", n, got)
 	}
 }
@@ -522,8 +522,8 @@ func TestStatusPin(t *testing.T) {
 	b.y.Events <- event(7, "crew_status", `{"crew":"yardmaster","status":"working"}`)
 	b.tg.Updates <- []map[string]any{message(50, 60, "please fix the flaky relay test", nil), message(51, 61, "and then ship", nil)}
 	// Drafts show the turn: Telegram gets a stoppable draft per topic, the pin shows pending.
-	testutil.Wait(t, "draft", func() bool { return len(b.called("sendMessageDraft")) > 0 })
-	if d := b.called("sendMessageDraft")[0].Body; d["can_stop"] != true || d["text"] != "" {
+	testutil.Wait(t, "draft", func() bool { return len(b.called("sendRichMessageDraft")) > 0 })
+	if d := b.called("sendRichMessageDraft")[0].Body; d["can_stop"] != true || d["rich_message"] == nil {
 		t.Fatalf("draft %v", d)
 	}
 	b.y.Result("GetCrew", `{"name":"yardmaster","config":{"effort":"high"},"launch":{"model":"neon"},"context_pct":0}`)

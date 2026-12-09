@@ -107,10 +107,10 @@ func TestDraftStreamStopsAndInterrupts(t *testing.T) {
 	tr.r.aware.OnStreamEvent("crew_status", 1, event{Crew: "neon", Status: "working"})
 	tr.r.aware.Landed(ctx, rt, 9, 100, 1, "hi")
 	tr.r.aware.Landed(ctx, rt, 9, 101, 2, "again")
-	testutil.Wait(t, "two drafts", func() bool { return len(tr.tg.Called("sendMessageDraft")) >= 2 })
-	d := tr.tg.Called("sendMessageDraft")[0].Body
+	testutil.Wait(t, "two drafts", func() bool { return len(tr.tg.Called("sendRichMessageDraft")) >= 2 })
+	d := tr.tg.Called("sendRichMessageDraft")[0].Body
 	id, _ := d["draft_id"].(float64)
-	if d["text"] != "Reading draft.go" || d["can_stop"] != true || d["chat_id"] != 5.0 || d["message_thread_id"] != 9.0 || id < 1 || id > maxDraftID {
+	if trailOf(d) != "Reading draft.go" || d["rich_message"].(map[string]any)["blocks"].([]any)[0].(map[string]any)["is_completed"] != false || d["can_stop"] != true || d["chat_id"] != 5.0 || d["message_thread_id"] != 9.0 || id < 1 || id > maxDraftID {
 		t.Fatalf("draft %+v", d)
 	}
 	for _, u := range []*tg.Update{stopUpdate(t, 6, int(id)), stopUpdate(t, 5, int(id)+1), stopUpdate(t, 5, 0)} {
@@ -124,8 +124,8 @@ func TestDraftStreamStopsAndInterrupts(t *testing.T) {
 		t.Fatalf("interrupt %+v", c)
 	}
 	testutil.Wait(t, "queued turn rotates", func() bool { return lastDraft(tr.tg)["draft_id"] != id })
-	n := len(tr.tg.Called("sendMessageDraft"))
-	testutil.Wait(t, "queued turn streams", func() bool { return len(tr.tg.Called("sendMessageDraft")) > n+1 })
+	n := len(tr.tg.Called("sendRichMessageDraft"))
+	testutil.Wait(t, "queued turn streams", func() bool { return len(tr.tg.Called("sendRichMessageDraft")) > n+1 })
 	tr.r.status.pin = func(context.Context, string, int64, string) error { t.Error("pin edited during a turn"); return nil }
 	tr.r.status.lastPending[9] = 1 // the pin already shows the live count
 	tr.r.status.refresh(ctx, 9, []string{"new ask"}, false)
@@ -155,11 +155,11 @@ func TestDraftRotatesOnReplyWithQueuedTurn(t *testing.T) {
 	rt := Route{Conversation: "c", Crew: "neon"}
 	tr.r.aware.Landed(ctx, rt, 9, 100, 1, "hi")
 	tr.r.aware.Landed(ctx, rt, 9, 101, 2, "again")
-	testutil.Wait(t, "first draft", func() bool { return len(tr.tg.Called("sendMessageDraft")) >= 1 })
+	testutil.Wait(t, "first draft", func() bool { return len(tr.tg.Called("sendRichMessageDraft")) >= 1 })
 	id := lastDraft(tr.tg)["draft_id"]
 	tr.r.TurnSent("c", 100)
 	testutil.Wait(t, "draft id rotates", func() bool {
-		for _, c := range tr.tg.Called("sendMessageDraft") {
+		for _, c := range tr.tg.Called("sendRichMessageDraft") {
 			if c.Body["draft_id"] != id {
 				return true
 			}
@@ -239,7 +239,7 @@ func TestDraftStopCancelsRotatedStreamOnEmptyQueue(t *testing.T) {
 	rt := Route{Conversation: "c", Crew: "neon"}
 	tr.r.aware.Landed(ctx, rt, 9, 100, 1, "first")
 	tr.r.aware.Landed(ctx, rt, 9, 101, 2, "second")
-	testutil.Wait(t, "first draft", func() bool { return len(tr.tg.Called("sendMessageDraft")) >= 1 })
+	testutil.Wait(t, "first draft", func() bool { return len(tr.tg.Called("sendRichMessageDraft")) >= 1 })
 	id1, _ := lastDraft(tr.tg)["draft_id"].(float64)
 	tr.yard.Handle("InterruptSession", func(w http.ResponseWriter, _ *http.Request) {
 		tr.r.TurnSent("c", 101)
@@ -284,7 +284,7 @@ func TestRestoreSerializedWithConcurrentTurnSent(t *testing.T) {
 		}
 	}
 	tr.r.aware.Landed(ctx, rt, 9, 400, 400, "fresh")
-	testutil.Wait(t, "fresh draft", func() bool { return len(tr.tg.Called("sendMessageDraft")) >= 1 })
+	testutil.Wait(t, "fresh draft", func() bool { return len(tr.tg.Called("sendRichMessageDraft")) >= 1 })
 	id, _ := lastDraft(tr.tg)["draft_id"].(float64)
 	tr.r.handle(ctx, stopUpdate(t, 5, int(id)))
 	if row, ok, _ := tr.st.ReadStateOf(ctx, 400); !ok || row.State != store.ReadDone {
@@ -303,8 +303,8 @@ func TestDraftCanStopFollowsCrewStatus(t *testing.T) {
 		if i == 0 {
 			tr.r.aware.Landed(ctx, Route{Conversation: "c", Crew: "neon"}, 9, 100, 4, "hi")
 		}
-		testutil.Wait(t, "draft", func() bool { return len(tr.tg.Called("sendMessageDraft")) > i })
-		if got := tr.tg.Called("sendMessageDraft")[i].Body["can_stop"]; got != (step.status == "working") {
+		testutil.Wait(t, "draft", func() bool { return len(tr.tg.Called("sendRichMessageDraft")) > i })
+		if got := tr.tg.Called("sendRichMessageDraft")[i].Body["can_stop"]; got != (step.status == "working") {
 			t.Fatalf("step %d can_stop = %v", i, got)
 		}
 	}
@@ -320,7 +320,7 @@ func TestReactWaitsForInflightDraft(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	tr.tg.Reply = func(_ http.ResponseWriter, c testutil.Call) bool {
-		if c.Method == "sendMessageDraft" {
+		if c.Method == "sendRichMessageDraft" {
 			once.Do(func() { close(entered) })
 			select {
 			case <-release:
@@ -346,14 +346,51 @@ func TestReactWaitsForInflightDraft(t *testing.T) {
 func assertNoMoreDrafts(t *testing.T, f *testutil.Telegram) {
 	t.Helper()
 	time.Sleep(30 * time.Millisecond)
-	n := len(f.Called("sendMessageDraft"))
+	n := len(f.Called("sendRichMessageDraft"))
 	time.Sleep(50 * time.Millisecond)
-	if got := len(f.Called("sendMessageDraft")); got != n {
+	if got := len(f.Called("sendRichMessageDraft")); got != n {
 		t.Fatalf("drafts continued: %d -> %d", n, got)
 	}
 }
 
 func lastDraft(f *testutil.Telegram) map[string]any {
-	c := f.Called("sendMessageDraft")
+	c := f.Called("sendRichMessageDraft")
 	return c[len(c)-1].Body
+}
+
+func trailOf(d map[string]any) string {
+	return d["rich_message"].(map[string]any)["blocks"].([]any)[0].(map[string]any)["text"].(string)
+}
+
+// The thinking block keeps the last five distinct rows across ticks, URLs
+// scrubbed, and a chat that refuses sendRichMessageDraft falls back to text.
+func TestDraftTrailAndPlainFallback(t *testing.T) {
+	if got := addTrail(addTrail(nil, "A\nA"), "A"); len(got) != 1 {
+		t.Fatalf("consecutive dupes kept: %v", got)
+	}
+	if got := addTrail(addTrail(addTrail(nil, "x"), "A\nB"), "A\nB"); len(got) != 3 || got[2] != "B" {
+		t.Fatalf("unchanged batch re-added: %v", got)
+	}
+	var tr []string
+	for _, l := range []string{"1", "2", "3", "4", "5", "WebFetch(https://x.example/?k=s)"} {
+		tr = addTrail(tr, l)
+	}
+	if len(tr) != 5 || tr[4] != "WebFetch(…)" || tr[0] != "2" {
+		t.Fatalf("trail %v", tr)
+	}
+	r := newTestRelay(t, true)
+	r.yard.Result("SessionScreen", map[string]string{"screen": "⏺ Read(a.go)\n✢ Scurrying…\n❯"})
+	r.tg.Reply = func(w http.ResponseWriter, c testutil.Call) bool {
+		if c.Method == "sendRichMessageDraft" {
+			testutil.JSON(w, 400, map[string]any{"ok": false, "error_code": 400, "description": "Bad Request: method not supported"})
+			return true
+		}
+		return false
+	}
+	r.r.aware.OnStreamEvent("crew_status", 1, event{Crew: "neon", Status: "working"})
+	r.r.aware.Landed(t.Context(), Route{Conversation: "c", Crew: "neon"}, 9, 100, 1, "hi")
+	testutil.Wait(t, "plain draft", func() bool { return len(r.tg.Called("sendMessageDraft")) >= 2 })
+	if d := r.tg.Called("sendMessageDraft")[1].Body; d["text"] != "Read(a.go)" || d["can_stop"] != true || len(r.tg.Called("sendRichMessageDraft")) != 1 {
+		t.Fatalf("fallback %v, rich calls %d", d, len(r.tg.Called("sendRichMessageDraft")))
+	}
 }

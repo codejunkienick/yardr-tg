@@ -2,7 +2,10 @@ package relay
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,8 +18,11 @@ import (
 const (
 	draftEvery   = 4 * time.Second // inside Telegram's ~30s draft lifetime
 	draftLineMax = 120
+	draftTrailN  = 5         // breadcrumb lines kept in the thinking block
 	maxDraftID   = 1<<31 - 1 // top of Telegram's positive 32-bit Integer range
 )
+
+var draftURL = regexp.MustCompile(`https?://[^\s)]+`)
 
 var ansi = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
 
@@ -166,15 +172,61 @@ func draftRowStatus(row, clean string) (action, thought, status string) {
 	return "", "", ""
 }
 
+// addTrail appends lastLine's scrubbed rows to the breadcrumb trail, skipping
+// repeats of the previous row, ignoring a batch the trail already ends with
+// (an unchanged screen), and keeping the newest draftTrailN.
+func addTrail(trail []string, line string) []string {
+	var rows []string
+	for _, l := range strings.Split(draftURL.ReplaceAllString(line, "…"), "\n") {
+		if l != "" && (len(rows) == 0 || rows[len(rows)-1] != l) {
+			rows = append(rows, l)
+		}
+	}
+	if len(rows) == 0 || len(rows) <= len(trail) && slices.Equal(rows, trail[len(trail)-len(rows):]) {
+		return trail
+	}
+	for _, l := range rows {
+		if len(trail) == 0 || trail[len(trail)-1] != l {
+			trail = append(trail, l)
+		}
+	}
+	return trail[max(0, len(trail)-draftTrailN):]
+}
+
+// richDraft is the InputRichMessage carrying the trail as a thinking block.
+func richDraft(trail []string, working bool) json.RawMessage {
+	text := strings.Join(trail, "\n")
+	if text == "" {
+		text = "Working…"
+	}
+	type block struct {
+		Type        string `json:"type"`
+		Text        string `json:"text"`
+		IsCompleted bool   `json:"is_completed"`
+	}
+	b, _ := json.Marshal(map[string]any{"blocks": []block{{"thinking", text, !working}}})
+	return b
+}
+
+// permanent4xx reports a client error retrying cannot cure.
+func permanent4xx(err error) bool {
+	var api *tg.APIError
+	return errors.As(err, &api) && api.Code >= 400 && api.Code < 500 && api.Code != 429
+}
+
 // streamDraft polls the crew's screen and pushes stoppable draft bubbles to
-// Telegram until ctx is cancelled by Awareness.
+// Telegram until ctx is cancelled by Awareness. The bubble is a rich thinking
+// block of recent screen rows; a chat that refuses it gets plain text instead.
 func (r *Relay) streamDraft(ctx context.Context, thread, id int64, crew string, poke <-chan struct{}) {
 	tick := time.NewTicker(r.aware.draftEvery)
 	defer tick.Stop()
+	var trail []string
+	plain := false
 	for {
-		text := ""
+		line := ""
 		if screen, err := r.aware.yard.SessionScreen(ctx, crew); err == nil {
-			text = lastLine(screen)
+			line = lastLine(screen)
+			trail = addTrail(trail, line)
 		}
 		unlock, err := r.LockThreadPost(ctx, thread)
 		if err != nil {
@@ -187,8 +239,17 @@ func (r *Relay) streamDraft(ctx context.Context, thread, id int64, crew string, 
 		}
 		// Once dispatched, let the request reach a verdict before a reply
 		// posts. The Telegram client still bounds the request by its timeout.
-		err = r.bot.SendMessageDraft(context.WithoutCancel(ctx), tg.SendMessageDraftParams{ChatID: r.cfg.Bot.ChatID, DraftID: id,
-			MessageThreadID: thread, Text: text, CanStop: r.aware.CrewWorking(crew)})
+		send, working := context.WithoutCancel(ctx), r.aware.CrewWorking(crew)
+		if !plain {
+			err = r.bot.SendRichMessageDraft(send, tg.SendRichMessageDraftParams{ChatID: r.cfg.Bot.ChatID, DraftID: id,
+				MessageThreadID: thread, RichMessage: richDraft(trail, working), CanStop: working})
+		}
+		// Stay plain only once plain text got through where rich was refused.
+		if plain || permanent4xx(err) {
+			err = r.bot.SendMessageDraft(send, tg.SendMessageDraftParams{ChatID: r.cfg.Bot.ChatID, DraftID: id,
+				MessageThreadID: thread, Text: line, CanStop: working})
+			plain = err == nil
+		}
 		unlock()
 		if err != nil && ctx.Err() == nil {
 			r.log.Info("relay: draft not shown", "thread", thread, "err", err)

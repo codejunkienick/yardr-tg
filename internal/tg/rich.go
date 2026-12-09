@@ -83,3 +83,23 @@ func (c *Client) EditMessageRichMessage(ctx context.Context, p EditMessageRichMe
 	}
 	return c.edit(ctx, "editMessageText", p)
 }
+
+// SendRichMessageDraftParams is sendRichMessageDraft: sendMessageDraft with an
+// InputRichMessage body, so a draft can carry a collapsible thinking block.
+type SendRichMessageDraftParams struct {
+	ChatID          int64           `json:"chat_id"`
+	DraftID         int64           `json:"draft_id"`
+	MessageThreadID int64           `json:"message_thread_id,omitempty"`
+	RichMessage     json.RawMessage `json:"rich_message"`
+	CanStop         bool            `json:"can_stop"`
+}
+
+// SendRichMessageDraft shows or refreshes a rich streaming draft bubble;
+// rich_message must be a JSON object.
+func (c *Client) SendRichMessageDraft(ctx context.Context, p SendRichMessageDraftParams) error {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(bytes.TrimSpace(p.RichMessage), &obj); err != nil || len(obj) == 0 {
+		return &ValidationError{Method: "sendRichMessageDraft", Reason: "rich_message must be a non-empty JSON object"}
+	}
+	return c.post(ctx, "sendRichMessageDraft", p, nil)
+}
