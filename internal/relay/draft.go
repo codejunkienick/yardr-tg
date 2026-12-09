@@ -168,7 +168,7 @@ func draftRowStatus(row, clean string) (action, thought, status string) {
 
 // streamDraft polls the crew's screen and pushes stoppable draft bubbles to
 // Telegram until ctx is cancelled by Awareness.
-func (r *Relay) streamDraft(ctx context.Context, thread, id int64, crew string) {
+func (r *Relay) streamDraft(ctx context.Context, thread, id int64, crew string, poke <-chan struct{}) {
 	tick := time.NewTicker(r.aware.draftEvery)
 	defer tick.Stop()
 	for {
@@ -188,7 +188,7 @@ func (r *Relay) streamDraft(ctx context.Context, thread, id int64, crew string) 
 		// Once dispatched, let the request reach a verdict before a reply
 		// posts. The Telegram client still bounds the request by its timeout.
 		err = r.bot.SendMessageDraft(context.WithoutCancel(ctx), tg.SendMessageDraftParams{ChatID: r.cfg.Bot.ChatID, DraftID: id,
-			MessageThreadID: thread, Text: text, CanStop: true})
+			MessageThreadID: thread, Text: text, CanStop: r.aware.CrewWorking(crew)})
 		unlock()
 		if err != nil && ctx.Err() == nil {
 			r.log.Info("relay: draft not shown", "thread", thread, "err", err)
@@ -197,6 +197,7 @@ func (r *Relay) streamDraft(ctx context.Context, thread, id int64, crew string) 
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+		case <-poke:
 		}
 	}
 }

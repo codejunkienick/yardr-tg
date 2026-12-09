@@ -518,6 +518,7 @@ func TestStatusPin(t *testing.T) {
 	if op["message_id"] == "1" || op["changed"] != true {
 		t.Fatalf("operator pin took the status pin: %v", op)
 	}
+	b.y.Events <- event(7, "crew_status", `{"crew":"yardmaster","status":"working"}`)
 	b.tg.Updates <- []map[string]any{message(50, 60, "please fix the flaky relay test", nil), message(51, 61, "and then ship", nil)}
 	// Drafts show the turn: Telegram gets a stoppable draft per topic, the pin shows pending.
 	testutil.Wait(t, "draft", func() bool { return len(b.called("sendMessageDraft")) > 0 })

@@ -104,6 +104,7 @@ func TestDraftStreamStopsAndInterrupts(t *testing.T) {
 	})
 
 	rt := Route{Conversation: "c", Crew: "neon"}
+	tr.r.aware.OnStreamEvent("crew_status", 1, event{Crew: "neon", Status: "working"})
 	tr.r.aware.Landed(ctx, rt, 9, 100, 1, "hi")
 	tr.r.aware.Landed(ctx, rt, 9, 101, 2, "again")
 	testutil.Wait(t, "two drafts", func() bool { return len(tr.tg.Called("sendMessageDraft")) >= 2 })
@@ -289,6 +290,25 @@ func TestRestoreSerializedWithConcurrentTurnSent(t *testing.T) {
 	if row, ok, _ := tr.st.ReadStateOf(ctx, 400); !ok || row.State != store.ReadDone {
 		t.Fatalf("stopped fresh mid=400 row=%+v %v, want ReadDone", row, ok)
 	}
+	assertNoMoreDrafts(t, tr.tg)
+}
+
+// Idle clears can_stop at once (not next tick), working re-arms it, and
+// crew_stopped ends the draft.
+func TestDraftCanStopFollowsCrewStatus(t *testing.T) {
+	tr, ctx := newTestRelay(t, true), t.Context()
+	tr.r.aware.draftEvery = time.Hour
+	for i, step := range []struct{ kind, status string }{{"crew_status", "working"}, {"crew_status", "idle"}, {"crew_status", "working"}} {
+		tr.r.aware.OnStreamEvent(step.kind, uint64(i+1), event{Crew: "neon", Status: step.status})
+		if i == 0 {
+			tr.r.aware.Landed(ctx, Route{Conversation: "c", Crew: "neon"}, 9, 100, 4, "hi")
+		}
+		testutil.Wait(t, "draft", func() bool { return len(tr.tg.Called("sendMessageDraft")) > i })
+		if got := tr.tg.Called("sendMessageDraft")[i].Body["can_stop"]; got != (step.status == "working") {
+			t.Fatalf("step %d can_stop = %v", i, got)
+		}
+	}
+	tr.r.aware.OnStreamEvent("crew_stopped", 9, event{Crew: "neon"})
 	assertNoMoreDrafts(t, tr.tg)
 }
 

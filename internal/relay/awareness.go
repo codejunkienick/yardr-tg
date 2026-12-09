@@ -31,6 +31,7 @@ type threadState struct {
 	typingOpen, typingUntil time.Time
 	draftID                 int64
 	draftCancel             context.CancelFunc
+	draftPoke               chan struct{} // wakes the draft stream on a working/idle flip
 }
 
 // Awareness is the single runtime owner of live per-thread turns, typing
@@ -271,14 +272,27 @@ func (a *Awareness) OnStreamEvent(kind string, seq uint64, d event) {
 			return
 		}
 		working := kind == "crew_status" && d.Status == "working"
+		stopped := kind == "crew_stopped"
 		a.mu.Lock()
+		flipped := a.crews[d.Crew] != working
 		a.crews[d.Crew] = working
-		if !working && a.yard != nil {
+		if stopped && a.yard != nil {
 			a.idleAfter[d.Crew] = max(a.idleAfter[d.Crew], int64(seq))
+		}
+		if flipped {
+			// An idle crew keeps its draft; only CanStop flips.
+			for _, ts := range a.threads {
+				if ts.draftCancel != nil && len(ts.turns) > 0 && ts.turns[0].crew == d.Crew {
+					select {
+					case ts.draftPoke <- struct{}{}:
+					default:
+					}
+				}
+			}
 		}
 		a.mu.Unlock()
 		var touched []int64
-		if !working && a.yard != nil {
+		if stopped && a.yard != nil {
 			touched = a.dropSerialized(func(t turn) bool { return t.crew == d.Crew && t.seq < int64(seq) }, false)
 		}
 		a.kickTyping()
@@ -356,6 +370,13 @@ func (a *Awareness) OnDraftStopped(ctx context.Context, g *tg.MessageGenerationS
 	a.r.reads.settleDoneLocked(first.conv, first.mid)
 	a.r.reads.mu.Unlock()
 	a.r.status.Notify(g.MessageThreadID, true)
+}
+
+// CrewWorking reports whether crew's last status event was working.
+func (a *Awareness) CrewWorking(crew string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.crews[crew]
 }
 
 // Expire drops stale turns for idle crews past typingMax.
@@ -576,8 +597,8 @@ func (a *Awareness) syncDraftLocked(thread int64, rotate bool) {
 		}
 	}
 	a.lastDraftID = a.lastDraftID%maxDraftID + 1
-	ts.draftID, ts.draftCancel = a.lastDraftID, cancel
-	go a.r.streamDraft(ctx, thread, ts.draftID, ts.turns[0].crew)
+	ts.draftID, ts.draftCancel, ts.draftPoke = a.lastDraftID, cancel, make(chan struct{}, 1)
+	go a.r.streamDraft(ctx, thread, ts.draftID, ts.turns[0].crew, ts.draftPoke)
 }
 
 func (a *Awareness) pruneThreadLocked(thread int64) {

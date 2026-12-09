@@ -167,7 +167,7 @@ func TestAwarenessRestoreAndDedup(t *testing.T) {
 }
 
 func TestStatusPinResumesRefresh(t *testing.T) {
-	for _, reason := range []string{"expiry", "crew idle"} {
+	for _, reason := range []string{"expiry", "crew stopped"} {
 		t.Run(reason, func(t *testing.T) {
 			tr, ctx := newTestRelay(t, true), t.Context()
 			tr.yard.Result("GetCrew", `{"model":"test-model"}`)
@@ -180,8 +180,8 @@ func TestStatusPinResumesRefresh(t *testing.T) {
 			tr.r.aware.Landed(ctx, Route{Conversation: "1", Crew: "other"}, 0, 63, 14, "fresh")
 			var pinned string
 			tr.r.EnableStatusPin(func(_ context.Context, _ string, _ int64, text string) error { pinned = text; return nil })
-			if reason == "crew idle" {
-				tr.r.handleEvent(ctx, yard.Event{Seq: 12, Kind: "crew_status", Data: []byte(`{"crew":"c","status":"idle"}`)})
+			if reason == "crew stopped" {
+				tr.r.handleEvent(ctx, yard.Event{Seq: 12, Kind: "crew_stopped", Data: []byte(`{"crew":"c"}`)})
 				if got := tr.r.aware.threads[0].turns[0].mid; got != 61 {
 					t.Fatalf("oldest after idle = %d, want 61", got)
 				}
@@ -189,7 +189,7 @@ func TestStatusPinResumesRefresh(t *testing.T) {
 				if got := tr.r.aware.threads[0].turns[0].mid; got != 62 {
 					t.Fatalf("oldest after answer = %d, want 62", got)
 				}
-				tr.r.handleEvent(ctx, yard.Event{Seq: 16, Kind: "crew_status", Data: []byte(`{"crew":"c","status":"idle"}`)})
+				tr.r.handleEvent(ctx, yard.Event{Seq: 16, Kind: "crew_stopped", Data: []byte(`{"crew":"c"}`)})
 				tr.r.aware.Landed(ctx, Route{Conversation: "1", Crew: "c"}, 0, 64, 15, "late hook receipt")
 			}
 			tr.r.status.refreshAll(ctx)

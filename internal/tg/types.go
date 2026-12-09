@@ -124,7 +124,7 @@ type SendMessageDraftParams struct {
 	MessageThreadID int64  `json:"message_thread_id,omitempty"`
 	Text            string `json:"text"`
 	ParseMode       string `json:"parse_mode,omitempty"`
-	CanStop         bool   `json:"can_stop,omitempty"`
+	CanStop         bool   `json:"can_stop"`
 	KeepOnStop      bool   `json:"keep_on_stop,omitempty"`
 }
 
