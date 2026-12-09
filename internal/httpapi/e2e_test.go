@@ -845,3 +845,51 @@ func TestWidgetLogsTelegramRefusal(t *testing.T) {
 		t.Fatalf("truncated %d %v log %q", code, ans, log)
 	}
 }
+
+// /v1/rich sends the InputRichMessage once per key, accepting the object or
+// its JSON text, and refuses a malformed one or a foreign thread before Telegram.
+func TestRichRoute(t *testing.T) {
+	b := start(t)
+	rich := map[string]any{"blocks": []any{map[string]any{"type": "paragraph"}}}
+	code, ans := b.post(t, "/v1/rich", secret, map[string]any{"rich_message": rich, "key": "r1", "silent": true})
+	body := b.called("sendRichMessage")
+	if code != 200 || ans["delivered"] != true || ans["message_id"] == nil || len(body) != 1 ||
+		body[0].Body["disable_notification"] != true || body[0].Body["rich_message"] == nil {
+		t.Fatalf("rich %d %v %v", code, ans, body)
+	}
+	if code, ans = b.post(t, "/v1/rich", secret, map[string]any{"rich_message": rich, "key": "r1", "silent": true}); code != 200 ||
+		ans["delivered"] != true || len(b.called("sendRichMessage")) != 1 {
+		t.Fatalf("replayed key resent: %d %v", code, ans)
+	}
+	if _, ans = b.post(t, "/v1/rich", secret, map[string]any{"rich_message": rich, "key": "r1"}); ans["reason"] != "idempotency_key_conflict" {
+		t.Fatalf("changed payload under one key: %v", ans)
+	}
+	if code, ans = b.post(t, "/v1/rich", secret, map[string]any{"rich_message": `{"blocks":[]}`, "key": "r2"}); code != 200 || ans["delivered"] != true {
+		t.Fatalf("json text: %d %v", code, ans)
+	}
+	for name, req := range map[string]map[string]any{
+		"missing":    {"key": "r3"},
+		"array":      {"rich_message": "[1]", "key": "r3"},
+		"empty":      {"rich_message": map[string]any{}, "key": "r3"},
+		"bad key":    {"rich_message": rich, "key": 5},
+		"bad thread": {"rich_message": rich, "key": "r3", "message_thread_id": 999},
+		"mismatch":   {"rich_message": rich, "key": "r3", "topic": "ops", "message_thread_id": 78},
+	} {
+		if code, _ := b.post(t, "/v1/rich", secret, req); code != 400 {
+			t.Fatalf("%s: %d", name, code)
+		}
+	}
+	if len(b.called("sendRichMessage")) != 2 {
+		t.Fatalf("refused request reached Telegram")
+	}
+	if err := b.relay.Topics().EnsureConfigured(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ans = b.post(t, "/v1/rich", secret, map[string]any{"rich_message": rich, "message_thread_id": 77, "keyboard": []any{}}); ans["delivered"] != true ||
+		ans["conversation"] != "1001:topic:77" || b.called("sendRichMessage")[2].Body["message_thread_id"] != 77.0 {
+		t.Fatalf("unkeyed, thread-routed: %v", ans)
+	}
+	if _, ans = b.post(t, "/v1/rich", secret, map[string]any{"rich_message": rich, "keyboard": []any{[]any{map[string]any{"text": "x", "callback_data": "zz:1"}}}}); ans["reason"] != "foreign_callback_data" {
+		t.Fatalf("foreign keyboard: %v", ans)
+	}
+}

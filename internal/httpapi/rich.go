@@ -1,0 +1,119 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strconv"
+	"strings"
+	"time"
+
+	"yardr-tg/internal/store"
+	"yardr-tg/internal/tg"
+	"yardr-tg/internal/yard"
+)
+
+// apiRich is /v1/rich: a Bot API rich message (InputRichMessage, a JSON
+// object or its JSON text) to a topic, once under its key through the ledger.
+func (s *Server) apiRich(ctx context.Context, req request, keyHeader string) (any, error) {
+	var raw json.RawMessage
+	switch v := req["rich_message"].(type) {
+	case string:
+		raw = json.RawMessage(v)
+	case map[string]any:
+		raw, _ = json.Marshal(v)
+	default:
+		return nil, refuse("rich_message must be a JSON object or its JSON text")
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil || len(obj) == 0 {
+		return nil, refuse("rich_message must be a non-empty JSON object")
+	}
+	key, err := req.str("key")
+	if err != nil {
+		return nil, err
+	}
+	if key == "" {
+		key = keyHeader
+	}
+	if key == "" {
+		key = randomHex(16)
+	}
+	if strings.TrimSpace(key) == "" || len(key) > maxKey {
+		return nil, refuse("key must be non-blank and at most %d bytes", maxKey)
+	}
+	if err := reservedKey(key); err != nil {
+		return nil, err
+	}
+	p := tg.SendRichMessageParams{ChatID: s.cfg.Bot.ChatID, RichMessage: raw}
+	if p.DisableNotification, err = req.flag("silent"); err != nil {
+		return nil, err
+	}
+	if p.ProtectContent, err = req.flag("protect_content"); err != nil {
+		return nil, err
+	}
+	tid, err := req.positive("message_thread_id")
+	if err != nil {
+		return nil, err
+	}
+	if topic, _ := req.str("topic"); topic == "" && req["conversation"] == nil && tid > 0 {
+		req["conversation"] = yard.Conversation(s.cfg.Bot.ChatID, tid)
+	}
+	rt, err := s.route(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if tid != 0 && tid != rt.Thread {
+		return nil, refuse("message_thread_id must name the routed topic")
+	}
+	p.MessageThreadID = rt.Thread
+	conv := rt.Conversation
+	if keyboard(req["keyboard"]) {
+		o := outbound{key: key}
+		reason := s.agentKeyboard(&o, req["keyboard"])
+		if reason == "" && len(o.asks) > 0 {
+			reason = "invalid_keyboard"
+		}
+		if reason != "" {
+			return receipt{Conversation: conv, Reason: reason, FailureKind: permanent}, nil
+		}
+		p.ReplyMarkup = o.keyboard
+	}
+	fp := fingerprint(map[string]any{"conversation": conv, "rich": obj, "silent": p.DisableNotification,
+		"protect": p.ProtectContent, "keyboard": p.ReplyMarkup})
+	d, reserved, err := s.st.ReserveDeliveryIn(ctx, key, fp, conv, s.now())
+	if errors.Is(err, store.ErrFingerprintMismatch) {
+		return receipt{Conversation: conv, Reason: "idempotency_key_conflict", FailureKind: permanent}, nil
+	}
+	if err != nil || !reserved {
+		r := ledgerReceipt(d, err)
+		r.Conversation = conv
+		return r, nil
+	}
+	var m tg.Message
+	unlock, err := s.relay.LockThreadPost(ctx, rt.Thread)
+	if err != nil {
+		err = &tg.DeliveryError{Kind: tg.ErrNotSent, Method: "sendRichMessage", Err: err}
+	} else {
+		defer unlock()
+		if m, err = s.bot.SendRichMessage(ctx, p); err == nil && m.MessageID == 0 {
+			err = &tg.DeliveryError{Kind: tg.ErrUnconfirmed, Method: "sendRichMessage", Err: errors.New("no message in the answer")}
+		}
+	}
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	id := ""
+	if err == nil {
+		id = strconv.FormatInt(m.MessageID, 10)
+	}
+	r := telegramReceipt(err)
+	r.Conversation = conv
+	if ferr := s.st.FinishDelivery(save, key, statusOf(err), id, s.now()); ferr != nil {
+		s.log.Error("httpapi: delivery outcome not recorded", "err", ferr)
+	}
+	if err == nil {
+		r.MessageID = id
+		s.relay.OutboundPosted(rt.Thread, conv)
+	}
+	return r, nil
+}

@@ -875,3 +875,23 @@ func TestWidgetPassthroughSizeGuardAndSettings(t *testing.T) {
 		t.Fatalf("widget_query decode %+v %v", u.WidgetQuery, err)
 	}
 }
+
+func TestSendRichMessagePassthroughAndGuard(t *testing.T) {
+	f, c := newFake(t, func(r recorded, w http.ResponseWriter) { reply(w, 200, okMessage(9)) })
+	rich := json.RawMessage(`{"blocks":[{"type":"table","future":1}]}`)
+	m, err := c.SendRichMessage(context.Background(), SendRichMessageParams{ChatID: 42, MessageThreadID: 3, RichMessage: rich, ProtectContent: true})
+	j := f.seen()[0].JSON
+	if err != nil || m.MessageID != 9 || j["message_thread_id"] != 3.0 || j["protect_content"] != true ||
+		j["rich_message"].(map[string]any)["blocks"].([]any)[0].(map[string]any)["future"] != 1.0 {
+		t.Fatalf("sendRichMessage %+v %v %v", m, err, j)
+	}
+	for _, bad := range []string{"", "null", "[]", `"x"`, "{"} {
+		var ve *ValidationError
+		if _, err := c.SendRichMessage(context.Background(), SendRichMessageParams{ChatID: 42, RichMessage: json.RawMessage(bad)}); !errors.As(err, &ve) {
+			t.Fatalf("%q: %v", bad, err)
+		}
+	}
+	if len(f.seen()) != 1 {
+		t.Fatal("invalid rich_message reached Telegram")
+	}
+}
