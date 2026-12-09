@@ -40,6 +40,7 @@ func (r *Relay) nudgeHeld(ctx context.Context, e yard.Event) error {
 		Pane     string `json:"pane"`
 		Reason   string `json:"reason"`
 		Recovery string `json:"recovery"`
+		Gate     string `json:"gate"`
 	}
 	if err := json.Unmarshal(e.Data, &d); err != nil {
 		return errors.New("invalid nudge_held data")
@@ -71,9 +72,9 @@ func (r *Relay) nudgeHeld(ctx context.Context, e yard.Event) error {
 		ChatID: r.cfg.Bot.ChatID, MessageThreadID: routes[0].Thread, Text: text, ParseMode: tg.ParseModeHTML,
 		LinkPreviewOptions: &tg.LinkPreviewOptions{IsDisabled: true},
 	}
-	// --clear refuses at a dialog or login screen by design, so those
-	// alerts go out buttonless; anything else keeps both buttons.
-	clearable := d.Reason != "dialog" && d.Reason != "not_logged_in" &&
+	// --clear refuses at a dialog or login screen, and a gate hold still
+	// blocks delivery after a clear, so those alerts go buttonless.
+	clearable := d.Gate == "" && d.Reason != "dialog" && d.Reason != "not_logged_in" &&
 		!strings.HasPrefix(d.Reason, "the agent is at a dialog")
 	callback := config.NudgeHeldCallbackPrefix + d.Crew + ":" + seq + ":"
 	if clearable && len(callback+"dismiss") <= tg.MaxCallbackDataBytes {

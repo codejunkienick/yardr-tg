@@ -44,7 +44,7 @@ func TestNudgeHeldDelivery(t *testing.T) {
 		t.Fatalf("keyboard = %+v", kb)
 	}
 	held := []string{`{"crew":"c","reason":"dialog"}`, `{"crew":"c","reason":"not_logged_in"}`,
-		`{"crew":"c","reason":"the agent is at a dialog, so a nudge is not typed there: its Enter would answer the dialog. It is typed once the dialog is gone. Answer it in its pane"}`}
+		`{"crew":"c","reason":"the agent is at a dialog, so a nudge is not typed there: its Enter would answer the dialog. It is typed once the dialog is gone. Answer it in its pane"}`, `{"crew":"c","reason":"deploy window closed","gate":"pre_nudge_gate"}`}
 	for _, d := range held {
 		e.Seq++
 		e.Data = []byte(d)
