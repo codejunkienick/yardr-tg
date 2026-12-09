@@ -22,6 +22,7 @@ type turn struct {
 	seq, mid            int64
 	conv, crew, snippet string
 	landedAt            time.Time
+	delivered           bool // shown to the crew; no longer queued
 }
 
 type threadState struct {
@@ -104,6 +105,7 @@ func (a *Awareness) Restore(ctx context.Context) {
 		restored[row.ThreadID] = append(restored[row.ThreadID], turn{
 			seq: row.Seq, mid: row.MessageID, conv: row.ConversationID,
 			crew: row.Crew, snippet: snip, landedAt: row.LandedAt,
+			delivered: row.State != store.ReadLanded,
 		})
 	}
 	a.mu.Lock()
@@ -262,6 +264,11 @@ func (a *Awareness) OnStreamEvent(kind string, seq uint64, d event) {
 		a.mu.Unlock()
 		a.kickTyping()
 		a.notify(touched)
+	case "inbox_read", "inbox_shown":
+		if d.Session != "" || d.Reader == "" || d.Through == nil {
+			return
+		}
+		a.notify(a.markDelivered(d.Reader, *d.Through))
 	case "replied":
 		if d.Source == a.r.cfg.Yardr.Source && d.Seq != nil {
 			a.dropTurns(func(t turn) bool { return t.seq == *d.Seq && t.crew == d.Crew }, true)
@@ -271,6 +278,26 @@ func (a *Awareness) OnStreamEvent(kind string, seq uint64, d event) {
 			a.dropTurns(func(t turn) bool { return t.seq == int64(seq) && d.Deliveries[t.crew] == "" }, true)
 		}
 	}
+}
+
+// markDelivered flags crew's turns up to seq through as shown to the crew and
+// returns the threads whose queued count changed.
+func (a *Awareness) markDelivered(crew string, through int64) []int64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var touched []int64
+	for th, ts := range a.threads {
+		changed := false
+		for i := range ts.turns {
+			if t := &ts.turns[i]; t.crew == crew && !t.delivered && t.seq <= through {
+				t.delivered, changed = true, true
+			}
+		}
+		if changed {
+			touched = append(touched, th)
+		}
+	}
+	return touched
 }
 
 // OnDraftStopped interrupts the crew session for a stopped draft and settles
@@ -339,15 +366,25 @@ func (a *Awareness) ThreadState(thread int64) (bool, []string) {
 	return false, out
 }
 
-// PendingCount is the live number of unanswered/undelivered turns on
-// thread; the status pin shows it while a draft is streaming.
+// PendingCount is the live number of queued turns on thread, those not yet
+// shown to the crew; the status pin shows it while a draft is streaming.
 func (a *Awareness) PendingCount(thread int64) int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if ts := a.threads[thread]; ts != nil {
-		return len(ts.turns)
+		return len(ts.turns) - countDelivered(ts.turns)
 	}
 	return 0
+}
+
+func countDelivered(turns []turn) int {
+	n := 0
+	for _, t := range turns {
+		if t.delivered {
+			n++
+		}
+	}
+	return n
 }
 
 // ActiveThreads returns every thread that currently holds an active turn.

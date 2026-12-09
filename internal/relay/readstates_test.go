@@ -87,7 +87,7 @@ func TestStatusPinRender(t *testing.T) {
 	}
 }
 
-// Pending turns pin `pending (N)` after ctx during a draft, clearing on settle.
+// Queued turns pin `pending (N)` after ctx during a draft, dropping once shown.
 func TestStatusPinPendingCount(t *testing.T) {
 	tr, ctx := newTestRelay(t, true), t.Context()
 	tr.yard.Result("GetCrew", `{"model":"m","context_pct":24}`)
@@ -104,6 +104,14 @@ func TestStatusPinPendingCount(t *testing.T) {
 	check("m · ctx 24% · pending (1)")
 	tr.r.aware.Landed(ctx, Route{Conversation: "1", Crew: "c"}, 0, 61, 11, "two")
 	check("m · ctx 24% · pending (2)")
+	// Shown to the crew through seq 10: one queued turn left, draft still live.
+	seq10 := int64(10)
+	tr.r.aware.OnStreamEvent("inbox_shown", 12, event{Reader: "other", Through: &seq10})
+	check("m · ctx 24% · pending (2)")
+	tr.r.aware.OnStreamEvent("inbox_shown", 12, event{Reader: "c", Through: &seq10})
+	check("m · ctx 24% · pending (1)")
+	tr.r.aware.OnStreamEvent("inbox_read", 13, event{Reader: "c", Through: new(int64(11))})
+	check("m · ctx 24%")
 	tr.r.TurnSent("1", 0)
 	check("m · ctx 24%")
 }
