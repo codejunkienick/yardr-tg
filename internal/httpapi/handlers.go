@@ -768,6 +768,12 @@ func (s *Server) apiSidingCard(ctx context.Context, req request, keyHeader strin
 	if s.hubs == nil {
 		return receipt{Conversation: rt.Conversation, Reason: "operator_not_configured", FailureKind: permanent}, nil
 	}
+	// The post holds the thread's draft gate through OutboundPosted below.
+	unlock, err := s.relay.LockThreadPost(ctx, rt.Thread)
+	if err != nil {
+		return receipt{Conversation: rt.Conversation, Reason: reasonNotSent, FailureKind: transient}, nil
+	}
+	defer unlock()
 	mid, already, err := s.hubs.SidingCard(ctx, hubs.SidingRequest{Depot: sel[0], Flow: sel[1], Stage: sel[2], Group: sel[3],
 		Thread: rt.Thread, Silent: silent, Key: key})
 	var ce *yard.CallError
@@ -813,6 +819,12 @@ func (s *Server) publish(ctx context.Context, req request, keyHeader, what, id s
 	if s.cards == nil {
 		return receipt{Conversation: rt.Conversation, Reason: "cards_not_owned", FailureKind: permanent}, nil
 	}
+	// The post holds the thread's draft gate through OutboundPosted below.
+	unlock, err := s.relay.LockThreadPost(ctx, rt.Thread)
+	if err != nil {
+		return receipt{Conversation: rt.Conversation, Reason: reasonNotSent, FailureKind: transient}, nil
+	}
+	defer unlock()
 	p, err := s.cards.Publish(ctx, cards.PublishRequest{CardID: id, ThreadID: rt.Thread, Silent: silent, Key: key})
 	if p.MessageID > 0 && !p.Already {
 		s.relay.OutboundPosted(rt.Thread, rt.Conversation)

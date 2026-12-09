@@ -189,6 +189,7 @@ func (a *Awareness) Landed(ctx context.Context, rt Route, thread, mid int64, seq
 // OnSend settles turns answered by an outbound send on conv (either replyTo
 // or all of conv when replyTo == 0) and clears typing on conv. It never
 // writes earlyReact so a fallback reply_to cannot pre-settle a future turn.
+// The caller holds the thread's post lock across the send and this call.
 func (a *Awareness) OnSend(conv string, replyTo int64) {
 	a.r.reads.mu.Lock()
 	a.mu.Lock()
@@ -215,11 +216,24 @@ func (a *Awareness) OnReact(mid int64) {
 	if mid <= 0 {
 		return
 	}
+	match := func(t turn) bool { return t.mid == mid }
 	a.r.reads.mu.Lock()
 	settled := a.r.reads.settleDoneLocked("", mid)
+	a.r.reads.mu.Unlock()
+	touched := a.dropSerialized(match, true)
+	// Rows created while the drop ran are done too, so a retried
+	// inbound receipt cannot reinstall the turn.
+	a.r.reads.mu.Lock()
+	settled = a.r.reads.settleDoneLocked("", mid) || settled
 	a.mu.Lock()
-	touched := a.dropTurnsLocked(func(t turn) bool { return t.mid == mid }, true)
-	if len(touched) == 0 && !settled {
+	present := false
+	for _, ts := range a.threads {
+		if slices.ContainsFunc(ts.turns, match) {
+			present = true
+			break
+		}
+	}
+	if !present && len(touched) == 0 && !settled {
 		for len(a.earlyReact) >= earlyReactCap {
 			for m := range a.earlyReact {
 				delete(a.earlyReact, m)
@@ -230,11 +244,14 @@ func (a *Awareness) OnReact(mid int64) {
 	}
 	a.mu.Unlock()
 	a.r.reads.mu.Unlock()
+	if present {
+		touched = append(touched, a.dropSerialized(match, true)...)
+	}
 	a.notify(touched)
 }
 
 // OnOutboundPosted clears typing and replaces the draft retired by Telegram,
-// keeping the turn queue intact.
+// keeping the turn queue intact. The caller holds the thread's post lock.
 func (a *Awareness) OnOutboundPosted(thread int64, conv string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -254,14 +271,16 @@ func (a *Awareness) OnStreamEvent(kind string, seq uint64, d event) {
 			return
 		}
 		working := kind == "crew_status" && d.Status == "working"
-		var touched []int64
 		a.mu.Lock()
 		a.crews[d.Crew] = working
 		if !working && a.yard != nil {
 			a.idleAfter[d.Crew] = max(a.idleAfter[d.Crew], int64(seq))
-			touched = a.dropTurnsLocked(func(t turn) bool { return t.crew == d.Crew && t.seq < int64(seq) }, false)
 		}
 		a.mu.Unlock()
+		var touched []int64
+		if !working && a.yard != nil {
+			touched = a.dropSerialized(func(t turn) bool { return t.crew == d.Crew && t.seq < int64(seq) }, false)
+		}
 		a.kickTyping()
 		a.notify(touched)
 	case "inbox_read", "inbox_shown":
@@ -470,25 +489,62 @@ func (a *Awareness) clearTypingLocked(conv string) {
 }
 
 func (a *Awareness) dropTurns(match func(turn) bool, clearTyping bool) {
-	a.mu.Lock()
-	touched := a.dropTurnsLocked(match, clearTyping)
-	a.mu.Unlock()
-	a.notify(touched)
+	a.notify(a.dropSerialized(match, clearTyping))
 }
 
 func (a *Awareness) dropTurnsLocked(match func(turn) bool, clearTyping bool) []int64 {
 	var touched []int64
+	for th := range a.threads {
+		if a.dropThreadLocked(th, match, clearTyping) {
+			touched = append(touched, th)
+		}
+	}
+	return touched
+}
+
+// dropThreadLocked drops match's turns on one thread; a.mu is held.
+func (a *Awareness) dropThreadLocked(thread int64, match func(turn) bool, clearTyping bool) bool {
+	ts := a.threads[thread]
+	if ts == nil {
+		return false
+	}
+	kept := slices.DeleteFunc(ts.turns, match)
+	if len(kept) == len(ts.turns) {
+		return false
+	}
+	ts.turns = kept
+	if len(kept) == 0 && clearTyping {
+		ts.typingOpen, ts.typingUntil = time.Time{}, time.Time{}
+	}
+	a.syncDraftLocked(thread, true)
+	return true
+}
+
+// dropSerialized drops match's turns thread by thread, holding each
+// thread's post lock across its draft cancel so a tick already
+// dispatched completes before the drop instead of re-arming CanStop
+// after it. One thread at a time: two post locks are never held.
+func (a *Awareness) dropSerialized(match func(turn) bool, clearTyping bool) []int64 {
+	a.mu.Lock()
+	var threads []int64
 	for th, ts := range a.threads {
-		kept := slices.DeleteFunc(ts.turns, match)
-		if len(kept) == len(ts.turns) {
-			continue
+		if slices.ContainsFunc(ts.turns, match) {
+			threads = append(threads, th)
 		}
-		ts.turns = kept
-		if len(kept) == 0 && clearTyping {
-			ts.typingOpen, ts.typingUntil = time.Time{}, time.Time{}
+	}
+	a.mu.Unlock()
+	var touched []int64
+	for _, th := range threads {
+		// Background: settlement must complete; the holder always
+		// releases after its bounded Telegram call.
+		unlock, _ := a.r.LockThreadPost(context.Background(), th)
+		a.mu.Lock()
+		dropped := a.dropThreadLocked(th, match, clearTyping)
+		a.mu.Unlock()
+		unlock()
+		if dropped {
+			touched = append(touched, th)
 		}
-		a.syncDraftLocked(th, true)
-		touched = append(touched, th)
 	}
 	return touched
 }

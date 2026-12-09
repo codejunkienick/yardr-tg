@@ -292,6 +292,37 @@ func TestRestoreSerializedWithConcurrentTurnSent(t *testing.T) {
 	assertNoMoreDrafts(t, tr.tg)
 }
 
+// A react settling the last turn waits for an in-flight draft tick so the
+// drop lands after the tick completes instead of re-arming CanStop after it.
+func TestReactWaitsForInflightDraft(t *testing.T) {
+	tr, ctx := newTestRelay(t, true), t.Context()
+	tr.yard.Result("SessionScreen", map[string]string{"screen": "Working\n"})
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	tr.tg.Reply = func(_ http.ResponseWriter, c testutil.Call) bool {
+		if c.Method == "sendMessageDraft" {
+			once.Do(func() { close(entered) })
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+		return false
+	}
+	tr.r.aware.Landed(ctx, Route{Conversation: "c", Crew: "neon"}, 9, 100, 1, "hi")
+	<-entered
+	reacted := make(chan struct{})
+	go func() { tr.r.aware.OnReact(100); close(reacted) }()
+	select {
+	case <-reacted:
+		t.Fatal("react settled while a draft tick was in flight")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	<-reacted
+	assertNoMoreDrafts(t, tr.tg)
+}
+
 func assertNoMoreDrafts(t *testing.T, f *testutil.Telegram) {
 	t.Helper()
 	time.Sleep(30 * time.Millisecond)

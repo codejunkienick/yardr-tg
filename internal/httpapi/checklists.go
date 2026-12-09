@@ -52,6 +52,12 @@ func (s *Server) apiChecklist(ctx context.Context, req request, keyHeader string
 	body, visible, keyboard := relay.RenderChecklist(c)
 	fp := fingerprint(map[string]any{"route": "checklist", "conversation": c.ConversationID,
 		"title": c.Title, "tasks": c.Tasks, "interactive": c.Interactive, "silent": silent})
+	// The post holds the thread's draft gate through OutboundPosted below.
+	unlock, err := s.relay.LockThreadPost(ctx, rt.Thread)
+	if err != nil {
+		return receipt{Conversation: c.ConversationID, Reason: reasonNotSent, FailureKind: transient}, nil
+	}
+	defer unlock()
 	d, reserved, err := s.st.ReserveDelivery(ctx, key, fp, s.now())
 	if errors.Is(err, store.ErrFingerprintMismatch) {
 		return receipt{Conversation: c.ConversationID, Reason: "idempotency_key_conflict", FailureKind: permanent}, nil

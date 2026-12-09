@@ -101,6 +101,12 @@ func (s *Server) apiCarousel(ctx context.Context, req request, keyHeader string)
 		"route": "carousel", "conversation": rt.Conversation, "pages": rawPages,
 		"pick_label": pickLabel, "actions": actions, "format": fmtName, "silent": silent,
 	})
+	// The post holds the thread's draft gate through OutboundPosted below.
+	unlock, err := s.relay.LockThreadPost(ctx, rt.Thread)
+	if err != nil {
+		return carouselReceipt{Conversation: rt.Conversation, Reason: reasonNotSent, FailureKind: transient}, nil
+	}
+	defer unlock()
 	d, reserved, err := s.st.ReserveDeliveryIn(ctx, key, fp, rt.Conversation, s.now())
 	if errors.Is(err, store.ErrFingerprintMismatch) {
 		return carouselReceipt{Conversation: rt.Conversation, Reason: "idempotency_key_conflict", FailureKind: permanent}, nil

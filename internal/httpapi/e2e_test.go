@@ -155,6 +155,25 @@ func TestTellRotatesDraftUntilSend(t *testing.T) {
 		ds := drafts()
 		return ds[len(ds)-1].Body["draft_id"] != first
 	})
+	hold.Store(true)
+	testutil.Wait(t, "gated draft", func() bool { return !hold.Load() })
+	<-draftStarted
+	cl := make(chan map[string]any, 1)
+	go func() {
+		_, ans := b.post(t, "/v1/checklist", secret, map[string]any{"title": "t",
+			"tasks": []any{map[string]any{"id": "a", "text": "x"}}, "key": "cl"})
+		cl <- ans
+	}()
+	select {
+	case <-cl:
+		t.Fatal("checklist posted while a draft tick was in flight")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(releaseDraft)
+	if ans := <-cl; ans["delivered"] != true || ans["message_id"] == "" {
+		t.Fatalf("checklist: %v", ans)
+	}
+	draftStarted, releaseDraft = make(chan struct{}), make(chan struct{})
 	b.tg.Refuse.Store(true)
 	if code, ans := b.post(t, "/v1/send", secret, map[string]any{"text": "retry", "key": "retry", "reply_to": 60}); code != 200 || ans["delivered"] == true {
 		t.Fatalf("refused send: %d %v", code, ans)
@@ -166,7 +185,7 @@ func TestTellRotatesDraftUntilSend(t *testing.T) {
 	n := len(drafts())
 	overlapped := make(chan bool, 1)
 	time.AfterFunc(100*time.Millisecond, func() {
-		overlapped <- len(b.called("sendMessage")) != 1
+		overlapped <- len(b.called("sendMessage")) != 2
 		close(releaseDraft)
 	})
 	code, ans := b.post(t, "/v1/send", secret, map[string]any{"text": "fixed", "key": "send", "reply_to": 60})
