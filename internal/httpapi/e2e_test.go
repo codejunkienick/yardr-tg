@@ -976,6 +976,10 @@ func TestRichRoute(t *testing.T) {
 		ans["conversation"] != "1001:topic:77" || b.called("sendRichMessage")[2].Body["message_thread_id"] != 77.0 {
 		t.Fatalf("unkeyed, thread-routed: %v", ans)
 	}
+	if _, ans = b.post(t, "/v1/rich", secret, map[string]any{"rich_message": rich, "conversation": "", "message_thread_id": 77}); ans["delivered"] != true ||
+		ans["conversation"] != "1001:topic:77" {
+		t.Fatalf("empty conversation, thread-routed: %v", ans)
+	}
 	if _, ans = b.post(t, "/v1/rich", secret, map[string]any{"rich_message": rich, "keyboard": []any{[]any{map[string]any{"text": "x", "callback_data": "zz:1"}}}}); ans["reason"] != "foreign_callback_data" {
 		t.Fatalf("foreign keyboard: %v", ans)
 	}

@@ -76,7 +76,7 @@ func (s *Server) apiRich(ctx context.Context, req request, keyHeader string) (an
 	if err != nil {
 		return nil, err
 	}
-	if topic, _ := req.str("topic"); topic == "" && req["conversation"] == nil && tid > 0 {
+	if topic, _ := req.str("topic"); topic == "" && (req["conversation"] == nil || req["conversation"] == "") && tid > 0 {
 		req["conversation"] = yard.Conversation(s.cfg.Bot.ChatID, tid)
 	}
 	rt, err := s.route(ctx, req)
