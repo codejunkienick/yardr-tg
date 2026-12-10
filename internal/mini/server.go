@@ -50,6 +50,7 @@ type bootstrap struct {
 // Server holds the metadata authorized clients see.
 type Server struct {
 	cfg          *config.Config
+	base         string
 	key          [sha256.Size]byte
 	userID       int64
 	maxAge       time.Duration
@@ -96,8 +97,13 @@ func New(o Options) (*Server, error) {
 	if now == nil {
 		now = time.Now
 	}
+	base := cfg.Mini.BasePath
+	if base == "" {
+		base = config.DefaultMiniBasePath
+	}
 	return &Server{
 		cfg:          cfg,
+		base:         base,
 		key:          deriveKey(o.BotToken),
 		userID:       cfg.Bot.UserID,
 		maxAge:       time.Duration(cfg.Mini.MaxAgeSeconds) * time.Second,
@@ -131,7 +137,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	switch {
 	case s == nil:
-	case strings.HasPrefix(p, "/mini/api/"):
+	case strings.HasPrefix(p, s.base+"/api/"):
 		if !s.authorized(r.Header.Get(initDataHeader), s.now()) {
 			writeError(w, http.StatusForbidden, "forbidden")
 			return
@@ -139,7 +145,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if s.dispatchAPI(w, r) {
 			return
 		}
-	case (p == "/mini" || p == "/mini/") && r.Method == http.MethodGet:
+	case (p == s.base || p == s.base+"/") && r.Method == http.MethodGet:
 		h.Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(indexHTML)
 		return
@@ -149,19 +155,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request) bool {
 	p := r.URL.Path
+	api := s.base + "/api"
 	switch {
-	case p == "/mini/api/bootstrap" && r.Method == http.MethodGet:
+	case p == api+"/bootstrap" && r.Method == http.MethodGet:
 		_, _ = w.Write(s.bootstrap)
 		return true
-	case p == "/mini/api/home" && r.Method == http.MethodGet:
+	case p == api+"/home" && r.Method == http.MethodGet:
 		s.handleHome(w, r)
 		return true
-	case strings.HasPrefix(r.URL.EscapedPath(), mediaPrefix) && r.Method == http.MethodGet:
-		s.handleMedia(w, r, strings.TrimPrefix(r.URL.EscapedPath(), mediaPrefix))
+	case strings.HasPrefix(r.URL.EscapedPath(), api+"/media/") && r.Method == http.MethodGet:
+		s.handleMedia(w, r, strings.TrimPrefix(r.URL.EscapedPath(), api+"/media/"))
 		return true
-	case strings.HasPrefix(p, "/mini/api/beads/"):
+	case strings.HasPrefix(p, api+"/beads/"):
 		// Use EscapedPath so encoded slashes cannot smuggle past segment splitting.
-		rest := strings.TrimPrefix(r.URL.EscapedPath(), "/mini/api/beads/")
+		rest := strings.TrimPrefix(r.URL.EscapedPath(), api+"/beads/")
 		if rest == "" {
 			return false
 		}

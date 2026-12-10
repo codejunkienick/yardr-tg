@@ -13,11 +13,28 @@ import (
 	"unicode/utf8"
 )
 
+// miniBasePathRE is one or more /-separated segments; ".." is rejected
+// separately because the segment class admits dots.
+var miniBasePathRE = regexp.MustCompile(`^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$`)
+
 func (c *Config) validateMini() error {
 	m := c.Mini
 	if m.Enabled && !c.Yardr.OperatorActs() {
 		return fail("mini.enabled needs yardr.home and yardr.operator")
 	}
+	base := strings.TrimSuffix(m.BasePath, "/")
+	if !miniBasePathRE.MatchString(base) {
+		return fail("mini.base_path must be a path like /mini: a leading slash, [A-Za-z0-9._-] segments, no trailing slash")
+	}
+	for segment := range strings.SplitSeq(base, "/") {
+		if segment == ".." {
+			return fail("mini.base_path must not contain ..")
+		}
+	}
+	if base == "/v1" || strings.HasPrefix(base, "/v1/") {
+		return fail("mini.base_path must not collide with the /v1/* API")
+	}
+	c.Mini.BasePath = base
 	if m.MaxAgeSeconds < 60 || m.MaxAgeSeconds > 86400 {
 		return fail("mini.max_age_seconds must be an integer from 60 to 86400")
 	}

@@ -57,6 +57,7 @@ method      = "auto"                         # "auto" (GPU, CPU fallback), "cpu"
 
 [mini]                                      # optional Telegram Mini App (see docs/mini-app.md)
 enabled         = false
+# base_path    = "/odyssey"                 # mount prefix, default "/mini"
 local_read_url  = "http://127.0.0.1:8793"
 max_age_seconds = 3600                        # 60..86400
 # forge_base_url = "https://forge.example"
@@ -96,7 +97,7 @@ Each alert goes exactly once per provider, window and reset time (without a rese
 
 ## Mini App (`[mini]`)
 
-With `enabled = true`, the bridge serves the Telegram Mini App shell at `GET /mini` and `GET /mini/` and its operator-only API at `/mini/api/*`, gated by the `X-Telegram-Init-Data` HMAC check plus the `user.id == bot.user_id` allowlist; with `false` (the default), those paths answer `404`. Enabling it needs `[yardr] home` + `operator`. `local_read_url` (default `http://127.0.0.1:8793`) must be a loopback `http://` URL with an explicit port and no userinfo, query, fragment or traversal; `max_age_seconds` (default `3600`, valid `60`–`86400`) bounds the `initData` replay window; `forge_base_url` (default unset) is an optional `http://`/`https://` link base without userinfo, query, fragment or control characters. The tunnel rule, BotFather setup and threat model live in [`mini-app.md`](mini-app.md).
+With `enabled = true`, the bridge serves the Telegram Mini App shell at `GET <base_path>` and `GET <base_path>/` and its operator-only API at `<base_path>/api/*`, gated by the `X-Telegram-Init-Data` HMAC check plus the `user.id == bot.user_id` allowlist; with `false` (the default), those paths answer `404`. Enabling it needs `[yardr] home` + `operator`. `base_path` (default `/mini`, e.g. `/odyssey`) mounts the shell and API under another prefix so several yards can share one tunnel hostname; it must be a `/`-led path of `[A-Za-z0-9._-]` segments and must not be `/v1` or under it. `local_read_url` (default `http://127.0.0.1:8793`) must be a loopback `http://` URL with an explicit port and no userinfo, query, fragment or traversal; `max_age_seconds` (default `3600`, valid `60`–`86400`) bounds the `initData` replay window; `forge_base_url` (default unset) is an optional `http://`/`https://` link base without userinfo, query, fragment or control characters. The tunnel rule, BotFather setup and threat model live in [`mini-app.md`](mini-app.md).
 
 ## Feature reference
 
@@ -114,7 +115,7 @@ With `enabled = true`, the bridge serves the Telegram Mini App shell at `GET /mi
 - **Mail mirrors.** Whole mail is on whenever yard RPC is configured: a tell's whole mail is mirrored into the chat and the mail's own tell is then a delivered no-op; `[yardr.mail] enabled = false` opts out. `[yardr.peer_mail]` mirrors linked-yard mail of the listed crew into a topic.
 - **Custom commands.** `[[command]]` adds `/name` handlers — an executable or a `http://127.0.0.1:<port>/…` URL — answering `{"actions": [...]}` over JSON, with their own callback prefixes; `[[menu]]` adds plain menu entries. The `/` menu is set from all of these.
 - **i18n and time.** All UI text is embedded in English and Russian (`language = "en" | "ru"`); `timezone` takes an IANA zone or a `±HH:MM` offset, and the IANA database is compiled in.
-- **Telegram Mini App** (with `[mini] enabled = true`). The `/mini` shell and `/mini/api/*` behind `X-Telegram-Init-Data` HMAC-SHA256 plus the operator allowlist, exposed through a `/mini/*`-only Cloudflare Tunnel ingress (see [`mini-app.md`](mini-app.md)).
+- **Telegram Mini App** (with `[mini] enabled = true`). The shell and API (under `[mini] base_path`, `/mini` by default) behind `X-Telegram-Init-Data` HMAC-SHA256 plus the operator allowlist, exposed through a base-path-only Cloudflare Tunnel ingress (see [`mini-app.md`](mini-app.md)).
 
 ## Check and serve
 

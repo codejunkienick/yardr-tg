@@ -156,8 +156,12 @@ func (s *Server) Handler() http.Handler {
 		"/v1/topic-close": s.apiTopicClose, "/v1/topic-reopen": s.apiTopicReopen, "/v1/topic-icons": s.apiTopicIcons,
 	}
 	gets := map[string]bool{"/v1/posted": true, "/v1/read": true, "/v1/topic-icons": true}
+	base := s.cfg.Mini.BasePath
+	if base == "" {
+		base = config.DefaultMiniBasePath
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/mini" || strings.HasPrefix(r.URL.Path, "/mini/") {
+		if r.URL.Path == base || strings.HasPrefix(r.URL.Path, base+"/") {
 			s.mini.ServeHTTP(w, r)
 			return
 		}

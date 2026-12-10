@@ -1,7 +1,8 @@
 # Telegram Mini App
 
 The Bead Parcel Tracker is a Telegram Mini App served by this bridge at
-`/mini/*`: a read-heavy mobile shell with two tabs (`Parcels`, `Lines`) for
+`<base_path>/*` (`/mini/*` unless `[mini] base_path` says otherwise): a
+read-heavy mobile shell with two tabs (`Parcels`, `Lines`) for
 watching bead parcels and their lines. The canonical asks stay in Telegram
 chat, answered through the resurfaced native cards; the Mini App never takes
 over asking. This guide covers the threat model, the `[mini]` settings, the
@@ -50,7 +51,7 @@ Defense in depth, outside in:
 4. **Fail closed.** Any failure answers `403 {"error":"forbidden"}`. No log,
    error or answer carries a token, hash or raw `initData`, and the raw bot
    token is never retained past key derivation. With `[mini] enabled = false`
-   (the default), `/mini` and `/mini/*` answer `404 {"error":"not found"}`
+   (the default), the base path answers `404 {"error":"not found"}`
    and `/v1/*` bearer behaviour is unchanged.
 
 ## Cloudflare Tunnel ingress (`cloudflared`)
@@ -106,7 +107,8 @@ operator — both fail closed by design.
 
 ```toml
 [mini]
-enabled         = false                        # true serves /mini/* (needs [yardr] home + operator)
+enabled         = false                        # true serves <base_path>/* (needs [yardr] home + operator)
+# base_path    = "/odyssey"                    # mount prefix, default "/mini"
 local_read_url  = "http://127.0.0.1:8793"      # loopback read endpoint for later phases
 max_age_seconds = 3600                         # initData replay window, 60..86400
 # forge_base_url = "https://forge.example"     # optional outbound link base
@@ -115,6 +117,11 @@ max_age_seconds = 3600                         # initData replay window, 60..864
 - `enabled` (default `false`) turns the Mini App on. Enabling it requires
   `[yardr] home` and `[yardr] operator`; otherwise `check` refuses, naming
   `mini.enabled`.
+- `base_path` (default `/mini`, e.g. `/odyssey`) mounts the shell and API
+  under another prefix so several yards can share one tunnel hostname
+  (tunnel `path: ^/odyssey(/.*)?$`, BotFather URL
+  `https://mini.example.com/odyssey/`). A trailing slash is trimmed; `/`,
+  `/v1` and anything under `/v1/` are refused.
 - `local_read_url` (default `http://127.0.0.1:8793`) is the loopback HTTP
   endpoint later phases read parcels through. It must be an `http://`
   URL on `127.0.0.1`, `::1` or `localhost` with an explicit port and no

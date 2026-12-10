@@ -40,6 +40,7 @@ type fakes struct {
 	// status turns the always-on status pin on, as serve does.
 	status       bool
 	yardSettings string
+	miniSettings string
 	// log, when set, is the API server's logger (nil: discarded, as before).
 	log *slog.Logger
 }
@@ -142,7 +143,7 @@ cards = true
 [[topic]]
 name = "Ops"
 crew = "clerk"
-`, state, botID, chatID, hook.URL, home, reactions, f.yardSettings)
+%[8]s`, state, botID, chatID, hook.URL, home, reactions, f.yardSettings, f.miniSettings)
 	cfg, err := config.Parse([]byte(raw), filepath.Join(state, "settings.toml"), state)
 	if err != nil {
 		t.Fatal(err)

@@ -15,8 +15,6 @@ import (
 	"yardr-tg/internal/yard"
 )
 
-const mediaPrefix = "/mini/api/media/"
-
 var mediaHashRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 type mediaItem struct {

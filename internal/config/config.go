@@ -238,9 +238,13 @@ type HTTP struct {
 	Listen string `toml:"listen"`
 }
 
+// DefaultMiniBasePath serves the Mini App when [mini] sets no base_path.
+const DefaultMiniBasePath = "/mini"
+
 // Mini configures the Telegram Mini App.
 type Mini struct {
 	Enabled       bool   `toml:"enabled"`
+	BasePath      string `toml:"base_path"`
 	LocalReadURL  string `toml:"local_read_url"`
 	MaxAgeSeconds int    `toml:"max_age_seconds"`
 	ForgeBaseURL  string `toml:"forge_base_url"`
@@ -405,7 +409,7 @@ func defaults(path string) *Config {
 		Crew:            "yardmaster",
 		PairingUpdateID: -1,
 		Yardr:           Yardr{Source: "tgbridge"},
-		Mini:            Mini{LocalReadURL: "http://127.0.0.1:8793", MaxAgeSeconds: 3600},
+		Mini:            Mini{BasePath: DefaultMiniBasePath, LocalReadURL: "http://127.0.0.1:8793", MaxAgeSeconds: 3600},
 		Telegram:        Telegram{SystemPrefix: DefaultSystemPrefix, ChecklistDebounceSeconds: DefaultChecklistDebounceSeconds},
 		Transcribe: Transcribe{
 			WhisperCLI: "~/work/whisper.cpp/build/bin/whisper-cli", ModelsDir: "~/work/whisper.cpp/models",

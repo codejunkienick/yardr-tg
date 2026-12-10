@@ -197,7 +197,7 @@ func TestParseDefaults(t *testing.T) {
 }
 
 func TestMiniSettings(t *testing.T) {
-	if got := mustParse(t, base).Mini; got != (Mini{LocalReadURL: "http://127.0.0.1:8793", MaxAgeSeconds: 3600}) {
+	if got := mustParse(t, base).Mini; got != (Mini{BasePath: "/mini", LocalReadURL: "http://127.0.0.1:8793", MaxAgeSeconds: 3600}) {
 		t.Fatal("incorrect mini defaults")
 	}
 	for _, tc := range []struct{ settings, key string }{
@@ -209,8 +209,24 @@ func TestMiniSettings(t *testing.T) {
 		{"local_read_url = 'http://user@localhost:8793/#'", "local_read_url"},
 		{"forge_base_url = 'http://host/a%0A'", "forge_base_url"},
 		{"forge_base_url = 'https://host/?'", "forge_base_url"},
+		{"base_path = '/'", "base_path"},
+		{"base_path = ''", "base_path"},
+		{"base_path = 'odyssey'", "base_path"},
+		{"base_path = '/odyssey//'", "base_path"},
+		{"base_path = '/a/../b'", "base_path"},
+		{"base_path = '/mini?x'", "base_path"},
+		{"base_path = '/v1'", "base_path"},
+		{"base_path = '/v1/api'", "base_path"},
 	} {
 		refuse(t, set("[mini]\n"+tc.settings), "mini."+tc.key)
+	}
+	for _, tc := range []struct{ in, want string }{
+		{"/odyssey/", "/odyssey"},
+		{"/a/b", "/a/b"},
+	} {
+		if got := mustParse(t, set("[mini]\nbase_path = '"+tc.in+"'")).Mini.BasePath; got != tc.want {
+			t.Fatalf("base_path %q parsed as %q", tc.in, got)
+		}
 	}
 	c := mustParse(t, set("[yardr]\nhome = '/y'\noperator = 'op'\ncards = false\n"+
 		"[mini]\nenabled = true\nlocal_read_url = 'http://[::1]:8793/read'\nmax_age_seconds = 60\nforge_base_url = 'https://forge.example'\nextra = true"))

@@ -599,14 +599,14 @@ func TestMiniMedia(t *testing.T) {
 		s.ServeHTTP(w, r)
 		return w
 	}
-	queryOnly := request(mediaPrefix+"parcel/"+hash(0)+"?initData="+hdr, "", "")
-	traversal := request(mediaPrefix+"..%2fparcel/"+hash(0), hdr, "")
-	nonHex := request(mediaPrefix+"parcel/"+strings.ToUpper(hash(10)), hdr, "")
+	queryOnly := request("/mini/api/media/parcel/"+hash(0)+"?initData="+hdr, "", "")
+	traversal := request("/mini/api/media/..%2fparcel/"+hash(0), hdr, "")
+	nonHex := request("/mini/api/media/parcel/"+strings.ToUpper(hash(10)), hdr, "")
 	if queryOnly.Code != 403 || traversal.Code != 400 || nonHex.Code != 400 || y.Len() != 0 {
 		t.Fatalf("query-only=%d traversal=%d non-hex=%d yard calls=%d", queryOnly.Code, traversal.Code, nonHex.Code, y.Len())
 	}
 	for i, want := range []int{200, 200, 200, 415, 415, 404, 404, 404, 404, 404} {
-		path, tag := mediaPrefix+"parcel/"+hash(i), `"`+hash(i)+`"`
+		path, tag := "/mini/api/media/parcel/"+hash(i), `"`+hash(i)+`"`
 		w := request(path, hdr, "")
 		if w.Code != want {
 			t.Fatalf("media %d: status=%d want=%d", i, w.Code, want)
@@ -630,7 +630,7 @@ func TestMiniRevisionActions(t *testing.T) {
 	y := testutil.NewYard(t)
 	now := time.Now()
 	hdr := signInitData(now, 0, `{"id":7}`, "")
-	s := &Server{yard: y.Client(t, "nick"), now: func() time.Time { return now },
+	s := &Server{base: config.DefaultMiniBasePath, yard: y.Client(t, "nick"), now: func() time.Time { return now },
 		key: deriveKey(testToken), userID: 7, maxAge: time.Hour, log: slog.New(slog.DiscardHandler)}
 	for _, tc := range []struct{ path, rpc, body, args string }{
 		{"move", "MoveBead", `"outcome":"ship","note":"ready","revision":"r2"`,
@@ -813,5 +813,39 @@ func TestMiniETAOrder(t *testing.T) {
 	plain := buildHome("y", board, nil, nil, nil, config.CardFilter{})
 	if plain.Parcels[0].ETARank != nil || plain.Parcels[1].ETARank != nil {
 		t.Fatalf("nil arrivals must omit eta_rank: %+v", plain.Parcels)
+	}
+}
+
+func TestMiniBasePath(t *testing.T) {
+	cfg := config.Config{Yard: "fixture-yard", Language: "en", Bot: config.Bot{UserID: 7},
+		Mini: config.Mini{Enabled: true, BasePath: "/odyssey", LocalReadURL: "http://127.0.0.1:8793", MaxAgeSeconds: 3600}}
+	s, err := New(Options{Config: &cfg, BotToken: testToken, BotUsername: "fixture_bot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := signInitData(time.Now(), 0, `{"id":7}`, "")
+	for _, tc := range []struct {
+		name, path, auth string
+		want             int
+	}{
+		{"shell", "/odyssey", "", 200},
+		{"shell slash", "/odyssey/", "", 200},
+		{"old shell gone", "/mini", "", 404},
+		{"old shell slash gone", "/mini/", "", 404},
+		{"bootstrap", "/odyssey/api/bootstrap", valid, 200},
+		{"bootstrap unauth", "/odyssey/api/bootstrap", "", 403},
+		{"old bootstrap gone", "/mini/api/bootstrap", valid, 404},
+		{"unknown API", "/odyssey/api/unknown", valid, 404},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, r := httptest.NewRecorder(), httptest.NewRequest("GET", tc.path, nil)
+			if tc.auth != "" {
+				r.Header.Set(initDataHeader, tc.auth)
+			}
+			s.ServeHTTP(w, r)
+			if w.Code != tc.want {
+				t.Fatalf("GET %s: %d, want %d", tc.path, w.Code, tc.want)
+			}
+		})
 	}
 }

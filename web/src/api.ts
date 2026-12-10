@@ -165,6 +165,13 @@ export function defaultCountdown(at: string, now: number, lang: string) {
   return relative.format(seconds, "second");
 }
 
+// apiBase is the mount point the shell was served from: the server answers
+// <basePath> and <basePath>/ with this bundle, so the API lives at
+// <basePath>/api whatever the configured base_path is.
+function apiBase(): string {
+  return `${window.location.pathname.replace(/\/+$/, "")}/api`;
+}
+
 export function miniAPI(initData: string) {
   async function request(
     path: string,
@@ -172,7 +179,7 @@ export function miniAPI(initData: string) {
   ): Promise<Response> {
     const headers = new Headers(options.headers);
     headers.set("X-Telegram-Init-Data", initData);
-    const response = await fetch(`/mini/api${path}`, {
+    const response = await fetch(`${apiBase()}${path}`, {
       ...options,
       headers,
       redirect: "error",
