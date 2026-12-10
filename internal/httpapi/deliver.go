@@ -158,7 +158,7 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 	// Every path is checked against the protected-path policy before the
 	// ledger is touched; each Open checks it again on the file it opens.
 	var files []media.Outbound
-	for _, f := range o.files {
+	for i, f := range o.files {
 		ob, err := media.PrepareOutbound(s.cfg, f.Kind, f.Path)
 		var oe *media.OutboundError
 		if errors.As(err, &oe) {
@@ -166,7 +166,16 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 		} else if err != nil {
 			return fail("attachment_file_unreadable")
 		}
+		o.files[i].Kind = ob.Kind
 		files = append(files, ob)
+	}
+	// Extensionless paths resolved their kinds above; re-run the gates
+	// that could not judge them. For known kinds this repeats the verdict.
+	if r := albumRefusal(o.files); r != "" {
+		return fail(r)
+	}
+	if o.keyboard != nil && !keyboardFits(o) {
+		return fail("invalid_keyboard")
 	}
 	d, reserved, err := s.st.ReserveDeliveryIn(ctx, o.key, fp, conv, s.now())
 	if errors.Is(err, store.ErrFingerprintMismatch) {
@@ -309,6 +318,9 @@ func albumRefusal(fs []file) string {
 	docs, visual := false, false
 	for _, f := range fs {
 		switch f.Kind {
+		case "":
+			// An extensionless path whose kind PrepareOutbound still
+			// has to sniff; send re-checks once every kind is resolved.
 		case tg.KindDocument:
 			docs = true
 		case tg.KindPhoto, tg.KindVideo:

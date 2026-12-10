@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -90,6 +91,7 @@ func (s *Server) apiCarousel(ctx context.Context, req request, keyHeader string)
 			} else if err != nil {
 				return nil, refuse("pages[%d]: attachment_file_unreadable", i)
 			}
+			pages[i].Kind = ob.Kind
 			prepared[i] = ob
 		}
 	}
@@ -249,10 +251,12 @@ func parseCarouselPages(v any) ([]store.CarouselPage, bool, error) {
 		}
 		if att != "" {
 			hasMedia = true
-			if kind == "" {
+			// An extensionless path keeps "": PrepareOutbound sniffs its
+			// kind from magic bytes, resolving to photo, video or document.
+			if kind == "" && filepath.Ext(att) != "" {
 				kind = media.InferKind(att)
 			}
-			if kind != tg.KindPhoto && kind != tg.KindVideo && kind != tg.KindDocument {
+			if kind != "" && kind != tg.KindPhoto && kind != tg.KindVideo && kind != tg.KindDocument {
 				return nil, false, refuse("%s.kind must be photo, video or document", where)
 			}
 		} else {

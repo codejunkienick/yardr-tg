@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -157,12 +158,14 @@ func (s *Server) apiSend(ctx context.Context, req request, keyHeader string) (an
 		return nil, refuse("effect needs a text message")
 	}
 	if o.replaceMessageID > 0 {
+		// "" is an extensionless path PrepareOutbound resolves to photo,
+		// video or document only, so it always passes this gate.
 		switch {
 		case o.replyTo > 0:
 			return nil, refuse("replace_message_id cannot be used with reply_to")
 		case len(o.files) > 1:
 			return nil, refuse("replace_message_id cannot be used with multiple attachments")
-		case len(o.files) == 1 && o.files[0].Kind != tg.KindPhoto && o.files[0].Kind != tg.KindVideo && o.files[0].Kind != tg.KindDocument:
+		case len(o.files) == 1 && o.files[0].Kind != "" && o.files[0].Kind != tg.KindPhoto && o.files[0].Kind != tg.KindVideo && o.files[0].Kind != tg.KindDocument:
 			return nil, refuse("replace_message_id supports only photo, video or document attachments")
 		}
 	}
@@ -268,7 +271,7 @@ func (s *Server) agentKeyboard(o *outbound, v any) string {
 	if reason != "" {
 		return reason
 	}
-	if len(o.files) > 1 || len(o.files) == 1 && o.files[0].Kind != tg.KindPhoto && o.files[0].Kind != tg.KindDocument && !(o.replaceMessageID > 0 && o.files[0].Kind == tg.KindVideo) {
+	if !keyboardFits(*o) {
 		return "invalid_keyboard"
 	}
 	seen, id := map[string]bool{}, relay.AskID(o.key)
@@ -300,6 +303,22 @@ func (s *Server) agentKeyboard(o *outbound, v any) string {
 	}
 	o.keyboard = &tg.InlineKeyboardMarkup{InlineKeyboard: rows}
 	return ""
+}
+
+// keyboardFits reports whether a keyboard may ride on o's attachments.
+// "" is an extensionless path whose kind PrepareOutbound still has to
+// sniff; send re-checks the placement once every kind is resolved.
+func keyboardFits(o outbound) bool {
+	if len(o.files) != 1 {
+		return len(o.files) == 0
+	}
+	switch o.files[0].Kind {
+	case "", tg.KindPhoto, tg.KindDocument:
+		return true
+	case tg.KindVideo:
+		return o.replaceMessageID > 0
+	}
+	return false
 }
 
 func breaksLine(v string) bool {
@@ -389,7 +408,9 @@ func attachments(req request) ([]file, error) {
 			return nil, refuse("attachments must be a JSON array of 2 to 10 absolute file paths")
 		}
 		k := kind
-		if k == "" {
+		// An extensionless path keeps "": PrepareOutbound sniffs its kind
+		// from magic bytes; every gate below tolerates the unknown kind.
+		if k == "" && filepath.Ext(p) != "" {
 			k = media.InferKind(p)
 		}
 		out = append(out, file{Path: p, Kind: k})

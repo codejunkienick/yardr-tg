@@ -52,14 +52,30 @@ type Outbound struct {
 // not protected by policy, a readable regular file within the kind's cap.
 // Every Open of the returned file checks the policy again against the
 // file actually opened, so a path swapped after this check fails closed.
+// An extensionless path is sniffed for magic bytes after the safety
+// checks: "" infers the kind from them (document when unknown) and the
+// upload name gains the sniffed extension.
 func PrepareOutbound(policy Protector, kind, path string) (Outbound, error) {
-	if kind == "" {
+	infer := kind == ""
+	if infer && filepath.Ext(path) != "" {
 		kind = InferKind(path)
+		infer = false
 	}
-	limit, ok := outboundLimits[kind]
+	var limit int64
+	if infer {
+		for _, l := range outboundLimits {
+			if l > limit {
+				limit = l
+			}
+		}
+	} else {
+		var ok bool
+		limit, ok = outboundLimits[kind]
+		if !ok {
+			return Outbound{}, refuse("attachment_kind_unsupported")
+		}
+	}
 	switch {
-	case !ok:
-		return Outbound{}, refuse("attachment_kind_unsupported")
 	case path == "":
 		return Outbound{}, refuse("attachment_path_required")
 	case !filepath.IsAbs(path):
@@ -71,8 +87,25 @@ func PrepareOutbound(policy Protector, kind, path string) (Outbound, error) {
 	if err != nil {
 		return Outbound{}, err
 	}
+	ext, sniffed := "", ""
+	if filepath.Ext(path) == "" {
+		ext, sniffed = sniffOutbound(f)
+	}
 	f.Close()
+	if infer {
+		kind = sniffed
+		if kind == "" {
+			kind = tg.KindDocument
+		}
+		limit = outboundLimits[kind]
+		if size > limit {
+			return Outbound{}, refuse("attachment_exceeds_size_limit")
+		}
+	}
 	name := SanitizeFilename(filepath.Base(path), "file")
+	if ext != "" && filepath.Ext(name) == "" {
+		name += ext
+	}
 	return Outbound{Kind: kind, Path: path, Size: size, File: tg.InputFile{
 		Name: name,
 		Open: func() (io.ReadCloser, error) {
@@ -80,6 +113,31 @@ func PrepareOutbound(policy Protector, kind, path string) (Outbound, error) {
 			return f, err
 		},
 	}}, nil
+}
+
+// sniffOutbound reads up to 512 leading bytes from the already-opened
+// descriptor and reports the matching extension and attachment kind, or
+// "" when the bytes match nothing known. WebP reports document, as
+// InferKind does for an explicit .webp.
+func sniffOutbound(f *os.File) (string, string) {
+	var head [512]byte
+	n, _ := f.ReadAt(head[:], 0)
+	b := head[:n]
+	switch {
+	case len(b) >= 8 && string(b[:8]) == "\x89PNG\r\n\x1a\n":
+		return ".png", tg.KindPhoto
+	case len(b) >= 3 && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff:
+		return ".jpg", tg.KindPhoto
+	case len(b) >= 12 && string(b[:4]) == "RIFF" && string(b[8:12]) == "WEBP":
+		return ".webp", tg.KindDocument
+	case len(b) >= 6 && (string(b[:6]) == "GIF87a" || string(b[:6]) == "GIF89a"):
+		return ".gif", tg.KindDocument
+	case len(b) >= 8 && string(b[4:8]) == "ftyp":
+		return ".mp4", tg.KindVideo
+	case len(b) >= 5 && string(b[:5]) == "%PDF-":
+		return ".pdf", tg.KindDocument
+	}
+	return "", ""
 }
 
 // openOutbound opens path for reading only when the policy allows it (a

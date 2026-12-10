@@ -1,7 +1,9 @@
 package media
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -95,6 +97,57 @@ func TestOutboundSizeCapsAndKinds(t *testing.T) {
 		if got := InferKind(path); got != kind {
 			t.Errorf("InferKind(%s) = %s", path, got)
 		}
+	}
+}
+
+func TestOutboundSniffsExtensionless(t *testing.T) {
+	dir := t.TempDir()
+	blob := func(name string, head []byte) string {
+		body := append(append([]byte{}, head...), bytes.Repeat([]byte("x"), 64)...)
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	for i, c := range []struct {
+		head, kind, ext string
+	}{
+		{"\x89PNG\r\n\x1a\n", tg.KindPhoto, ".png"},
+		{"\xff\xd8\xff\xe0", tg.KindPhoto, ".jpg"},
+		{"RIFF\x00\x00\x00\x00WEBP", tg.KindDocument, ".webp"},
+		{"GIF89a", tg.KindDocument, ".gif"},
+		{"\x00\x00\x00\x18ftyp", tg.KindVideo, ".mp4"},
+		{"%PDF-1.4", tg.KindDocument, ".pdf"},
+		{"not a magic number", tg.KindDocument, ""},
+		{"hi", tg.KindDocument, ""}, // shorter than any signature
+	} {
+		name := fmt.Sprintf("blob%d", i)
+		o, err := PrepareOutbound(policy{}, "", blob(name, []byte(c.head)))
+		if err != nil || o.Kind != c.kind || o.File.Name != name+c.ext {
+			t.Errorf("case %d: %+v, %v", i, o, err)
+		}
+	}
+	// An explicit kind wins; the sniffed extension still names the upload.
+	o, err := PrepareOutbound(policy{}, tg.KindDocument, blob("keep", []byte("\x89PNG\r\n\x1a\n")))
+	if err != nil || o.Kind != tg.KindDocument || o.File.Name != "keep.png" {
+		t.Errorf("explicit kind: %+v, %v", o, err)
+	}
+	// A named extension is never sniffed: garbage stays what it claims.
+	if o, err := PrepareOutbound(policy{}, "", blob("fake.png", []byte("garbage"))); err != nil || o.Kind != tg.KindPhoto || o.File.Name != "fake.png" {
+		t.Errorf("extensioned: %+v, %v", o, err)
+	}
+	// The resolved kind's cap applies: an 11 MiB extensionless PNG is a photo over 10 MiB.
+	big := filepath.Join(dir, "bigblob")
+	f, _ := os.Create(big)
+	_, _ = f.Write([]byte("\x89PNG\r\n\x1a\n"))
+	_ = f.Truncate(10*1024*1024 + 1)
+	f.Close()
+	if _, err := PrepareOutbound(policy{}, "", big); reason(err) != "attachment_exceeds_size_limit" {
+		t.Errorf("extensionless photo over 10 MiB: %v", err)
+	}
+	if _, err := PrepareOutbound(policy{}, tg.KindDocument, big); err != nil {
+		t.Errorf("same blob as document: %v", err)
 	}
 }
 
