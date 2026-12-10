@@ -447,12 +447,17 @@ func TestSendReplaceMessageID(t *testing.T) {
 	// Topic edit after log eviction: refuses wrong/unknown routes, resolves Ops, preserves replay.
 	code, ans = send(map[string]any{"text": "ops1", "key": "ops-init", "topic": "Ops"})
 	opsMid, opsConv, opsAsk := ans["message_id"].(string), ans["conversation"].(string), relay.AskID("ops-rep")
-	evict := func(base int) {
+	evict := func(base int, gone string) {
 		for i := range store.MessageLogKeep + 1 {
-			_, _ = b.st.LogMessage(t.Context(), store.Message{ConversationID: opsConv, Direction: store.DirectionOut, MessageID: strconv.Itoa(base + i), Sender: "bot", Text: "fill", At: time.Now()})
+			if _, err := b.st.LogMessage(t.Context(), store.Message{ConversationID: opsConv, Direction: store.DirectionOut, MessageID: strconv.Itoa(base + i), Sender: "bot", Text: "fill", At: time.Now()}); err != nil {
+				t.Fatalf("evict log %d: %v", base+i, err)
+			}
+		}
+		if _, ok, err := b.st.MessageByID(t.Context(), opsConv, gone); err != nil || ok {
+			t.Fatalf("evict: message %s still logged: ok=%v err=%v", gone, ok, err)
 		}
 	}
-	evict(1000)
+	evict(1000, opsMid)
 	cBad, _ := send(map[string]any{"text": "bad", "key": "ops-bad", "replace_message_id": opsMid, "topic": "general"})
 	cUnk, _ := send(map[string]any{"text": "ghost", "key": "ops-ghost", "replace_message_id": 99999, "topic": "general"})
 	opsRepReq := map[string]any{"text": "ops2", "key": "ops-rep", "replace_message_id": opsMid, "keyboard": kb("act:" + opsAsk + ":ok")}
@@ -461,7 +466,7 @@ func TestSendReplaceMessageID(t *testing.T) {
 	if code, ans = b.post(t, "/v1/read", secret, map[string]any{"topic": "Ops", "message_id": opsMid}); cBad != 400 || cUnk != 400 || cOps != 200 || aOps["conversation"] != opsConv || code != 200 || !ok || ask.ConversationID != opsConv || ask.ThreadID != 55 || ans["messages"].([]any)[0].(map[string]any)["text"] != "ops2" {
 		t.Fatalf("topic replace: bad=%d unk=%d ops=%d %v ask=%+v read=%d %v", cBad, cUnk, cOps, aOps, ask, code, ans)
 	}
-	evict(2000)
+	evict(2000, opsMid)
 	cEvictRep, aEvictRep := send(opsRepReq)
 	cEvictCon, aEvictCon := send(map[string]any{"text": "ops3", "key": "ops-rep", "replace_message_id": opsMid})
 	if cEvictRep != 200 || aEvictRep["replaced"] != true || aEvictRep["conversation"] != opsConv || cEvictCon != 200 || aEvictCon["reason"] != "idempotency_key_conflict" {
