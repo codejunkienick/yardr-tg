@@ -71,6 +71,7 @@ type beadDetailResponse struct {
 	Fallback bool           `json:"fallback,omitempty"`
 	Asks     []beadAskItem  `json:"asks"`
 	Stops    []timelineStop `json:"stops"`
+	Media    []mediaItem    `json:"media"`
 }
 
 type beadAskItem struct {
@@ -174,8 +175,12 @@ func (s *Server) handleBead(w http.ResponseWriter, r *http.Request, id string) {
 
 	asks := s.openBeadAsks(id, view)
 	var moves []yard.BeadMove
+	var attachments []yard.BeadNote
 	if view != nil {
 		moves = view.Moves
+		if viewErr == nil && view.ID == id {
+			attachments = view.Notes
+		}
 		if view.Notes != nil {
 			notes = view.Notes
 		}
@@ -206,6 +211,7 @@ func (s *Server) handleBead(w http.ResponseWriter, r *http.Request, id string) {
 		Fallback: fallback,
 		Asks:     asks,
 		Stops:    stops,
+		Media:    beadMedia(attachments),
 	})
 }
 

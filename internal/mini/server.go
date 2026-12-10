@@ -49,6 +49,7 @@ type bootstrap struct {
 
 // Server holds the metadata authorized clients see.
 type Server struct {
+	cfg          *config.Config
 	key          [sha256.Size]byte
 	userID       int64
 	maxAge       time.Duration
@@ -96,6 +97,7 @@ func New(o Options) (*Server, error) {
 		now = time.Now
 	}
 	return &Server{
+		cfg:          cfg,
 		key:          deriveKey(o.BotToken),
 		userID:       cfg.Bot.UserID,
 		maxAge:       time.Duration(cfg.Mini.MaxAgeSeconds) * time.Second,
@@ -153,6 +155,9 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	case p == "/mini/api/home" && r.Method == http.MethodGet:
 		s.handleHome(w, r)
+		return true
+	case strings.HasPrefix(r.URL.EscapedPath(), mediaPrefix) && r.Method == http.MethodGet:
+		s.handleMedia(w, r, strings.TrimPrefix(r.URL.EscapedPath(), mediaPrefix))
 		return true
 	case strings.HasPrefix(p, "/mini/api/beads/"):
 		// Use EscapedPath so encoded slashes cannot smuggle past segment splitting.

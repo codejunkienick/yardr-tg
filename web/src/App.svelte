@@ -8,7 +8,7 @@
 
   let { openTelegram, unavailable }: { openTelegram: string; unavailable: string } = $props();
   const initData = webApp?.initData ?? "";
-  const api = miniAPI(initData);
+  const { json: api, media: loadMedia } = miniAPI(initData);
   const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
   const viewFade = { duration: reduceMotion.matches ? 0 : 120 };
 
@@ -21,6 +21,7 @@
   let detail = $state<Detail>();
   let detailID = $state("");
   let detailError = $state(false);
+  let mediaIndex = $state<number>();
   let openingAsk = $state(false);
   let toast = $state("");
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -79,7 +80,9 @@
   }
 
   function goBack() {
-    if (detailID) {
+    if (mediaIndex !== undefined) {
+      mediaIndex = undefined;
+    } else if (detailID) {
       detailRequest?.abort();
       detailID = "";
       detail = undefined;
@@ -122,6 +125,7 @@
     detailRequest?.abort();
     const request = new AbortController();
     detailRequest = request;
+    mediaIndex = undefined;
     detailID = id;
     detail = undefined;
     detailError = false;
@@ -218,7 +222,8 @@
         {#if detailError}
           <div class="empty-card" role="status">{tr("mini.unavailable")}</div>
         {:else if detail}
-          <ParcelDetail {detail} {tr} reduceMotion={reduceMotion.matches} onToggle={() => haptic?.selectionChanged()} />
+          <ParcelDetail {detail} {tr} {loadMedia} bind:mediaIndex
+            reduceMotion={reduceMotion.matches} onToggle={() => haptic?.selectionChanged()} />
         {:else}
           <div class="empty-card" role="status">{tr("mini.loading")}</div>
         {/if}

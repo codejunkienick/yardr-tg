@@ -51,6 +51,17 @@ export interface Detail {
     | { card_id: string; ask: number; asker?: string; question?: string }[]
     | null;
   stops: Stop[] | null;
+  media?: MediaItem[];
+}
+
+export interface MediaItem {
+  hash: string;
+  name: string;
+  type: string;
+  bytes: number;
+  note_seq: number;
+  author: string;
+  at: string;
 }
 
 export interface Stop {
@@ -67,10 +78,10 @@ export interface Stop {
 }
 
 export function miniAPI(initData: string) {
-  return async function request<T>(
+  async function request(
     path: string,
     options: RequestInit = {},
-  ): Promise<T> {
+  ): Promise<Response> {
     const headers = new Headers(options.headers);
     headers.set("X-Telegram-Init-Data", initData);
     const response = await fetch(`/mini/api${path}`, {
@@ -79,7 +90,25 @@ export function miniAPI(initData: string) {
       redirect: "error",
     });
     if (!response.ok) throw new Error("Mini App request failed");
-    return response.json();
+    return response;
+  }
+
+  return {
+    async json<T>(path: string, options?: RequestInit): Promise<T> {
+      return (await request(path, options)).json();
+    },
+    async media(
+      bead: string,
+      hash: string,
+      signal: AbortSignal,
+    ): Promise<Blob> {
+      return (
+        await request(
+          `/media/${encodeURIComponent(bead)}/${encodeURIComponent(hash)}`,
+          { signal },
+        )
+      ).blob();
+    },
   };
 }
 

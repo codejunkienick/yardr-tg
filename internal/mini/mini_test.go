@@ -7,10 +7,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -443,5 +446,73 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 	}
 	if len(resurf.called) != 3 || resurf.called[0] != "ask:yt-loop:42" {
 		t.Fatalf("resurfaced=%v", resurf.called)
+	}
+}
+
+func TestMiniMedia(t *testing.T) {
+	now, home := time.Now().UTC(), t.TempDir()
+	blobs := filepath.Join(home, "blobs")
+	if err := os.Mkdir(blobs, 0700); err != nil {
+		t.Fatal(err)
+	}
+	hash := func(i int) string { return strings.Repeat(strconv.FormatInt(int64(i), 16), 64) }
+	png := "\x89PNG\r\n\x1a\n"
+	y := testutil.NewYard(t)
+	cfg := config.Config{Language: "en", Bot: config.Bot{UserID: 7}, Yardr: config.Yardr{Home: home},
+		Path: filepath.Join(blobs, hash(7)), Mini: config.Mini{Enabled: true, MaxAgeSeconds: 3600}}
+	s, err := New(Options{Config: &cfg, BotToken: testToken, Yard: y.Client(t, "nick")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hdr := signInitData(now, 0, `{"id":7}`, "")
+	samples := []struct{ data, mime string }{{png, "image/png"}, {"\xff\xd8\xff", "image/jpeg"}, {"\x00\x00\x00\x10ftypmp42\x00\x00\x00\x00", "video/mp4"}, {"<html>", "text/html"}, {"<svg/>", "image/svg+xml"}, {"", ""}, {"", ""}, {png, ""}, {png, ""}, {png, ""}}
+	note := yard.BeadNote{Seq: 42, Author: "reviewer", At: now}
+	for i, sample := range samples {
+		if sample.data != "" {
+			if err := os.WriteFile(filepath.Join(blobs, hash(i)), []byte(sample.data), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		note.Files = append(note.Files, yard.BlobRef{Hash: hash(i), Type: sample.mime, Name: "capture", Bytes: int64(len(sample.data))})
+	}
+	note.Files[8] = yard.BlobRef{}
+	note.Files[9].Type, note.Files[9].NotTaken = "image/png", "refused"
+	if err := errors.Join(os.Symlink(filepath.Join(blobs, hash(0)), filepath.Join(blobs, hash(5))),
+		os.Link(filepath.Join(blobs, hash(8)), filepath.Join(blobs, hash(6)))); err != nil {
+		t.Fatal(err)
+	}
+	y.Result("Bead", yard.BeadView{ID: "parcel", Notes: []yard.BeadNote{note}})
+	y.Result("GetBead", yard.Bead{ID: "parcel"})
+	request := func(path, auth, tag string) *httptest.ResponseRecorder {
+		w, r := httptest.NewRecorder(), httptest.NewRequest("GET", path, nil)
+		r.Header.Set(initDataHeader, auth)
+		r.Header.Set("If-None-Match", tag)
+		s.ServeHTTP(w, r)
+		return w
+	}
+	queryOnly := request(mediaPrefix+"parcel/"+hash(0)+"?initData="+hdr, "", "")
+	traversal := request(mediaPrefix+"..%2fparcel/"+hash(0), hdr, "")
+	nonHex := request(mediaPrefix+"parcel/"+strings.ToUpper(hash(10)), hdr, "")
+	if queryOnly.Code != 403 || traversal.Code != 400 || nonHex.Code != 400 || y.Len() != 0 {
+		t.Fatalf("query-only=%d traversal=%d non-hex=%d yard calls=%d", queryOnly.Code, traversal.Code, nonHex.Code, y.Len())
+	}
+	for i, want := range []int{200, 200, 200, 415, 415, 404, 404, 404, 404, 404} {
+		path, tag := mediaPrefix+"parcel/"+hash(i), `"`+hash(i)+`"`
+		w := request(path, hdr, "")
+		if w.Code != want {
+			t.Fatalf("media %d: status=%d want=%d", i, w.Code, want)
+		}
+		if want == 200 && (w.Body.String() != samples[i].data || w.Header().Get("Content-Type") != samples[i].mime ||
+			w.Header().Get("Content-Security-Policy") != "default-src 'none'" || w.Header().Get("X-Content-Type-Options") != "nosniff" ||
+			w.Header().Get("Cache-Control") != "private, max-age=3600" || w.Header().Get("Vary") != initDataHeader ||
+			w.Header().Get("ETag") != tag || request(path, hdr, tag).Code != 304 || request(path, "", tag).Code != 403) {
+			t.Fatalf("media %d: invalid representation or cache policy", i)
+		}
+	}
+	w := request("/mini/api/beads/parcel", hdr, "")
+	var detail beadDetailResponse
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &detail) != nil || len(detail.Media) != 3 ||
+		detail.Media[0] != (mediaItem{Hash: hash(0), Name: "capture", Type: "image/png", Bytes: int64(len(png)), NoteSeq: 42, Author: "reviewer", At: now.Round(0)}) {
+		t.Fatalf("status=%d media=%+v", w.Code, detail.Media)
 	}
 }

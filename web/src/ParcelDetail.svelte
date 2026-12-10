@@ -1,9 +1,14 @@
 <script lang="ts">
   import type { Detail, Translate } from "./api";
+  import MediaGallery from "./MediaGallery.svelte";
   import StatusDot from "./StatusDot.svelte";
   import TimelineStop from "./TimelineStop.svelte";
 
-  let { detail, tr, reduceMotion, onToggle }: { detail: Detail; tr: Translate; reduceMotion: boolean; onToggle: () => void } = $props();
+  let { detail, tr, reduceMotion, onToggle, loadMedia, mediaIndex = $bindable() }: {
+    detail: Detail; tr: Translate; reduceMotion: boolean; onToggle: () => void;
+    loadMedia: (bead: string, hash: string, signal: AbortSignal) => Promise<Blob>;
+    mediaIndex: number | undefined;
+  } = $props();
   const ask = $derived(detail.asks?.[0]);
   const stops = $derived(detail.stops ?? []);
   const meta = $derived([detail.id, detail.depot,
@@ -22,6 +27,10 @@
     </div>
   {/if}
 </div>
+
+{#if detail.media?.length}
+  <MediaGallery bead={detail.id} items={detail.media} {tr} {loadMedia} bind:index={mediaIndex} />
+{/if}
 
 <ol class="timeline">
   {#each stops as stop, index (index)}
