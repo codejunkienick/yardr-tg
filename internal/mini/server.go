@@ -3,18 +3,21 @@ package mini
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"html/template"
-	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
+	"yardr-tg/internal/cards"
 	"yardr-tg/internal/config"
 	"yardr-tg/internal/i18n"
+	"yardr-tg/internal/yard"
 )
 
 //go:embed assets/index.html
@@ -28,6 +31,22 @@ var appJS string
 
 const contentPolicy = "default-src 'none'; script-src 'self' 'unsafe-inline' https://telegram.org; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'"
 
+// CardResurfacer resurfaces an open native card in Telegram chat.
+type CardResurfacer interface {
+	Resurface(ctx context.Context, cardID string) (cards.Published, error)
+}
+
+// Options configure a Mini App Server.
+type Options struct {
+	Config      *config.Config
+	BotToken    string
+	BotUsername string
+	Yard        *yard.Client
+	Cards       CardResurfacer
+	Log         *slog.Logger
+	Now         func() time.Time
+}
+
 type bootstrap struct {
 	OK          bool       `json:"ok"`
 	Yard        string     `json:"yard"`
@@ -38,22 +57,31 @@ type bootstrap struct {
 
 // Server holds the assembled shell and the metadata authorized clients see.
 type Server struct {
-	key       [sha256.Size]byte
-	userID    int64
-	maxAge    time.Duration
-	shell     []byte
-	bootstrap []byte
+	key          [sha256.Size]byte
+	userID       int64
+	maxAge       time.Duration
+	yardName     string
+	cardFilter   config.CardFilter
+	yard         *yard.Client
+	cards        CardResurfacer
+	localReadURL string
+	localClient  *http.Client
+	log          *slog.Logger
+	now          func() time.Time
+	shell        []byte
+	bootstrap    []byte
 }
 
 // New assembles the Mini App for a validated config. A disabled Mini App is
 // represented by a nil Server, which serves the same JSON 404 on every path.
-func New(cfg *config.Config, botToken, botUsername string) (*Server, error) {
-	if !cfg.Mini.Enabled {
+func New(o Options) (*Server, error) {
+	if o.Config == nil || !o.Config.Mini.Enabled {
 		return nil, nil
 	}
-	if botToken == "" {
+	if o.BotToken == "" {
 		return nil, errors.New("mini: bot token is required")
 	}
+	cfg := o.Config
 	catalogs, err := i18n.Load()
 	if err != nil {
 		return nil, err
@@ -78,12 +106,38 @@ func New(cfg *config.Config, botToken, botUsername string) (*Server, error) {
 			catalog[key] = value
 		}
 	}
-	payload, err := json.Marshal(bootstrap{OK: true, Yard: cfg.Yard, BotUsername: botUsername, Lang: cfg.Language, Strings: catalog})
+	payload, err := json.Marshal(bootstrap{OK: true, Yard: cfg.Yard, BotUsername: o.BotUsername, Lang: cfg.Language, Strings: catalog})
 	if err != nil {
 		return nil, err
 	}
-	return &Server{key: deriveKey(botToken), userID: cfg.Bot.UserID,
-		maxAge: time.Duration(cfg.Mini.MaxAgeSeconds) * time.Second, shell: shell.Bytes(), bootstrap: payload}, nil
+	log := o.Log
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	now := o.Now
+	if now == nil {
+		now = time.Now
+	}
+	return &Server{
+		key:          deriveKey(o.BotToken),
+		userID:       cfg.Bot.UserID,
+		maxAge:       time.Duration(cfg.Mini.MaxAgeSeconds) * time.Second,
+		yardName:     cfg.Yard,
+		cardFilter:   cfg.Yardr.CardFilter,
+		yard:         o.Yard,
+		cards:        o.Cards,
+		localReadURL: cfg.Mini.LocalReadURL,
+		localClient: &http.Client{
+			Timeout: 5 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return errRedirectRefused
+			},
+		},
+		log:       log,
+		now:       now,
+		shell:     shell.Bytes(),
+		bootstrap: payload,
+	}, nil
 }
 
 // ServeHTTP authenticates every API path before dispatch. A nil receiver is
@@ -100,13 +154,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case s == nil:
 	case strings.HasPrefix(p, "/mini/api/"):
-		if !s.authorized(r.Header.Get(initDataHeader), time.Now()) {
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = io.WriteString(w, `{"error":"forbidden"}`)
+		if !s.authorized(r.Header.Get(initDataHeader), s.now()) {
+			writeError(w, http.StatusForbidden, "forbidden")
 			return
 		}
-		if p == "/mini/api/bootstrap" && r.Method == http.MethodGet {
-			_, _ = w.Write(s.bootstrap)
+		if s.dispatchAPI(w, r) {
 			return
 		}
 	case (p == "/mini" || p == "/mini/") && r.Method == http.MethodGet:
@@ -114,6 +166,56 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(s.shell)
 		return
 	}
-	w.WriteHeader(http.StatusNotFound)
-	_, _ = io.WriteString(w, `{"error":"not found"}`)
+	writeError(w, http.StatusNotFound, "not found")
+}
+
+func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request) bool {
+	p := r.URL.Path
+	switch {
+	case p == "/mini/api/bootstrap" && r.Method == http.MethodGet:
+		_, _ = w.Write(s.bootstrap)
+		return true
+	case p == "/mini/api/home" && r.Method == http.MethodGet:
+		s.handleHome(w, r)
+		return true
+	case strings.HasPrefix(p, "/mini/api/beads/"):
+		// Use EscapedPath so encoded slashes cannot smuggle past segment splitting.
+		rest := strings.TrimPrefix(r.URL.EscapedPath(), "/mini/api/beads/")
+		if rest == "" {
+			return false
+		}
+		if id, ok := strings.CutSuffix(rest, "/open-ask"); ok {
+			if r.Method != http.MethodPost {
+				return false
+			}
+			s.handleOpenAsk(w, r, id)
+			return true
+		}
+		if r.Method == http.MethodGet {
+			if strings.Contains(rest, "/") {
+				return false
+			}
+			s.handleBead(w, r, rest)
+			return true
+		}
+	}
+	return false
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "encode failed")
+		return
+	}
+	w.WriteHeader(status)
+	_, _ = w.Write(raw)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	w.WriteHeader(status)
+	raw, _ := json.Marshal(struct {
+		Error string `json:"error"`
+	}{Error: msg})
+	_, _ = w.Write(raw)
 }

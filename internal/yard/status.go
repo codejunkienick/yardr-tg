@@ -429,36 +429,66 @@ type CrewLaunch struct {
 
 // FlowsBoard is the flows view (Flows): each depot's flows and stages.
 type FlowsBoard struct {
-	Depots []FlowsDepot `json:"depots"`
+	Travelling int          `json:"travelling"`
+	Depots     []FlowsDepot `json:"depots"`
+	Unassigned []FlowBead   `json:"unassigned,omitempty"`
 }
 
 // FlowsDepot is one depot of the flows view.
 type FlowsDepot struct {
-	Name  string      `json:"name"`
-	Flows []FlowsFlow `json:"flows"`
+	Name       string      `json:"name"`
+	Kind       string      `json:"kind,omitempty"`
+	Travelling int         `json:"travelling"`
+	Flows      []FlowsFlow `json:"flows"`
+	Elsewhere  []FlowBead  `json:"elsewhere,omitempty"`
+	Error      string      `json:"error,omitempty"`
 }
 
 // FlowsFlow is one flow of a depot, its stages in travel order.
 type FlowsFlow struct {
-	Name   string       `json:"name"`
-	Type   string       `json:"type"`
-	Source string       `json:"source"`
-	Stages []FlowsStage `json:"stages"`
+	Name     string        `json:"name"`
+	Type     string        `json:"type"`
+	Source   string        `json:"source"`
+	Stages   []FlowsStage  `json:"stages"`
+	Landings []FlowLanding `json:"landings,omitempty"`
+}
+
+// FlowLanding is one bead that entered a terminal landing stage in the last 24h.
+type FlowLanding struct {
+	Bead     string    `json:"bead"`
+	Title    string    `json:"title"`
+	LandedAt time.Time `json:"landed_at"`
 }
 
 // FlowsStage is one stage and its open beads; Fold is set only where the
 // routed group is a siding.
 type FlowsStage struct {
-	Stage string     `json:"stage"`
-	Group string     `json:"group"`
-	Fold  *int       `json:"fold,omitempty"`
-	Beads []FlowBead `json:"beads"`
+	Stage    string     `json:"stage"`
+	Group    string     `json:"group"`
+	Human    bool       `json:"human,omitempty"`
+	Lamp     string     `json:"lamp,omitempty"`
+	Terminal bool       `json:"terminal,omitempty"`
+	Limit    *int       `json:"limit,omitempty"`
+	Taken    *int       `json:"taken,omitempty"`
+	Fold     *int       `json:"fold,omitempty"`
+	Beads    []FlowBead `json:"beads"`
 }
 
 // FlowBead is one bead of the flows view.
 type FlowBead struct {
-	Bead  string `json:"bead"`
-	Title string `json:"title"`
+	Bead           string     `json:"bead"`
+	Title          string     `json:"title"`
+	Expected       string     `json:"expected,omitempty"`
+	Remark         string     `json:"remark,omitempty"`
+	Tone           string     `json:"tone,omitempty"`
+	Hold           bool       `json:"hold,omitempty"`
+	HeldBy         string     `json:"held_by,omitempty"`
+	Working        bool       `json:"working,omitempty"`
+	Worker         string     `json:"worker,omitempty"`
+	Group          string     `json:"group,omitempty"`
+	Kind           string     `json:"kind,omitempty"`
+	Model          string     `json:"model,omitempty"`
+	EnteredStageAt *time.Time `json:"entered_stage_at,omitempty"`
 }
 
 // SidingBead is what a fold makes of one bead: Stuck says why it would

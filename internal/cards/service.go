@@ -37,6 +37,8 @@ type PublishRequest struct {
 	Key string
 	// resurface is set by /decide to replace an open copy in this conversation.
 	resurface bool
+	// ownOnly requires the card to belong to the bridge's operator and be open.
+	ownOnly bool
 }
 
 // Published is where a card stands shown: Already says it was shown
@@ -52,6 +54,14 @@ func (s *Service) Publish(ctx context.Context, r PublishRequest) (Published, err
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.publish(ctx, r, false)
+}
+
+// Resurface posts or replaces an open card for the bridge's operator in the
+// configured push thread.
+func (s *Service) Resurface(ctx context.Context, cardID string) (Published, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.publish(ctx, PublishRequest{CardID: cardID, ThreadID: s.opts.PushThread, resurface: true, ownOnly: true}, true)
 }
 
 func (s *Service) publish(ctx context.Context, r PublishRequest, matchFilter bool) (Published, error) {
@@ -81,6 +91,10 @@ func (s *Service) publish(ctx context.Context, r PublishRequest, matchFilter boo
 		return Published{}, err
 	case matchFilter && !c.Matches(s.opts.Filter):
 		return Published{}, ErrNoCard
+	case r.ownOnly && c.Kind != yard.CardKindPreview && (s.yard.Actor() == "" || c.To != s.yard.Actor()):
+		return Published{}, ErrNoCard
+	case r.ownOnly && c.State != yard.CardOpen:
+		return Published{}, ErrNotOpen
 	case !live(c):
 		return Published{}, ErrNotOpen
 	}

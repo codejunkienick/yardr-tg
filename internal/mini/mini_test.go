@@ -1,10 +1,13 @@
 package mini
 
 import (
+	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,12 +17,29 @@ import (
 	"testing"
 	"time"
 
+	"yardr-tg/internal/cards"
 	"yardr-tg/internal/config"
 	"yardr-tg/internal/testutil"
+	"yardr-tg/internal/yard"
 )
 
+const testToken = "fixture-bot-token"
+
+func signInitData(now time.Time, age time.Duration, user, signature string) string {
+	date := strconv.FormatInt(now.Add(age).Unix(), 10)
+	check, query := "auth_date="+date, "user="+url.QueryEscape(user)+"&auth_date="+date
+	if signature != "" {
+		check += "\nsignature=" + signature
+		query += "&signature=" + url.QueryEscape(signature)
+	}
+	key := hmac.New(sha256.New, []byte("WebAppData"))
+	key.Write([]byte(testToken))
+	mac := hmac.New(sha256.New, key.Sum(nil))
+	mac.Write([]byte(check + "\nuser=" + user))
+	return query + "&hash=" + hex.EncodeToString(mac.Sum(nil))
+}
+
 func TestMiniHTTP(t *testing.T) {
-	const token = "fixture-bot-token"
 	upstream := testutil.NewYard(t)
 	var reads atomic.Int64
 	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -30,55 +50,46 @@ func TestMiniHTTP(t *testing.T) {
 	cfg := config.Config{Yard: "fixture-yard", Language: "ru", Bot: config.Bot{UserID: 4503599627370495},
 		Yardr: config.Yardr{Socket: upstream.Socket},
 		Mini:  config.Mini{Enabled: true, LocalReadURL: local.URL, MaxAgeSeconds: 3600}}
-	s, err := New(&cfg, token, "fixture_bot")
+	yc := upstream.Client(t, "nick")
+	s, err := New(Options{Config: &cfg, BotToken: testToken, BotUsername: "fixture_bot", Yard: yc})
 	cfg.Mini.Enabled = false
-	disabled, disabledErr := New(&cfg, token, "fixture_bot")
+	disabled, disabledErr := New(Options{Config: &cfg, BotToken: testToken, BotUsername: "fixture_bot", Yard: yc})
 	if err != nil || disabledErr != nil {
 		t.Fatal(err, disabledErr)
 	}
 	now := time.Now()
 	const api = "/mini/api/bootstrap"
 	const user = `{"id":4503599627370495,"future_field":true}`
-	sign := func(age time.Duration, user, signature string) string {
-		date := strconv.FormatInt(now.Add(age).Unix(), 10)
-		check, query := "auth_date="+date, "user="+url.QueryEscape(user)+"&auth_date="+date
-		if signature != "" {
-			check += "\nsignature=" + signature
-			query += "&signature=" + url.QueryEscape(signature)
-		}
-		key := hmac.New(sha256.New, []byte("WebAppData"))
-		key.Write([]byte(token))
-		mac := hmac.New(sha256.New, key.Sum(nil))
-		mac.Write([]byte(check + "\nuser=" + user))
-		return query + "&hash=" + hex.EncodeToString(mac.Sum(nil))
-	}
-	valid := sign(0, user, "")
+	valid := signInitData(now, 0, user, "")
 	for _, tc := range []struct {
-		name, path, header string
-		server             *Server
-		status             int
+		name, method, path, header string
+		server                     *Server
+		status                     int
 	}{
-		{"valid", api, valid, s, 200},
-		{"signature", api, sign(0, user, "sample_-"), s, 200},
-		{"wrong operator", api, sign(0, `{"id":4503599627370494}`, ""), s, 403},
-		{"extra JSON", api, sign(0, user+"{}", ""), s, 403},
-		{"expired", api, sign(-time.Hour-time.Second, user, ""), s, 403},
-		{"future", api, sign(2*time.Minute, user, ""), s, 403},
-		{"tampered", api, strings.Replace(valid, "true", "false", 1), s, 403},
-		{"duplicate", api, valid + "&%75ser=x", s, 403},
-		{"bad escape", api, valid + "&extra=%a", s, 403},
-		{"decoded control", api, sign(0, user, "line\rbreak"), s, 403},
-		{"too large", api, valid + strings.Repeat("x", 8192), s, 403},
-		{"query", api + "?" + valid, "", s, 403},
-		{"unknown API", "/mini/api/unknown", "", s, 403},
-		{"authorized unknown", "/mini/api/unknown", valid, s, 404},
-		{"disabled API", api, valid, disabled, 404},
-		{"disabled shell", "/mini", "", disabled, 404},
-		{"shell", "/mini", "", s, 200},
-		{"shell slash", "/mini/", "", s, 200},
+		{"valid", "GET", api, valid, s, 200},
+		{"signature", "GET", api, signInitData(now, 0, user, "sample_-"), s, 200},
+		{"wrong operator", "GET", api, signInitData(now, 0, `{"id":4503599627370494}`, ""), s, 403},
+		{"extra JSON", "GET", api, signInitData(now, 0, user+"{}", ""), s, 403},
+		{"expired", "GET", api, signInitData(now, -time.Hour-time.Second, user, ""), s, 403},
+		{"future", "GET", api, signInitData(now, 2*time.Minute, user, ""), s, 403},
+		{"tampered", "GET", api, strings.Replace(valid, "true", "false", 1), s, 403},
+		{"duplicate", "GET", api, valid + "&%75ser=x", s, 403},
+		{"bad escape", "GET", api, valid + "&extra=%a", s, 403},
+		{"decoded control", "GET", api, signInitData(now, 0, user, "line\rbreak"), s, 403},
+		{"too large", "GET", api, valid + strings.Repeat("x", 8192), s, 403},
+		{"query", "GET", api + "?" + valid, "", s, 403},
+		{"unauth home", "GET", "/mini/api/home", "", s, 403},
+		{"unauth bead", "GET", "/mini/api/beads/yt-1", "", s, 403},
+		{"unauth open-ask", "POST", "/mini/api/beads/yt-1/open-ask", "", s, 403},
+		{"unknown API", "GET", "/mini/api/unknown", "", s, 403},
+		{"authorized unknown", "GET", "/mini/api/unknown", valid, s, 404},
+		{"disabled API", "GET", api, valid, disabled, 404},
+		{"disabled shell", "GET", "/mini", "", disabled, 404},
+		{"shell", "GET", "/mini", "", s, 200},
+		{"shell slash", "GET", "/mini/", "", s, 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w, r := httptest.NewRecorder(), httptest.NewRequest("GET", tc.path, nil)
+			w, r := httptest.NewRecorder(), httptest.NewRequest(tc.method, tc.path, nil)
 			r.Header.Set(initDataHeader, tc.header)
 			tc.server.ServeHTTP(w, r)
 			if w.Code != tc.status || upstream.Len() != 0 || reads.Load() != 0 {
@@ -96,17 +107,291 @@ func TestMiniHTTP(t *testing.T) {
 			case w.Code == 200 && r.URL.Path == api:
 				var out bootstrap
 				if json.Unmarshal(w.Body.Bytes(), &out) != nil || !out.OK || out.Yard != cfg.Yard || out.BotUsername != "fixture_bot" ||
-					out.Lang != "ru" || out.Strings["mini.parcels"] != "Посылки" || len(out.Strings) != 5 {
-					t.Error("invalid bootstrap")
+					out.Lang != "ru" || out.Strings["mini.parcels"] != "Посылки" || len(out.Strings) < 25 {
+					t.Errorf("invalid bootstrap: %+v", out)
 				}
 			case w.Code == 200:
 				body := w.Body.String()
 				if !strings.Contains(body, "https://telegram.org/js/telegram-web-app.js") ||
 					!strings.Contains(body, "#161718") || !strings.Contains(body, "webApp?.ready()") ||
-					strings.Contains(body, cfg.Yard) || strings.Contains(body, "fixture_bot") || strings.Contains(body, token) {
+					strings.Contains(body, cfg.Yard) || strings.Contains(body, "fixture_bot") || strings.Contains(body, testToken) {
 					t.Error("shell must embed the assets and omit private metadata")
 				}
 			}
 		})
+	}
+}
+
+func TestMiniHome(t *testing.T) {
+	now := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	t10 := now.Add(-10 * time.Minute)
+	t30 := now.Add(-30 * time.Minute)
+	y := testutil.NewYard(t)
+	limit, taken := 3, 1
+	y.Result("Flows", yard.FlowsBoard{
+		Travelling: 4,
+		Depots: []yard.FlowsDepot{{
+			Name: "yardr-tg", Kind: "git", Travelling: 4,
+			Flows: []yard.FlowsFlow{{
+				Name: "odyssey.default", Source: "store",
+				Landings: []yard.FlowLanding{{Bead: "yt-landed", Title: "Landed", LandedAt: t30}},
+				Stages: []yard.FlowsStage{
+					{Stage: "backlog", Human: true, Beads: []yard.FlowBead{
+						{Bead: "yt-bl-plain", Title: "Plain backlog"},
+						{Bead: "yt-bl-held", Title: "Held backlog", Tone: "red", HeldBy: "nick", Remark: "held by nick"},
+						{Bead: "yt-bl-ask", Title: "Asked backlog"},
+					}},
+					{Stage: "new", Group: "builders", Limit: &limit, Taken: &taken, Beads: []yard.FlowBead{
+						{Bead: "yt-wait", Title: "Queued bead", Remark: "waits for a seat", EnteredStageAt: &t10},
+					}},
+					{Stage: "review", Group: "reviewers", Beads: []yard.FlowBead{
+						{Bead: "yt-run", Title: "Running bead", Working: true, Model: "google/neon", Expected: "~4m", EnteredStageAt: &t10},
+					}},
+					{Stage: "decide", Human: true, Lamp: "turn", Beads: []yard.FlowBead{
+						{Bead: "yt-ask", Title: "Blocking ask", EnteredStageAt: &t30},
+						{Bead: "yt-parked", Title: "Parked manual", EnteredStageAt: &t10},
+					}},
+					{Stage: "merged", Terminal: true},
+				},
+			}},
+		}},
+	})
+	y.Result("Cards", []yard.Card{
+		{ID: "ask:yt-ask:10", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-ask", Ask: 10, Since: t30},
+		{ID: "ask:yt-bl-ask:11", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-bl-ask", Ask: 11, Since: t10},
+		{ID: "move:yt-parked", Kind: yard.CardKindMove, State: yard.CardOpen, Bead: "yt-parked", Since: t10},
+	})
+
+	cfg := config.Config{Yard: "odyssey", Language: "en", Bot: config.Bot{UserID: 7},
+		Mini: config.Mini{Enabled: true, MaxAgeSeconds: 3600}}
+	s, err := New(Options{Config: &cfg, BotToken: testToken, Yard: y.Client(t, "nick"), Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, r := httptest.NewRecorder(), httptest.NewRequest("GET", "/mini/api/home", nil)
+	r.Header.Set(initDataHeader, signInitData(now, 0, `{"id":7}`, ""))
+	s.ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if len(y.Called("ListBeads", "UserAsks")) != 0 || len(y.Called("Flows")) != 1 || len(y.Called("Cards")) != 1 {
+		t.Fatalf("unexpected RPC calls: %+v", y.Called("Flows", "Cards", "ListBeads", "UserAsks"))
+	}
+	var got homeResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	// Ordinary backlog bead excluded; held & asked backlog beads included.
+	if got.Counts != (homeCounts{InTransit: 6, Moving: 1, YourTurn: 3, BlockingAsks: 2, Held: 1}) {
+		t.Fatalf("counts=%+v", got.Counts)
+	}
+	wantOrder := []string{"yt-ask", "yt-bl-ask", "yt-bl-held", "yt-run", "yt-parked", "yt-wait"}
+	if len(got.Parcels) != len(wantOrder) {
+		t.Fatalf("parcels=%d want %d", len(got.Parcels), len(wantOrder))
+	}
+	byID := map[string]parcelItem{}
+	for i, p := range got.Parcels {
+		if p.ID != wantOrder[i] {
+			t.Errorf("pos %d: got %s want %s", i, p.ID, wantOrder[i])
+		}
+		byID[p.ID] = p
+	}
+	if byID["yt-parked"].State != "idle" || !byID["yt-parked"].Filters.YourTurn || byID["yt-parked"].OpenAsk {
+		t.Errorf("parked manual must stay quiet: %+v", byID["yt-parked"])
+	}
+	if byID["yt-run"].Model != "neon" || byID["yt-run"].StageDots != (stageDots{Total: 4, Current: 1}) {
+		t.Errorf("running parcel: %+v", byID["yt-run"])
+	}
+}
+
+type fakeResurfacer struct {
+	called []string
+	err    error
+}
+
+func (f *fakeResurfacer) Resurface(_ context.Context, cardID string) (cards.Published, error) {
+	f.called = append(f.called, cardID)
+	if f.err != nil {
+		return cards.Published{}, f.err
+	}
+	return cards.Published{MessageID: 88}, nil
+}
+
+func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
+	now := time.Date(2026, 12, 10, 8, 30, 0, 0, time.UTC)
+	t0 := now.Add(-30 * time.Minute)
+	t1 := now.Add(-20 * time.Minute)
+	t2 := now.Add(-15 * time.Minute)
+	t3 := now.Add(-10 * time.Minute)
+	depot := "yardr-tg"
+	sessErr := "lint failed"
+	bead := yard.Bead{ID: "yt-loop", Title: "Fix parser", Depot: &depot, Stage: "review", Status: "open", Revision: "abc1234", CreatedAt: t0, UpdatedAt: t3}
+	sessions := []yard.Session{
+		{ID: "s1", Bead: "yt-loop", Stage: "new", Model: "spark", State: "ended", StartedAt: t0, EndedAt: &t1},
+		{ID: "s2", Bead: "yt-loop", Stage: "review", Model: "opus", State: "ended", StartedAt: t1, EndedAt: &t2, Error: &sessErr},
+		{ID: "s3", Bead: "yt-loop", Stage: "repair", Model: "spark", State: "ended", StartedAt: t2, EndedAt: &t3},
+		{ID: "s4", Bead: "yt-loop", Stage: "review", Model: "neon", State: "running", StartedAt: t3},
+	}
+	moves := []yard.BeadMove{
+		{From: "backlog", To: "new", At: t0},
+		{From: "new", To: "review", At: t1, Outcome: "done"},
+		{From: "review", To: "repair", At: t2, Outcome: "changes"},
+		{From: "repair", To: "review", At: t3, Outcome: "done"},
+	}
+
+	var mode atomic.Int32 // 0=ok, 1=redirect, 2=500
+	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch mode.Load() {
+		case 1:
+			http.Redirect(w, r, "/elsewhere?token=redirect-secret", http.StatusFound)
+		case 2:
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			testutil.JSON(w, 200, localBeadPage{
+				Bead: &bead, Working: true, ETA: &localLine{Line: "~4m"},
+				Route: []string{"backlog", "new", "review", "repair", "approved", "merged"}, Terminal: []string{"merged"},
+				Sessions: sessions,
+				Notes: []yard.BeadNote{
+					{Seq: 1, Kind: "note", Author: "reviewer", Text: "fix edge case", At: t1.Add(time.Minute)},
+					{Seq: 2, Kind: "ask", Author: "reviewer", Text: `{"question":"run settings?"}`, At: t2},
+					{Seq: 3, Kind: "answer", Author: "nick", Text: `{"ask":2,"ran":{"argv":["settings","set","k","secret-setting-val"],"result":"ok"}}`, At: t2.Add(time.Minute)},
+				},
+			})
+		}
+	}))
+	defer local.Close()
+
+	y := testutil.NewYard(t)
+	y.Result("Bead", yard.BeadView{
+		ID: "yt-loop", Title: "Fix parser", Stage: "review", Moves: moves,
+		Asks: []yard.BeadAsk{
+			{Ask: 41, To: "alice", Asker: "reviewer", Question: "Alice only?", State: yard.CardOpen, Since: t1},
+			{Ask: 43, To: "nick", Asker: "reviewer", Question: "Put aside?", State: "put aside", Since: t2},
+			{Ask: 44, To: "nick", Asker: "other-bot", Question: "Filtered?", State: yard.CardOpen, Since: t2},
+			{Ask: 42, To: "nick", Asker: "reviewer", Question: "Ship it?", State: yard.CardOpen, Since: t3},
+		},
+	})
+	y.Result("GetBead", bead)
+	y.Result("ListSessions", sessions)
+	y.Result("NextStages", yard.NextStages{Bead: "yt-loop", Stage: "review", Stages: []string{"approved", "merged"}})
+
+	var logBuf bytes.Buffer
+	resurf := &fakeResurfacer{}
+	cfg := config.Config{Yard: "odyssey", Language: "en", Bot: config.Bot{UserID: 7},
+		Yardr: config.Yardr{CardFilter: config.CardFilter{CardsExcludeAskers: []string{"other-bot"}}},
+		Mini:  config.Mini{Enabled: true, LocalReadURL: local.URL, MaxAgeSeconds: 3600}}
+	s, err := New(Options{Config: &cfg, BotToken: testToken, Yard: y.Client(t, "nick"), Cards: resurf,
+		Log: slog.New(slog.NewTextHandler(&logBuf, nil)), Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hdr := signInitData(now, 0, `{"id":7}`, "")
+
+	// Strict ID validation rejects traversal/bad IDs before touching upstream.
+	for _, bad := range []string{"/mini/api/beads/-bad", "/mini/api/beads/..%2Fetc", "/mini/api/beads/a%2Fb", "/mini/api/beads/-bad/open-ask"} {
+		method := "GET"
+		if strings.HasSuffix(bad, "/open-ask") {
+			method = "POST"
+		}
+		w, r := httptest.NewRecorder(), httptest.NewRequest(method, bad, nil)
+		r.Header.Set(initDataHeader, hdr)
+		s.ServeHTTP(w, r)
+		if w.Code != 400 {
+			t.Errorf("%s: status=%d want 400", bad, w.Code)
+		}
+	}
+	if y.Len() != 0 {
+		t.Fatalf("bad IDs touched yard: %d", y.Len())
+	}
+
+	// Local-read + yard.Bead merge, redirect refusal fallback, and 500 fallback.
+	for _, tc := range []struct {
+		name     string
+		m        int32
+		fallback bool
+	}{
+		{"local_read", 0, false},
+		{"redirect_fallback", 1, true},
+		{"error_fallback", 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mode.Store(tc.m)
+			w, r := httptest.NewRecorder(), httptest.NewRequest("GET", "/mini/api/beads/yt-loop", nil)
+			r.Header.Set(initDataHeader, hdr)
+			s.ServeHTTP(w, r)
+			if w.Code != 200 {
+				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+			}
+			var got beadDetailResponse
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Fallback != tc.fallback || len(got.Asks) != 1 || got.Asks[0].CardID != "ask:yt-loop:42" {
+				t.Fatalf("fallback=%v asks=%+v", got.Fallback, got.Asks)
+			}
+			if body := w.Body.String(); strings.Contains(body, "secret-setting-val") || strings.Contains(body, "run settings?") {
+				t.Fatalf("structured ask/answer note leaked: %s", body)
+			}
+			if tc.m == 0 && !strings.Contains(w.Body.String(), "fix edge case") {
+				t.Fatalf("plain note missing: %s", w.Body.String())
+			}
+			if tc.m == 1 {
+				logged := logBuf.String()
+				if !strings.Contains(logged, "reason=redirect_refused") || strings.Contains(logged, "redirect-secret") || strings.Contains(logged, local.URL) {
+					t.Fatalf("unsafe redirect log: %s", logged)
+				}
+			}
+			var labels []string
+			for _, st := range got.Stops {
+				labels = append(labels, st.Label)
+			}
+			wantPrefix := []string{"new", "review", "repair", "review (attempt 2)"}
+			if len(labels) < len(wantPrefix) || strings.Join(labels[:4], ",") != strings.Join(wantPrefix, ",") {
+				t.Fatalf("stops=%v want prefix %v", labels, wantPrefix)
+			}
+			if got.Stops[1].Error != sessErr || got.Stops[3].Status != "current" || got.Stops[3].Tone != "wait" {
+				t.Fatalf("stop details: [1]=%+v [3]=%+v", got.Stops[1], got.Stops[3])
+			}
+		})
+	}
+
+	// Closed local_read_url falls back without logging configured URL or path.
+	logBuf.Reset()
+	local.Close()
+	w, r := httptest.NewRecorder(), httptest.NewRequest("GET", "/mini/api/beads/yt-loop", nil)
+	r.Header.Set(initDataHeader, hdr)
+	s.ServeHTTP(w, r)
+	if w.Code != 200 || !strings.Contains(logBuf.String(), "reason=request_failed") ||
+		strings.Contains(logBuf.String(), local.URL) || strings.Contains(logBuf.String(), "/beads/") {
+		t.Fatalf("connect fallback code=%d log=%s", w.Code, logBuf.String())
+	}
+
+	// POST /mini/api/beads/{id}/open-ask resurfaces canonical ask card & maps errors.
+	for _, tc := range []struct {
+		name, body string
+		err        error
+		wantCode   int
+	}{
+		{"default ask", `{}`, nil, 200},
+		{"explicit ask", `{"card_id":"ask:yt-loop:42"}`, nil, 200},
+		{"other recipient", `{"card_id":"ask:yt-loop:41"}`, nil, 404},
+		{"put aside", `{"card_id":"ask:yt-loop:43"}`, nil, 404},
+		{"filtered ask", `{"card_id":"ask:yt-loop:44"}`, nil, 404},
+		{"wrong card", `{"card_id":"ask:other:1"}`, nil, 404},
+		{"unconfirmed", `{}`, cards.ErrUnconfirmed, 409},
+		{"bad json", `{bad`, nil, 400},
+	} {
+		t.Run("open-ask/"+tc.name, func(t *testing.T) {
+			resurf.err = tc.err
+			w, r := httptest.NewRecorder(), httptest.NewRequest("POST", "/mini/api/beads/yt-loop/open-ask", strings.NewReader(tc.body))
+			r.Header.Set(initDataHeader, hdr)
+			s.ServeHTTP(w, r)
+			if w.Code != tc.wantCode {
+				t.Fatalf("status=%d want %d body=%s", w.Code, tc.wantCode, w.Body.String())
+			}
+		})
+	}
+	if len(resurf.called) != 3 || resurf.called[0] != "ask:yt-loop:42" {
+		t.Fatalf("resurfaced=%v", resurf.called)
 	}
 }

@@ -332,6 +332,39 @@ func TestPublishOncePerConversationAndClose(t *testing.T) {
 	}
 }
 
+func TestResurface(t *testing.T) {
+	h := newHarness(t, func(o *Options) { o.PushThread = 7; o.Filter = config.CardFilter{CardsDepots: []string{"yard"}} })
+	c := askCard()
+	c.Topic = "yard"
+	h.y.put(c)
+	first, err := h.s.Resurface(h.ctx(), c.ID)
+	if err != nil || first.Already || h.tgf.Message(first.MessageID).Thread != 7 {
+		t.Fatalf("first resurface: %+v %v", first, err)
+	}
+	second, err := h.s.Resurface(h.ctx(), c.ID)
+	if err != nil || second.Already || second.MessageID == first.MessageID {
+		t.Fatalf("second resurface: %+v %v", second, err)
+	}
+	other := moveCard()
+	other.Topic, other.Depot = "other", "other"
+	h.y.put(other)
+	if _, err := h.s.Resurface(h.ctx(), other.ID); !errors.Is(err, ErrNoCard) {
+		t.Fatalf("filtered resurface: %v", err)
+	}
+	otherUser := askCard()
+	otherUser.ID, otherUser.Topic, otherUser.To = "ask:yt-1:4", "yard", "alice"
+	h.y.put(otherUser)
+	if _, err := h.s.Resurface(h.ctx(), otherUser.ID); !errors.Is(err, ErrNoCard) {
+		t.Fatalf("other recipient resurface: %v", err)
+	}
+	aside := askCard()
+	aside.ID, aside.Topic, aside.State = "ask:yt-1:5", "yard", stateAside
+	h.y.put(aside)
+	if _, err := h.s.Resurface(h.ctx(), aside.ID); !errors.Is(err, ErrNotOpen) {
+		t.Fatalf("put-aside resurface: %v", err)
+	}
+}
+
 func TestCardOwnershipFilters(t *testing.T) {
 	byDepot, byAsker, both, neither := moveCard(), stageAskCard(), askCard(), routineRunCard()
 	byDepot.Topic, byDepot.Depot = "", "render" // the yard's move card shape

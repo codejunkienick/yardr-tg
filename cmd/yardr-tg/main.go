@@ -247,7 +247,12 @@ func build(ctx context.Context, cfg *config.Config, token, secret, hookSecret, h
 		Stream: d.stream, Cards: d.cards, Hubs: d.hubs, Media: d.media, Log: log}); err != nil {
 		return fail(err)
 	}
-	miniApp, err := mini.New(cfg, token, me.Username)
+	var resurfacer mini.CardResurfacer
+	if d.cards != nil {
+		resurfacer = d.cards
+	}
+	miniApp, err := mini.New(mini.Options{Config: cfg, BotToken: token, BotUsername: me.Username,
+		Yard: d.yard, Cards: resurfacer, Log: log})
 	if err != nil {
 		return fail(err)
 	}

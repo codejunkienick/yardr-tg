@@ -9,28 +9,57 @@
   <style>{{.CSS}}</style>
 </head>
 <body>
-  <header>
-    <span class="parcel-mark" aria-hidden="true"></span>
-    <span data-text="mini.title">{{index .Strings "mini.title"}}</span>
-  </header>
-  <main>
-    <h1 id="view-title">{{index .Strings "mini.parcels"}}</h1>
-    <div class="status" id="status" role="status">
-      <span class="status-mark" aria-hidden="true"><span class="parcel-mark"></span></span>
-      <p id="open-telegram" data-text="mini.open_telegram">{{index .Strings "mini.open_telegram"}}</p>
-      <p id="unavailable" data-text="mini.unavailable" hidden>{{index .Strings "mini.unavailable"}}</p>
+  <div id="status" class="status" role="status">
+    <span class="status-mark" aria-hidden="true"><span class="parcel-mark"></span></span>
+    <p id="open-telegram" data-text="mini.open_telegram">{{index .Strings "mini.open_telegram"}}</p>
+    <p id="unavailable" data-text="mini.unavailable" hidden>{{index .Strings "mini.unavailable"}}</p>
+  </div>
+
+  <div id="app" class="app" hidden>
+    <header class="topbar" id="topbar-home">
+      <div class="topbar-title">
+        <strong id="view-title" data-text="mini.parcels">{{index .Strings "mini.parcels"}}</strong>
+        <small id="yard-meta"></small>
+      </div>
+      <button type="button" id="refresh-btn" class="icon-btn" aria-label="Refresh">↻</button>
+    </header>
+
+    <header class="topbar" id="topbar-detail" hidden>
+      <button type="button" id="back-btn" class="back-btn">
+        <span aria-hidden="true">‹</span>
+        <span data-text="mini.back_parcels">{{index .Strings "mini.back_parcels"}}</span>
+      </button>
+      <span id="detail-eta" class="eta-pill" hidden></span>
+    </header>
+
+    <div id="chips" class="chips" role="tablist"></div>
+
+    <main id="screen-parcels" class="content"></main>
+
+    <main id="screen-lines" class="content" hidden>
+      <div class="empty-card" data-text="mini.lines_soon">{{index .Strings "mini.lines_soon"}}</div>
+    </main>
+
+    <main id="screen-detail" class="content" hidden></main>
+
+    <div id="toast" class="toast" role="status" hidden></div>
+
+    <nav id="tabbar" class="tabbar" aria-labelledby="view-title">
+      <button type="button" id="tab-parcels" class="tab" aria-current="page">
+        <span class="parcel-mark" aria-hidden="true"></span>
+        <span data-text="mini.parcels">{{index .Strings "mini.parcels"}}</span>
+      </button>
+      <button type="button" id="tab-lines" class="tab">
+        <span class="lines-mark" aria-hidden="true"></span>
+        <span data-text="mini.lines">{{index .Strings "mini.lines"}}</span>
+      </button>
+    </nav>
+
+    <div id="actionbar" class="actionbar" hidden>
+      <button type="button" id="btn-open-ask" class="action-btn ask-wait" hidden data-text="mini.open_ask">{{index .Strings "mini.open_ask"}}</button>
+      <button type="button" id="btn-ask-ym" class="action-btn" data-text="mini.ask_yardmaster">{{index .Strings "mini.ask_yardmaster"}}</button>
     </div>
-  </main>
-  <nav aria-labelledby="view-title">
-    <button type="button" id="parcels" aria-current="page">
-      <span class="parcel-mark" aria-hidden="true"></span>
-      <span data-text="mini.parcels">{{index .Strings "mini.parcels"}}</span>
-    </button>
-    <button type="button" id="lines">
-      <span class="lines-mark" aria-hidden="true"></span>
-      <span data-text="mini.lines">{{index .Strings "mini.lines"}}</span>
-    </button>
-  </nav>
+  </div>
   <script>{{.JS}}</script>
 </body>
 </html>
