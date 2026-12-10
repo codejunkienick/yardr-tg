@@ -61,6 +61,7 @@ type outbound struct {
 	format           string // plain, html or markdown
 	fallback         string // auto format's reason the text went plain
 	silent           bool
+	spoiler          bool
 	effect           string // a resolved message_effect_id, "" when none
 	notice           bool   // a plain /v1/tell, whose prefix is presentation only
 	mirror           bool   // a yardmail or peermail part
@@ -115,6 +116,8 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 	}
 	caption := len(o.files) > 0
 	switch {
+	case o.spoiler && !caption:
+		return fail("spoiler_requires_photo_or_video")
 	case strings.TrimSpace(visible) == "" && !caption, tg.UTF16Len(visible) > tg.MaxTextUnits:
 		return fail(reasonTooLong)
 	case len(o.files) == 1 && o.files[0].Kind == tg.KindVideoNote && visible != "":
@@ -122,7 +125,7 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 	case caption && tg.UTF16Len(visible) > tg.MaxCaptionUnits:
 		return fail("caption_exceeds_1024_utf16_units")
 	}
-	if r := albumRefusal(o.files); r != "" {
+	if r := attachmentRefusal(o.files, o.spoiler); r != "" {
 		return fail(r)
 	}
 	if room := tg.MaxTextUnits; len(o.asks) > 0 {
@@ -148,6 +151,9 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 	if o.effect != "" { // so a key saved before effects keeps its fingerprint
 		what["effect"] = o.effect
 	}
+	if o.spoiler {
+		what["spoiler"] = true
+	}
 	fp := fingerprint(what)
 	if needsKeyboard {
 		saved, ok, err := s.st.Delivery(ctx, o.key)
@@ -171,7 +177,7 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 	}
 	// Extensionless paths resolved their kinds above; re-run the gates
 	// that could not judge them. For known kinds this repeats the verdict.
-	if r := albumRefusal(o.files); r != "" {
+	if r := attachmentRefusal(o.files, o.spoiler); r != "" {
 		return fail(r)
 	}
 	if o.keyboard != nil && !keyboardFits(o) {
@@ -308,8 +314,8 @@ func retryableSend(err error) bool {
 	return false
 }
 
-func albumRefusal(fs []file) string {
-	if len(fs) < 2 {
+func attachmentRefusal(fs []file, spoiler bool) string {
+	if len(fs) < 2 && !spoiler {
 		return ""
 	}
 	if len(fs) > 10 {
@@ -317,6 +323,9 @@ func albumRefusal(fs []file) string {
 	}
 	docs, visual := false, false
 	for _, f := range fs {
+		if spoiler && f.Kind != "" && f.Kind != tg.KindPhoto && f.Kind != tg.KindVideo {
+			return "spoiler_requires_photo_or_video"
+		}
 		switch f.Kind {
 		case "":
 			// An extensionless path whose kind PrepareOutbound still
@@ -397,7 +406,7 @@ func (s *Server) telegram(ctx context.Context, o outbound, body string, files []
 		sent = []tg.Message{*m}
 	case 1:
 		p := tg.SendMediaParams{ChatID: chat, MessageThreadID: thread, File: files[0].File,
-			DisableNotification: o.silent, ReplyParameters: reply, PlainFallback: true, ReplyMarkup: o.keyboard}
+			DisableNotification: o.silent, HasSpoiler: o.spoiler, ReplyParameters: reply, PlainFallback: true, ReplyMarkup: o.keyboard}
 		if strings.TrimSpace(body) != "" {
 			p.Caption, p.ParseMode = body, parse
 		}
@@ -413,7 +422,7 @@ func (s *Server) telegram(ctx context.Context, o outbound, body string, files []
 	default:
 		group := make([]tg.InputMedia, len(files))
 		for i, f := range files {
-			group[i] = tg.InputMedia{Type: f.Kind, File: f.File}
+			group[i] = tg.InputMedia{Type: f.Kind, File: f.File, HasSpoiler: o.spoiler}
 		}
 		if strings.TrimSpace(body) != "" {
 			group[0].Caption, group[0].ParseMode = body, parse

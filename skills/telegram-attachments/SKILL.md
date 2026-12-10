@@ -17,6 +17,7 @@ yardr call <source> send text="<caption>" attachments='["/abs/1.png","/abs/2.png
 - **`voice` & `video_note`** (50 MB each): never inferred from extension. `voice` = OGG/Opus; `video_note` = square MP4 ≤60s and takes **no caption** (`text=""`, else refused as `video_note_takes_no_caption`).
 - **Paths & captions**: absolute paths with no `;` or `,`. Captions max 1024 visible UTF-16 units (Telegram HTML supported; captions item 0 only in albums). Send long text as its own message.
 - **Albums**: never combine `attachment=` and `attachments=`. Photos and videos may mix; documents group only with documents; no `voice`, `video_note`, or `keyboard=`.
+- **Spoilers** blur photos and videos until tapped. Set `spoiler=true` on `yardr call <source> send` or pass `--spoiler` to `yardr-tg send`. Every item in a spoiler album must be a photo or video.
 - **Keyboards & fallback**: inline `keyboard=` works on single `photo`/`document` only (refused as `invalid_keyboard` on video/voice/video_note/albums) and disables plain-text fallback. Otherwise, media rejection falls back to plain text (`[attachment rejected: <reason>]`) under the same key — except in operator-created topics, where rejection returns directly.
 
 ## Inbound files

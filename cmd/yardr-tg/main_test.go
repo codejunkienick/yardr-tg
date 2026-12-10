@@ -58,10 +58,10 @@ chat_id = 2
 account_id = "b"
 `, dir, strings.TrimPrefix(srv.URL, "http://"))), 0o600)
 	var out, errs bytes.Buffer
-	if code := run([]string{"send", "--settings", settings, "--topic", "Ops", "hello", "there"}, &out, &errs); code != 0 {
+	if code := run([]string{"send", "--settings", settings, "--topic", "Ops", "--spoiler", "--attachment", "/photo.png", "hello", "there"}, &out, &errs); code != 0 {
 		t.Fatalf("send exited %d: %s %s", code, out.String(), errs.String())
 	}
-	if got["topic"] != "Ops" || !strings.HasPrefix(got["key"].(string), "cli-") {
+	if got["topic"] != "Ops" || got["spoiler"] != true || got["attachment"] != "/photo.png" || !strings.HasPrefix(got["key"].(string), "cli-") {
 		t.Fatalf("daemon got %v", got)
 	}
 	if code := run([]string{"send", "--settings", settings, "bye"}, &out, &errs); code != 1 {

@@ -142,6 +142,9 @@ func (s *Server) apiSend(ctx context.Context, req request, keyHeader string) (an
 	if o.silent, err = req.flag("silent"); err != nil {
 		return nil, err
 	}
+	if o.spoiler, err = req.flag("spoiler"); err != nil {
+		return nil, err
+	}
 	if o.textOptions, err = req.flag("text_options"); err != nil {
 		return nil, err
 	}
@@ -165,6 +168,8 @@ func (s *Server) apiSend(ctx context.Context, req request, keyHeader string) (an
 			return nil, refuse("replace_message_id cannot be used with reply_to")
 		case o.effect != "":
 			return nil, refuse("replace_message_id cannot be used with effect")
+		case o.spoiler:
+			return nil, refuse("replace_message_id cannot be used with spoiler")
 		case len(o.files) > 1:
 			return nil, refuse("replace_message_id cannot be used with multiple attachments")
 		case len(o.files) == 1 && o.files[0].Kind != "" && o.files[0].Kind != tg.KindPhoto && o.files[0].Kind != tg.KindVideo && o.files[0].Kind != tg.KindDocument:

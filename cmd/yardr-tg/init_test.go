@@ -272,6 +272,8 @@ func TestInitEndToEnd(t *testing.T) {
 			if err != nil || !strings.Contains(string(srcBytes), `name: "`+tc.wantHook+`"`) ||
 				!strings.Contains(string(srcBytes), `base: "http://`+tc.wantListen+`"`) ||
 				!strings.Contains(string(srcBytes), "  env: "+credEnv+"\n") ||
+				!strings.Contains(string(srcBytes), "      spoiler: { type: bool, optional: true }\n") ||
+				!strings.Contains(string(srcBytes), `        spoiler: "{spoiler}"`) ||
 				!strings.Contains(string(srcBytes), `"/usr/local/bin/yardr-tg", "hook-normalize"`) ||
 				!strings.Contains(string(srcBytes), `"/usr/local/bin/yardr-tg", "hook-thread", "reply", "--secret-env", "`+credEnv+`"`) ||
 				!strings.Contains(string(srcBytes), `"/usr/local/bin/yardr-tg", "hook-thread", "posted", "--secret-env", "`+credEnv+`"`) ||

@@ -82,6 +82,7 @@ type SendMediaParams struct {
 	Caption             string // not allowed for a video note
 	ParseMode           string
 	DisableNotification bool
+	HasSpoiler          bool
 	ReplyParameters     *ReplyParameters
 	ReplyMarkup         *InlineKeyboardMarkup
 	// PlainFallback opts in to one resend with the caption's visible text
@@ -122,6 +123,9 @@ func (c *Client) sendMedia(ctx context.Context, kind string, p SendMediaParams) 
 	if kind == KindVideoNote && p.Caption != "" {
 		return nil, &ValidationError{Method: method, Reason: "a video note carries no caption"}
 	}
+	if p.HasSpoiler && kind != KindPhoto && kind != KindVideo {
+		return nil, &ValidationError{Method: method, Reason: "has_spoiler requires photo or video"}
+	}
 	if err := checkKeyboard(method, p.ReplyMarkup); err != nil {
 		return nil, err
 	}
@@ -134,6 +138,7 @@ func (c *Client) sendMedia(ctx context.Context, kind string, p SendMediaParams) 
 			"caption":              nonEmpty(caption),
 			"parse_mode":           nonEmpty(parseMode),
 			"disable_notification": p.DisableNotification,
+			"has_spoiler":          p.HasSpoiler,
 			"reply_parameters":     p.ReplyParameters,
 			"reply_markup":         p.ReplyMarkup,
 		}
@@ -158,17 +163,19 @@ func (c *Client) sendMedia(ctx context.Context, kind string, p SendMediaParams) 
 
 // InputMedia is one album or editMessageMedia item: photo, video or document.
 type InputMedia struct {
-	Type      string
-	File      InputFile
-	Caption   string
-	ParseMode string
+	Type       string
+	File       InputFile
+	Caption    string
+	ParseMode  string
+	HasSpoiler bool `json:"has_spoiler,omitempty"` // photo and video album items only
 }
 
 type inputMediaJSON struct {
-	Type      string `json:"type"`
-	Media     string `json:"media"`
-	Caption   string `json:"caption,omitempty"`
-	ParseMode string `json:"parse_mode,omitempty"`
+	Type       string `json:"type"`
+	Media      string `json:"media"`
+	Caption    string `json:"caption,omitempty"`
+	ParseMode  string `json:"parse_mode,omitempty"`
+	HasSpoiler bool   `json:"has_spoiler,omitempty"`
 }
 
 // EditMessageMediaParams is editMessageMedia.
@@ -248,6 +255,9 @@ func (c *Client) SendMediaGroup(ctx context.Context, p SendMediaGroupParams) ([]
 	var files []part
 	for i, m := range p.Media {
 		what := fmt.Sprintf("album item %d", i+1)
+		if m.HasSpoiler && m.Type != KindPhoto && m.Type != KindVideo {
+			return nil, &ValidationError{Method: method, Reason: what + " has_spoiler requires photo or video"}
+		}
 		if m.Type != KindPhoto && m.Type != KindVideo && m.Type != KindDocument {
 			return nil, &ValidationError{Method: method, Reason: what + " type is not photo, video or document"}
 		}
@@ -255,7 +265,7 @@ func (c *Client) SendMediaGroup(ctx context.Context, p SendMediaGroupParams) ([]
 			return nil, err
 		}
 		attach := fmt.Sprintf("file%d", i)
-		items[i] = inputMediaJSON{Type: m.Type, Media: m.File.reference(attach), Caption: m.Caption, ParseMode: m.ParseMode}
+		items[i] = inputMediaJSON{Type: m.Type, Media: m.File.reference(attach), Caption: m.Caption, ParseMode: m.ParseMode, HasSpoiler: m.HasSpoiler}
 		if m.File.Open != nil {
 			files = append(files, part{field: attach, file: m.File})
 		}

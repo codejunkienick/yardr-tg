@@ -257,14 +257,14 @@ func TestMediaUploadsGoMultipartAndReferencesGoJSON(t *testing.T) {
 	ctx := context.Background()
 	kb := &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{{{Text: "Open", URL: "https://x.y"}}}}
 	if _, err := c.SendPhoto(ctx, SendMediaParams{ChatID: 42, MessageThreadID: 3, File: FileBytes("a.png", []byte("PNG")),
-		Caption: "<b>cap</b>", ParseMode: ParseModeHTML, DisableNotification: true, ReplyMarkup: kb}); err != nil {
+		Caption: "<b>cap</b>", ParseMode: ParseModeHTML, DisableNotification: true, HasSpoiler: true, ReplyMarkup: kb}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.SendDocument(ctx, SendMediaParams{ChatID: 42, File: InputFile{FileID: "DOC"}}); err != nil {
 		t.Fatal(err)
 	}
-	for _, send := range []func(context.Context, SendMediaParams) (*Message, error){c.SendVideo, c.SendVoice, c.SendVideoNote} {
-		if _, err := send(ctx, SendMediaParams{ChatID: 42, File: InputFile{URL: "https://x.y/f"}}); err != nil {
+	for i, send := range []func(context.Context, SendMediaParams) (*Message, error){c.SendVideo, c.SendVoice, c.SendVideoNote} {
+		if _, err := send(ctx, SendMediaParams{ChatID: 42, File: InputFile{URL: "https://x.y/f"}, HasSpoiler: i == 0}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -272,7 +272,8 @@ func TestMediaUploadsGoMultipartAndReferencesGoJSON(t *testing.T) {
 	up := calls[0]
 	if up.Method != "sendPhoto" || up.Files["photo"] != "a.png:PNG" || up.Fields["chat_id"] != "42" ||
 		up.Fields["message_thread_id"] != "3" || up.Fields["caption"] != "<b>cap</b>" || up.Fields["parse_mode"] != "HTML" ||
-		up.Fields["disable_notification"] != "true" || !strings.Contains(up.Fields["reply_markup"], `"url":"https://x.y"`) {
+		up.Fields["disable_notification"] != "true" || up.Fields["has_spoiler"] != "true" ||
+		!strings.Contains(up.Fields["reply_markup"], `"url":"https://x.y"`) {
 		t.Fatalf("upload %+v", up)
 	}
 	if _, ok := up.Fields["photo"]; ok {
@@ -285,6 +286,9 @@ func TestMediaUploadsGoMultipartAndReferencesGoJSON(t *testing.T) {
 		if calls[2+i].JSON[field] != "https://x.y/f" {
 			t.Fatalf("%s by url %+v", field, calls[2+i])
 		}
+	}
+	if calls[2].JSON["has_spoiler"] != true {
+		t.Fatalf("video spoiler %+v", calls[2])
 	}
 	for _, p := range []SendMediaParams{
 		{ChatID: 42, File: InputFile{}},
@@ -301,6 +305,12 @@ func TestMediaUploadsGoMultipartAndReferencesGoJSON(t *testing.T) {
 	if _, err := c.SendVideoNote(ctx, SendMediaParams{ChatID: 42, File: InputFile{FileID: "V"}, Caption: "no"}); !errors.As(err, &ve) {
 		t.Fatalf("video note caption: %v", err)
 	}
+	for _, send := range []func(context.Context, SendMediaParams) (*Message, error){c.SendDocument, c.SendVoice, c.SendVideoNote} {
+		p := SendMediaParams{ChatID: 42, File: InputFile{FileID: "F"}, HasSpoiler: true}
+		if _, err := send(ctx, p); !errors.As(err, &ve) || !strings.Contains(ve.Reason, "has_spoiler") {
+			t.Fatalf("unsupported media spoiler: %v", err)
+		}
+	}
 	if n := len(f.seen()); n != 5 {
 		t.Fatalf("refused sends reached Telegram: %d calls", n)
 	}
@@ -311,8 +321,8 @@ func TestMediaGroupAttachesUploadsByName(t *testing.T) {
 		reply(w, 200, `{"ok":true,"result":[{"message_id":1,"chat":{"id":42,"type":"private"},"date":1,"media_group_id":"g"},{"message_id":2,"chat":{"id":42,"type":"private"},"date":1,"media_group_id":"g"}]}`)
 	})
 	msgs, err := c.SendMediaGroup(context.Background(), SendMediaGroupParams{ChatID: 42, MessageThreadID: 3, Media: []InputMedia{
-		{Type: KindPhoto, File: FileBytes("1.png", []byte("one")), Caption: "<i>album</i>", ParseMode: ParseModeHTML},
-		{Type: KindPhoto, File: InputFile{FileID: "EXISTING"}},
+		{Type: KindPhoto, File: FileBytes("1.png", []byte("one")), Caption: "<i>album</i>", ParseMode: ParseModeHTML, HasSpoiler: true},
+		{Type: KindVideo, File: InputFile{FileID: "EXISTING"}, HasSpoiler: true},
 		{Type: KindDocument, File: FileBytes("3.pdf", []byte("three"))},
 	}})
 	if err != nil || len(msgs) != 2 || msgs[1].MediaGroupID != "g" {
@@ -322,12 +332,13 @@ func TestMediaGroupAttachesUploadsByName(t *testing.T) {
 	if r.Method != "sendMediaGroup" || r.Files["file0"] != "1.png:one" || r.Files["file2"] != "3.pdf:three" || len(r.Files) != 2 {
 		t.Fatalf("album parts %+v", r.Files)
 	}
-	var media []map[string]string
+	var media []map[string]any
 	if err := json.Unmarshal([]byte(r.Fields["media"]), &media); err != nil {
 		t.Fatal(err)
 	}
 	if media[0]["media"] != "attach://file0" || media[1]["media"] != "EXISTING" || media[2]["media"] != "attach://file2" ||
-		media[0]["caption"] != "<i>album</i>" || media[2]["type"] != "document" {
+		media[0]["caption"] != "<i>album</i>" || media[2]["type"] != "document" ||
+		media[0]["has_spoiler"] != true || media[1]["has_spoiler"] != true || media[2]["has_spoiler"] != nil {
 		t.Fatalf("media %+v", media)
 	}
 	var ve *ValidationError
@@ -337,6 +348,14 @@ func TestMediaGroupAttachesUploadsByName(t *testing.T) {
 	bad := append(media1(), InputMedia{Type: "voice", File: InputFile{FileID: "x"}})
 	if _, err := c.SendMediaGroup(context.Background(), SendMediaGroupParams{ChatID: 42, Media: bad}); !errors.As(err, &ve) {
 		t.Fatalf("voice in album: %v", err)
+	}
+	bad[0].Type, bad[1].Type, bad[1].HasSpoiler = KindDocument, KindDocument, true
+	if _, err := c.SendMediaGroup(context.Background(), SendMediaGroupParams{ChatID: 42, Media: bad}); !errors.As(err, &ve) ||
+		!strings.Contains(ve.Reason, "album item 2 has_spoiler") {
+		t.Fatalf("document spoiler in album: %v", err)
+	}
+	if n := len(f.seen()); n != 1 {
+		t.Fatalf("refused albums reached Telegram: %d calls", n)
 	}
 }
 

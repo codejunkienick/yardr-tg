@@ -135,12 +135,13 @@ func clientCall(cmd string, fs *flag.FlagSet, in io.Reader, out io.Writer) func(
 	conv := fs.String("conversation", "", "conversation id")
 	key := fs.String("key", "", "idempotency key (default: a fresh one)")
 	var format, slot, reaction, kind, msg, reply *string
-	var silent, textOptions *bool
+	var silent, spoiler, textOptions *bool
 	var files multi
 	switch cmd {
 	case "send":
 		format = fs.String("format", "auto", "auto, plain, html or markdown")
 		silent = fs.Bool("silent", false, "send without a notification")
+		spoiler = fs.Bool("spoiler", false, "blur photo and video attachments until tapped")
 		textOptions = fs.Bool("text-options", false, "allow lettered options without buttons")
 		reply = fs.String("reply-to", "", "message id to reply to")
 		kind = fs.String("kind", "", "attachment kind (photo, video, document, voice, video_note)")
@@ -181,6 +182,7 @@ func clientCall(cmd string, fs *flag.FlagSet, in io.Reader, out io.Writer) func(
 			set("text", text)
 			set("format", *format)
 			set("silent", *silent)
+			set("spoiler", *spoiler)
 			set("text_options", *textOptions)
 			set("reply_to", *reply)
 			set("attachment_kind", *kind)
