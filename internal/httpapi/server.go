@@ -17,12 +17,14 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"yardr-tg/internal/cards"
 	"yardr-tg/internal/config"
 	"yardr-tg/internal/hubs"
+	"yardr-tg/internal/mini"
 	"yardr-tg/internal/relay"
 	"yardr-tg/internal/store"
 	"yardr-tg/internal/tg"
@@ -43,6 +45,7 @@ type Options struct {
 	Cards  *cards.Service
 	Yard   *yard.Client  // nil without [yardr] home and operator
 	Hubs   *hubs.Service // nil without [yardr] home and operator
+	Mini   *mini.Server  // nil when [mini] is disabled
 	Log    *slog.Logger
 	Now    func() time.Time
 
@@ -50,7 +53,7 @@ type Options struct {
 	SendRetryBackoff time.Duration
 }
 
-// Server answers /v1/*.
+// Server answers /v1/* and dispatches /mini requests.
 type Server struct {
 	cfg              *config.Config
 	secret           string
@@ -60,6 +63,7 @@ type Server struct {
 	cards            *cards.Service
 	yard             *yard.Client
 	hubs             *hubs.Service
+	mini             *mini.Server
 	log              *slog.Logger
 	now              func() time.Time
 	sendRetryBackoff time.Duration
@@ -85,7 +89,7 @@ func New(o Options) (*Server, error) {
 	if o.SendRetryBackoff <= 0 {
 		o.SendRetryBackoff = time.Second
 	}
-	return &Server{cfg: o.Config, secret: o.Secret, bot: o.Bot, st: o.Store, relay: o.Relay, cards: o.Cards, yard: o.Yard, hubs: o.Hubs,
+	return &Server{cfg: o.Config, secret: o.Secret, bot: o.Bot, st: o.Store, relay: o.Relay, cards: o.Cards, yard: o.Yard, hubs: o.Hubs, mini: o.Mini,
 		log: o.Log, now: o.Now, sendRetryBackoff: o.SendRetryBackoff, pins: map[string]*sync.Mutex{}}, nil
 }
 
@@ -140,7 +144,7 @@ type unavailable struct{ retryAfter time.Duration }
 
 func (e *unavailable) Error() string { return "tell unfinished; retry" }
 
-// Handler is the /v1/* router.
+// Handler dispatches the bridge API and the Mini App.
 func (s *Server) Handler() http.Handler {
 	routes := map[string]handler{
 		"/v1/send": s.apiSend, "/v1/tell": s.apiTell, "/v1/posted": s.apiPosted, "/v1/read": s.apiRead,
@@ -153,6 +157,10 @@ func (s *Server) Handler() http.Handler {
 	}
 	gets := map[string]bool{"/v1/posted": true, "/v1/read": true, "/v1/topic-icons": true}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/mini" || strings.HasPrefix(r.URL.Path, "/mini/") {
+			s.mini.ServeHTTP(w, r)
+			return
+		}
 		if r.URL.Path == "/v1/health" && r.Method == http.MethodGet {
 			answer(w, http.StatusOK, s.health(), nil)
 			return

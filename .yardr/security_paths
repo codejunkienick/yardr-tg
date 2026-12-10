@@ -17,6 +17,8 @@ internal/config/**
 internal/cards/**
 # What listens on loopback: the /v1/* API the yard source packs and CLI call.
 internal/httpapi/**
+# What serves the Telegram Mini App and authenticates its requests.
+internal/mini/**
 # What persists: the store and its migrations.
 internal/store/**
 # What talks to Telegram: the long poll, the send path, and updates.

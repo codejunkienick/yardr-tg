@@ -3,6 +3,8 @@ package config
 import (
 	"fmt"
 	"math"
+	"net"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -10,6 +12,62 @@ import (
 	"unicode"
 	"unicode/utf8"
 )
+
+func (c *Config) validateMini() error {
+	m := c.Mini
+	if m.Enabled && !c.Yardr.OperatorActs() {
+		return fail("mini.enabled needs yardr.home and yardr.operator")
+	}
+	if m.MaxAgeSeconds < 60 || m.MaxAgeSeconds > 86400 {
+		return fail("mini.max_age_seconds must be an integer from 60 to 86400")
+	}
+	local, ok := miniURL(m.LocalReadURL)
+	if !ok || !miniLoopback(local) {
+		return fail("mini.local_read_url must be a loopback HTTP URL with a port and no traversal, userinfo, query or fragment")
+	}
+	if m.ForgeBaseURL != "" {
+		if _, ok := miniURL(m.ForgeBaseURL); !ok {
+			return fail("mini.forge_base_url must be an HTTP or HTTPS URL without userinfo, query, fragment or control characters")
+		}
+	}
+	return nil
+}
+
+func miniURL(value string) (*url.URL, bool) {
+	if hasControl(value) || strings.ContainsAny(value, "?#") {
+		return nil, false
+	}
+	u, err := url.Parse(value)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
+		u.User != nil || u.Opaque != "" || hasControl(u.Host) || hasControl(u.Path) {
+		return nil, false
+	}
+	if port := u.Port(); port != "" && !validPort(port) {
+		return nil, false
+	}
+	return u, true
+}
+
+func miniLoopback(u *url.URL) bool {
+	host, port, err := net.SplitHostPort(u.Host)
+	if err != nil || u.Scheme != "http" || !validPort(port) || u.Host != net.JoinHostPort(host, port) {
+		return false
+	}
+	if host != "127.0.0.1" && host != "::1" && host != "localhost" {
+		return false
+	}
+	// Path is already unescaped. Refuse alternate separators and paths
+	// that a later decoding pass could reinterpret.
+	if strings.ContainsAny(u.Path, "\\%") {
+		return false
+	}
+	for segment := range strings.SplitSeq(u.Path, "/") {
+		if segment == ".." {
+			return false
+		}
+	}
+	return true
+}
 
 func (c *Config) validateYardr(home string) error {
 	y := &c.Yardr

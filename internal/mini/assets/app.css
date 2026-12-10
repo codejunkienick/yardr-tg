@@ -1,0 +1,136 @@
+:root {
+  color-scheme: dark;
+  background: #161718;
+  color: #edeef0;
+  font: 16px system-ui, sans-serif;
+  --rule: #303234;
+  --muted: #acafb3;
+  --surface: #1d1f20;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  min-height: 100dvh;
+  margin: 0;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: calc(env(safe-area-inset-top) + 19px) 24px 19px;
+  border-bottom: 1px solid var(--rule);
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  padding: 32px 24px;
+}
+
+h1 {
+  margin: 0;
+  font-size: 2.125rem;
+  line-height: 1.15;
+  letter-spacing: -0.035em;
+}
+
+.status {
+  display: grid;
+  flex: 1;
+  place-content: center;
+  justify-items: center;
+  gap: 14px;
+  padding: 24px 0 58px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.status p { margin: 0; }
+.status[hidden] { display: none; }
+
+.status-mark {
+  display: grid;
+  width: 56px;
+  height: 56px;
+  place-items: center;
+  border: 1px solid var(--rule);
+  border-radius: 16px;
+  background: var(--surface);
+}
+
+nav {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 8px 12px calc(env(safe-area-inset-bottom) + 12px);
+  border-top: 1px solid var(--rule);
+  background: var(--surface);
+}
+
+button {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 7px;
+  min-height: 54px;
+  padding: 8px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  font: 600 0.8125rem system-ui, sans-serif;
+  cursor: pointer;
+}
+
+button[aria-current] {
+  background: #2a2c2e;
+  color: #edeef0;
+}
+
+.parcel-mark, .lines-mark {
+  display: inline-block;
+  position: relative;
+  width: 18px;
+  height: 18px;
+}
+
+.parcel-mark {
+  border: 1.5px solid currentColor;
+  border-radius: 3px;
+}
+
+.parcel-mark::after {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  height: 7px;
+  border-left: 1.5px solid currentColor;
+  content: "";
+}
+
+.lines-mark::before, .lines-mark::after {
+  position: absolute;
+  top: 4px;
+  left: 0;
+  width: 13px;
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
+  box-shadow: 0 5px currentColor, 0 10px currentColor;
+  content: "";
+}
+
+.lines-mark::after {
+  right: 0;
+  left: auto;
+  width: 2px;
+}

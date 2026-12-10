@@ -87,6 +87,7 @@ type Config struct {
 	Telegram   Telegram    `toml:"telegram"`
 	Yardr      Yardr       `toml:"yardr"`
 	HTTP       HTTP        `toml:"http"`
+	Mini       Mini        `toml:"mini"`
 	Topics     Topics      `toml:"topics"`
 	AutoTopics *AutoTopics `toml:"auto_topics"`
 	Menu       []MenuEntry `toml:"menu"`
@@ -235,6 +236,14 @@ type PeerMail struct {
 // HTTP is the v2 loopback API listener; the legacy top-level port fills it.
 type HTTP struct {
 	Listen string `toml:"listen"`
+}
+
+// Mini configures the Telegram Mini App.
+type Mini struct {
+	Enabled       bool   `toml:"enabled"`
+	LocalReadURL  string `toml:"local_read_url"`
+	MaxAgeSeconds int    `toml:"max_age_seconds"`
+	ForgeBaseURL  string `toml:"forge_base_url"`
 }
 
 // Topics is the v2 [topics] table: auto serves topics the user creates;
@@ -396,6 +405,7 @@ func defaults(path string) *Config {
 		Crew:            "yardmaster",
 		PairingUpdateID: -1,
 		Yardr:           Yardr{Source: "tgbridge"},
+		Mini:            Mini{LocalReadURL: "http://127.0.0.1:8793", MaxAgeSeconds: 3600},
 		Telegram:        Telegram{SystemPrefix: DefaultSystemPrefix, ChecklistDebounceSeconds: DefaultChecklistDebounceSeconds},
 		Transcribe: Transcribe{
 			WhisperCLI: "~/work/whisper.cpp/build/bin/whisper-cli", ModelsDir: "~/work/whisper.cpp/models",
@@ -514,6 +524,9 @@ func (c *Config) validate(home string) error {
 		return fail("pairing_update_id must be an integer from -1 to %d", int64(math.MaxInt64))
 	}
 	if err := c.validateHTTP(); err != nil {
+		return err
+	}
+	if err := c.validateMini(); err != nil {
 		return err
 	}
 	if err := c.validateYardr(home); err != nil {

@@ -25,6 +25,7 @@ import (
 	"yardr-tg/internal/hubs"
 	"yardr-tg/internal/i18n"
 	"yardr-tg/internal/media"
+	"yardr-tg/internal/mini"
 	"yardr-tg/internal/relay"
 	"yardr-tg/internal/store"
 	"yardr-tg/internal/tg"
@@ -246,8 +247,12 @@ func build(ctx context.Context, cfg *config.Config, token, secret, hookSecret, h
 		Stream: d.stream, Cards: d.cards, Hubs: d.hubs, Media: d.media, Log: log}); err != nil {
 		return fail(err)
 	}
+	miniApp, err := mini.New(cfg, token, me.Username)
+	if err != nil {
+		return fail(err)
+	}
 	if d.api, err = httpapi.New(httpapi.Options{Config: cfg, Secret: secret, Bot: d.bot, Store: st, Relay: d.relay,
-		Cards: d.cards, Yard: d.yard, Hubs: d.hubs, Log: log}); err != nil {
+		Cards: d.cards, Yard: d.yard, Hubs: d.hubs, Mini: miniApp, Log: log}); err != nil {
 		return fail(err)
 	}
 	d.relay.EnableStatusPin(d.api.PinTopic)

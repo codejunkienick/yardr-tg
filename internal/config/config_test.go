@@ -196,6 +196,29 @@ func TestParseDefaults(t *testing.T) {
 	}
 }
 
+func TestMiniSettings(t *testing.T) {
+	if got := mustParse(t, base).Mini; got != (Mini{LocalReadURL: "http://127.0.0.1:8793", MaxAgeSeconds: 3600}) {
+		t.Fatal("incorrect mini defaults")
+	}
+	for _, tc := range []struct{ settings, key string }{
+		{"enabled = true", "enabled"},
+		{"max_age_seconds = 59", "max_age_seconds"},
+		{"max_age_seconds = 86401", "max_age_seconds"},
+		{"local_read_url = 'http://127.0.0.1'", "local_read_url"},
+		{"local_read_url = 'http://[::1]:8793/a/%2e%2E/b'", "local_read_url"},
+		{"local_read_url = 'http://user@localhost:8793/#'", "local_read_url"},
+		{"forge_base_url = 'http://host/a%0A'", "forge_base_url"},
+		{"forge_base_url = 'https://host/?'", "forge_base_url"},
+	} {
+		refuse(t, set("[mini]\n"+tc.settings), "mini."+tc.key)
+	}
+	c := mustParse(t, set("[yardr]\nhome = '/y'\noperator = 'op'\ncards = false\n"+
+		"[mini]\nenabled = true\nlocal_read_url = 'http://[::1]:8793/read'\nmax_age_seconds = 60\nforge_base_url = 'https://forge.example'\nextra = true"))
+	if !c.Mini.Enabled || c.Mini.MaxAgeSeconds != 60 || strings.Join(c.Unknown, ",") != "mini.extra" {
+		t.Fatal("incorrect mini settings or unknown-key report")
+	}
+}
+
 func TestSystemPrefix(t *testing.T) {
 	for _, tc := range []struct{ tbl, want, notice string }{
 		{"", "⚙️ Yard:", "⚙️ Yard: hi"},
