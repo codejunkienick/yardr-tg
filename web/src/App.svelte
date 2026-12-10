@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { fade } from "svelte/transition";
   import { type Bootstrap, type Detail, type Filter, type Home, miniAPI, type Translate } from "./api";
+  import LinesView from "./LinesView.svelte";
   import ParcelDetail from "./ParcelDetail.svelte";
   import ParcelList from "./ParcelList.svelte";
   import { backButton, haptic, matchTelegramChrome, webApp } from "./telegram";
@@ -42,6 +43,7 @@
     ? [home.yard || bootstrap?.yard, tr("mini.active_count", { count: home.counts?.in_transit ?? 0 })].filter(Boolean).join(" · ")
     : "");
   const title = $derived(tr(tab === "parcels" ? "mini.parcels" : "mini.lines"));
+  const backLabel = $derived(tr(tab === "lines" ? "mini.back_lines" : "mini.back_parcels"));
 
   $effect(() => {
     if (detailID || tab !== "parcels") backButton?.show();
@@ -110,7 +112,11 @@
     try {
       const result = await api<Home>("/home", { signal: request.signal });
       if (request.signal.aborted) return;
-      if (!result?.counts || (result.parcels !== null && !Array.isArray(result.parcels))) {
+      if (
+        !result?.counts ||
+        (result.parcels !== null && !Array.isArray(result.parcels)) ||
+        (result.lines !== undefined && result.lines !== null && !Array.isArray(result.lines))
+      ) {
         throw new Error("Invalid Mini App home response");
       }
       home = result;
@@ -201,7 +207,7 @@
       <header class="topbar">
         <button type="button" class="back-btn" onclick={() => { haptic?.selectionChanged(); goBack(); }}>
           <span aria-hidden="true">‹</span>
-          {tr("mini.back_parcels")}
+          {backLabel}
         </button>
         {#if eta}<span class="eta-pill">{eta}</span>{/if}
       </header>
@@ -217,6 +223,8 @@
 
     <ParcelList {home} {filter} {tr} {selectFilter} {openDetail}
       fadeDuration={viewFade.duration} error={homeError} hidden={!!detailID || tab !== "parcels"} />
+    <LinesView {home} {tr} {openDetail}
+      fadeDuration={viewFade.duration} error={homeError} hidden={!!detailID || tab !== "lines"} />
     {#if detailID}
       <main class="content" in:fade={viewFade}>
         {#if detailError}
@@ -227,10 +235,6 @@
         {:else}
           <div class="empty-card" role="status">{tr("mini.loading")}</div>
         {/if}
-      </main>
-    {:else if tab === "lines"}
-      <main class="content" in:fade={viewFade}>
-        <div class="empty-card">{tr("mini.lines_soon")}</div>
       </main>
     {/if}
 

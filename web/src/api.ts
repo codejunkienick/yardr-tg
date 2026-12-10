@@ -18,6 +18,46 @@ export interface Home {
   yard: string;
   counts: Record<Filter | "blocking_asks", number>;
   parcels: Parcel[] | null;
+  lines?: DepotLine[] | null;
+}
+
+export type LineBadge = "paused" | "unrouted" | "waits" | "your_turn" | "held";
+
+export interface LineBead {
+  id: string;
+  title: string;
+  state: Tone;
+  working?: boolean;
+  held?: boolean;
+  open_ask?: boolean;
+}
+
+export interface LineStage {
+  stage: string;
+  human?: boolean;
+  open: number;
+  badges?: LineBadge[] | null;
+  beads: LineBead[] | null;
+}
+
+export interface LineBacklog {
+  count: number;
+  beads: LineBead[] | null;
+}
+
+export interface LineLanding {
+  bead: string;
+  title: string;
+  landed_at: string;
+}
+
+export interface DepotLine {
+  depot: string;
+  seats: { taken: number; limit: number; capped: boolean };
+  badges?: LineBadge[] | null;
+  stages?: LineStage[] | null;
+  backlog: LineBacklog;
+  landings?: LineLanding[] | null;
 }
 
 export interface Parcel {

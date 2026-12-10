@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -254,6 +255,94 @@ func TestMiniHome(t *testing.T) {
 	}
 	if byID["yt-run"].Model != "neon" || byID["yt-run"].StageDots != (stageDots{Total: 4, Current: 1}) {
 		t.Errorf("running parcel: %+v", byID["yt-run"])
+	}
+}
+
+func TestMiniLines(t *testing.T) {
+	now := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	l0, l1, l2, t0, t2 := 0, 1, 2, 0, 2
+	mk := func(id, title string) yard.FlowBead { return yard.FlowBead{Bead: id, Title: title} }
+	board := &yard.FlowsBoard{Depots: []yard.FlowsDepot{
+		{Name: "yardr-tg", Flows: []yard.FlowsFlow{
+			{Name: "main", Source: "store", Stages: []yard.FlowsStage{
+				{Stage: "backlog", Human: true, Beads: []yard.FlowBead{mk("yt-bl", "Queued"), {Bead: "yt-blh", Title: "Held queued", Hold: true}}},
+				{Stage: "build", Group: "g1", Limit: &l2, Taken: &t2, Beads: []yard.FlowBead{mk("yt-wait", "Queued bead"), {Bead: "yt-run", Title: "Running", Working: true}}},
+				{Stage: "polish", Group: "g0", Limit: &l0, Taken: &t0, Beads: []yard.FlowBead{mk("yt-paused", "Paused bead")}},
+				{Stage: "triage", Beads: []yard.FlowBead{mk("yt-triage", "Triaging")}},
+				{Stage: "merged", Terminal: true, Beads: []yard.FlowBead{mk("yt-merged", "Merged bead")}},
+			}, Landings: []yard.FlowLanding{
+				{Bead: "yt-old", Title: "Old", LandedAt: now.Add(-20 * time.Hour)},
+				{Bead: "yt-new", Title: "New", LandedAt: now.Add(-time.Hour)},
+			}},
+			{Name: "side", Source: "store", Stages: []yard.FlowsStage{
+				{Stage: "build", Human: true, Group: "g1", Limit: &l0, Taken: &t0, Beads: []yard.FlowBead{mk("yt-side", "Side bead")}},
+			}, Landings: []yard.FlowLanding{{Bead: "yt-new", Title: "New", LandedAt: now.Add(-30 * time.Minute)}}},
+		}},
+		{Name: "city", Flows: []yard.FlowsFlow{{Name: "main", Source: "store", Stages: []yard.FlowsStage{
+			{Stage: "backlog", Human: true, Beads: []yard.FlowBead{mk("ct-bl", "City queued")}},
+			{Stage: "ship", Group: "g2", Limit: &l1, Taken: &t0, Beads: []yard.FlowBead{{Bead: "ct-ship", Title: "Shipping", Working: true}}},
+			{Stage: "crew", Group: "hands", Beads: []yard.FlowBead{mk("ct-crew", "Crewed")}},
+		}}}},
+	}}
+	cards := []yard.Card{{ID: "ask:yt-run:7", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-run", Ask: 7}}
+	got := buildHome("odyssey", board, cards, config.CardFilter{})
+	byDepot := map[string]depotLine{}
+	for _, l := range got.Lines {
+		byDepot[l.Depot] = l
+	}
+	for _, w := range []struct {
+		depot        string
+		taken, limit int
+		capped       bool
+		badges       []string
+		backlog      int
+		landings     []string
+	}{
+		{"yardr-tg", 2, 2, true, []string{"paused", "unrouted", "waits", "your_turn", "held"}, 2, []string{"yt-new", "yt-old"}},
+		{"city", 0, 1, true, nil, 1, nil},
+	} {
+		t.Run("line/"+w.depot, func(t *testing.T) {
+			l := byDepot[w.depot]
+			if l.Seats.Taken != w.taken || l.Seats.Limit != w.limit || l.Seats.Capped != w.capped ||
+				!slices.Equal(l.Badges, w.badges) || l.Backlog.Count != w.backlog || len(l.Backlog.Beads) != w.backlog {
+				t.Fatalf("badges=%v seats=%+v backlog=%d", l.Badges, l.Seats, l.Backlog.Count)
+			}
+			var ids []string
+			for _, land := range l.Landings {
+				ids = append(ids, land.Bead)
+			}
+			if !slices.Equal(ids, w.landings) {
+				t.Fatalf("landings=%v", ids)
+			}
+		})
+	}
+	for _, w := range []struct {
+		depot, stage string
+		open         int
+		badges       []string
+		human        bool
+	}{
+		{"yardr-tg", "build", 3, []string{"paused", "waits", "your_turn"}, true},
+		{"yardr-tg", "polish", 1, []string{"paused"}, false},
+		{"yardr-tg", "triage", 1, []string{"unrouted"}, false},
+		{"yardr-tg", "merged", 1, nil, false},
+		{"city", "ship", 1, nil, false},
+		{"city", "crew", 1, nil, false},
+	} {
+		t.Run("stage/"+w.depot+"/"+w.stage, func(t *testing.T) {
+			for _, s := range byDepot[w.depot].Stages {
+				if s.Stage == w.stage {
+					if s.Open != w.open || s.Human != w.human || !slices.Equal(s.Badges, w.badges) || len(s.Beads) != w.open {
+						t.Fatalf("stage=%+v", s)
+					}
+					return
+				}
+			}
+			t.Fatal("stage missing")
+		})
+	}
+	if byDepot["yardr-tg"].Stages[0].Stage != "build" {
+		t.Fatal("merged stage lost first-seen order")
 	}
 }
 
