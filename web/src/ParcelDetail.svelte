@@ -1,14 +1,15 @@
 <script lang="ts">
-  import { type Detail, defaultCountdown, type Move, type Translate } from "./api";
+  import { type Detail, defaultCountdown, type Move, type Screen, type Translate } from "./api";
   import BeadActions from "./BeadActions.svelte";
   import MediaGallery from "./MediaGallery.svelte";
   import StatusDot from "./StatusDot.svelte";
   import TimelineStop from "./TimelineStop.svelte";
   import { webApp } from "./telegram";
 
-  let { detail, tr, reduceMotion, onToggle, loadMedia, now, lang, writeBead, writing, openAsk, openingAsk, mediaIndex = $bindable() }: {
+  let { detail, tr, reduceMotion, onToggle, loadMedia, loadScreen, now, lang, writeBead, writing, openAsk, openingAsk, mediaIndex = $bindable() }: {
     detail: Detail; tr: Translate; reduceMotion: boolean; onToggle: () => void;
     loadMedia: (bead: string, hash: string, signal: AbortSignal) => Promise<Blob>;
+    loadScreen: (bead: string, signal: AbortSignal) => Promise<Screen>;
     mediaIndex: number | undefined;
     now: number;
     lang: string;
@@ -79,7 +80,8 @@
 
 <ol class="timeline">
   {#each stops as stop, index (index)}
-    <TimelineStop {stop} {tr} {reduceMotion} {onToggle} last={index === stops.length - 1} />
+    <TimelineStop {stop} {tr} {reduceMotion} {onToggle} {loadScreen}
+      bead={detail.id} live={detail.working ?? false} last={index === stops.length - 1} />
   {/each}
 </ol>
 

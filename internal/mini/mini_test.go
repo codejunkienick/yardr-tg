@@ -236,8 +236,8 @@ func TestMiniHome(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
-	if len(y.Called("ListBeads", "UserAsks")) != 0 || len(y.Called("Flows")) != 1 || len(y.Called("Cards")) != 1 {
-		t.Fatalf("unexpected RPC calls: %+v", y.Called("Flows", "Cards", "ListBeads", "UserAsks"))
+	if len(y.Called("ListBeads", "UserAsks")) != 0 || len(y.Called("Flows")) != 1 || len(y.Called("Cards")) != 1 || len(y.Called("Arrivals")) != 1 {
+		t.Fatalf("unexpected RPC calls: %+v", y.Called("Flows", "Cards", "Arrivals", "ListBeads", "UserAsks"))
 	}
 	var got homeResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
@@ -298,7 +298,7 @@ func TestMiniLines(t *testing.T) {
 		}}}},
 	}}
 	cards := []yard.Card{{ID: "ask:yt-run:7", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-run", Ask: 7}}
-	got := buildHome("odyssey", board, cards, nil, config.CardFilter{})
+	got := buildHome("odyssey", board, cards, nil, nil, config.CardFilter{})
 	byDepot := map[string]depotLine{}
 	for _, l := range got.Lines {
 		byDepot[l.Depot] = l
@@ -723,5 +723,95 @@ func TestMiniDiffStat(t *testing.T) {
 	s.cfg.Mini.ForgeBaseURL = "https://override.example/repo"
 	if got := s.beadChanges(t.Context(), "yt-missing", "depot"); got.DiffStat != "" || got.ForgeURL != "https://forge.example/project/repo/issues/1" {
 		t.Fatalf("missing branch: %+v", got)
+	}
+}
+
+func TestMiniScreen(t *testing.T) {
+	lines := make([]string, 45)
+	for i := range lines {
+		lines[i] = "line-" + strconv.Itoa(i+1)
+	}
+	many, want40 := strings.Join(lines, "\n")+"\n", strings.Join(lines[5:], "\n")
+	for _, tc := range []struct{ name, in, want string }{
+		{"csi", "\x1b[1;32mok\x1b[0m", "ok"},
+		{"osc_bel", "\x1b]0;title\x07out", "out"},
+		{"osc_st", "\x1b]8;;http://x\x1b\\link", "link"},
+		{"controls", "a\x00b\x08c\td\n", "abc\td"},
+		{"crlf", "a\r\nb\rc", "a\nb\nc"},
+		{"blanks", "a\n\n  \n", "a"},
+		{"tail40", many, want40},
+		{"cap16k", strings.Repeat("x", 20000), strings.Repeat("x", 16384)},
+		{"cap_rune", strings.Repeat("é", 8999) + "x", strings.Repeat("é", 8191) + "x"},
+	} {
+		t.Run("tail/"+tc.name, func(t *testing.T) {
+			if got := screenTail(tc.in); got != tc.want {
+				t.Fatalf("got %q want %q", got, tc.want)
+			}
+		})
+	}
+
+	now := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	live := []yard.Session{{ID: "s9", Bead: "yt-run", Stage: "review", Model: "muse/spark", State: "running", StartedAt: now}}
+	y := testutil.NewYard(t)
+	y.Result("ListSessions", live)
+	y.Result("SessionScreen", map[string]string{"screen": "\x1b[32mhi\x1b[0m"})
+	cfg := config.Config{Yard: "odyssey", Language: "en", Bot: config.Bot{UserID: 7}, Mini: config.Mini{Enabled: true, MaxAgeSeconds: 3600}}
+	s, err := New(Options{Config: &cfg, BotToken: testToken, Yard: y.Client(t, "nick"), Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hdr := signInitData(now, 0, `{"id":7}`, "")
+	get := func(path, auth string) *httptest.ResponseRecorder {
+		w, r := httptest.NewRecorder(), httptest.NewRequest("GET", path, nil)
+		r.Header.Set(initDataHeader, auth)
+		s.ServeHTTP(w, r)
+		return w
+	}
+	if w := get("/mini/api/beads/yt-run/screen", ""); w.Code != 403 {
+		t.Fatalf("unauth screen: %d", w.Code)
+	}
+	if w := get("/mini/api/beads/-bad/screen", hdr); w.Code != 400 || y.Len() != 0 {
+		t.Fatalf("bad id: %d yard=%d", w.Code, y.Len())
+	}
+	y.Result("ListSessions", []yard.Session{})
+	if w := get("/mini/api/beads/yt-idle/screen", hdr); w.Code != 404 {
+		t.Fatalf("idle bead: %d", w.Code)
+	}
+	y.Result("ListSessions", live)
+	w := get("/mini/api/beads/yt-run/screen", hdr)
+	var got screenResponse
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil ||
+		got != (screenResponse{Session: "s9", Stage: "review", Model: "muse/spark", Lines: "hi"}) {
+		t.Fatalf("screen=%d %+v", w.Code, got)
+	}
+	if ss := y.Called("ListSessions"); len(ss) != 2 || !strings.Contains(ss[1].Raw, `"Bead":"yt-run","Running":true`) {
+		t.Fatalf("sessions filter: %+v", ss)
+	}
+	if ss := y.Called("SessionScreen"); len(ss) != 1 || ss[0].Body["session"] != "s9" {
+		t.Fatalf("screen call: %+v", ss)
+	}
+}
+
+func TestMiniETAOrder(t *testing.T) {
+	beads := []yard.FlowBead{{Bead: "yt-a", Title: "A", Working: true}, {Bead: "yt-b", Title: "B", Working: true}}
+	board := &yard.FlowsBoard{Depots: []yard.FlowsDepot{{Name: "d", Flows: []yard.FlowsFlow{{Name: "f",
+		Stages: []yard.FlowsStage{{Stage: "new", Group: "g", Beads: beads}}}}}}}
+	arrivals := &yard.ArrivalBoard{Rows: []yard.ArrivalRow{
+		{Bead: "yt-b", Platform: "new", Expected: "~2m"},
+		{Bead: "yt-a", Platform: "new", Expected: "~9m"},
+		{Bead: "yt-gone", Platform: "new", Expected: "~1m"},
+	}}
+	got := buildHome("y", board, nil, nil, arrivals, config.CardFilter{})
+	if len(got.Parcels) != 2 || got.Parcels[0].ID != "yt-a" || got.Parcels[1].ID != "yt-b" {
+		t.Fatalf("attention order kept: %+v", got.Parcels)
+	}
+	a, b := got.Parcels[0], got.Parcels[1]
+	if a.ETARank == nil || *a.ETARank != 1 || a.Expected != "~9m" ||
+		b.ETARank == nil || *b.ETARank != 0 || b.Expected != "~2m" {
+		t.Fatalf("eta attach: %+v %+v", a, b)
+	}
+	plain := buildHome("y", board, nil, nil, nil, config.CardFilter{})
+	if plain.Parcels[0].ETARank != nil || plain.Parcels[1].ETARank != nil {
+		t.Fatalf("nil arrivals must omit eta_rank: %+v", plain.Parcels)
 	}
 }

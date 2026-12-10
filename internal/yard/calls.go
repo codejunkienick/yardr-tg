@@ -383,6 +383,15 @@ func (c *Client) Flows(ctx context.Context) (*FlowsBoard, error) {
 	return &out, nil
 }
 
+// Arrivals reads the arrivals board as the client's actor may see it.
+func (c *Client) Arrivals(ctx context.Context) (*ArrivalBoard, error) {
+	var out ArrivalBoard
+	if err := c.Call(ctx, "Arrivals", args{"viewer": c.opts.Actor}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // SidingBeads reads, in order, what a fold would make of each bead.
 func (c *Client) SidingBeads(ctx context.Context, ids []string) ([]SidingBead, error) {
 	var out []SidingBead

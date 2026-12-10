@@ -100,6 +100,7 @@ type parcelItem struct {
 	Model      string        `json:"model,omitempty"`
 	Remark     string        `json:"remark,omitempty"`
 	Expected   string        `json:"expected,omitempty"`
+	ETARank    *int          `json:"eta_rank,omitempty"`
 	Since      *time.Time    `json:"since,omitempty"`
 	StageDots  stageDots     `json:"stage_dots"`
 	Filters    parcelFilters `json:"filters"`
@@ -128,10 +129,15 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.log.Warn("mini: waiting read failed", "err", err)
 	}
-	writeJSON(w, http.StatusOK, buildHome(s.yardName, board, openCards, waiting, s.cardFilter))
+	arrivals, err := s.yard.Arrivals(r.Context())
+	if err != nil {
+		s.log.Warn("mini: arrivals read failed; keeping attention order", "err", err)
+		arrivals = nil
+	}
+	writeJSON(w, http.StatusOK, buildHome(s.yardName, board, openCards, waiting, arrivals, s.cardFilter))
 }
 
-func buildHome(yardName string, board *yard.FlowsBoard, openCards []yard.Card, waiting []yard.WaitingBead, filter config.CardFilter) homeResponse {
+func buildHome(yardName string, board *yard.FlowsBoard, openCards []yard.Card, waiting []yard.WaitingBead, arrivals *yard.ArrivalBoard, filter config.CardFilter) homeResponse {
 	asksByBead := map[string]yard.Card{}
 	defaultsByBead := map[string]yard.Card{}
 	movesByBead := map[string]yard.WaitingBead{}
@@ -150,6 +156,17 @@ func buildHome(yardName string, board *yard.FlowsBoard, openCards []yard.Card, w
 		}
 		if prev, exists := group[c.Bead]; !exists || (!c.Since.IsZero() && (prev.Since.IsZero() || c.Since.Before(prev.Since))) {
 			group[c.Bead] = c
+		}
+	}
+
+	etaRank := map[string]int{}
+	if arrivals != nil {
+		for i, row := range arrivals.Rows {
+			if row.Bead != "" {
+				if _, dup := etaRank[row.Bead]; !dup {
+					etaRank[row.Bead] = i
+				}
+			}
 		}
 	}
 
@@ -198,6 +215,11 @@ func buildHome(yardName string, board *yard.FlowsBoard, openCards []yard.Card, w
 		}
 		if !blockingAsk && hasDefault {
 			p.DefaultAt = defaultAsk.DefaultAt
+		}
+		if rank, ok := etaRank[b.Bead]; ok {
+			eta := rank
+			p.ETARank = &eta
+			p.Expected = cleanExpected(arrivals.Rows[rank].Expected)
 		}
 		if hasAsk {
 			p.AskCardID = askCard.ID

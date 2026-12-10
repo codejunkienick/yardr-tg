@@ -1,8 +1,12 @@
 <script lang="ts">
   import { slide } from "svelte/transition";
-  import { formatDuration, type Stop, type Translate } from "./api";
+  import { formatDuration, type Screen, type Stop, type Translate } from "./api";
+  import TerminalPeek from "./TerminalPeek.svelte";
 
-  let { stop, last, tr, reduceMotion, onToggle }: { stop: Stop; last: boolean; tr: Translate; reduceMotion: boolean; onToggle: () => void } = $props();
+  let { stop, last, tr, reduceMotion, onToggle, bead, live, loadScreen }: {
+    stop: Stop; last: boolean; tr: Translate; reduceMotion: boolean; onToggle: () => void;
+    bead: string; live: boolean; loadScreen: (bead: string, signal: AbortSignal) => Promise<Screen>;
+  } = $props();
   let expanded = $state(false);
   const slideOptions = $derived({ duration: reduceMotion ? 0 : 160 });
   const current = $derived(stop.status === "current");
@@ -43,6 +47,7 @@
         <strong>{label}</strong><span class="stop-mono">{meta}</span>
       </div>
       {#if hasDetails}<div class="stop-card">{@render details()}</div>{/if}
+      {#if live}<TerminalPeek {bead} {tr} {loadScreen} {onToggle} />{/if}
     {:else}
       <button type="button" class="stop-toggle" aria-expanded={expanded} onclick={toggle}>
         <span class="stop-line">

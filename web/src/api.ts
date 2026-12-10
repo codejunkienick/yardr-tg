@@ -12,6 +12,7 @@ export interface Bootstrap {
 }
 
 export type Filter = "in_transit" | "moving" | "your_turn" | "held";
+export type SortMode = "attention" | "eta";
 type Tone = "idle" | "run" | "wait" | "fault";
 
 export interface Home {
@@ -75,6 +76,7 @@ export interface Parcel {
   model?: string;
   remark?: string;
   expected?: string;
+  eta_rank?: number;
   since?: string;
   stage_dots: { total: number; current: number };
   filters: Record<Filter, boolean>;
@@ -102,6 +104,7 @@ export interface Detail {
   title: string;
   depot?: string;
   revision?: string;
+  working?: boolean;
   state: Tone;
   eta?: string;
   late?: string;
@@ -112,6 +115,13 @@ export interface Detail {
   forge_url?: string;
   stops: Stop[] | null;
   media?: MediaItem[];
+}
+
+export interface Screen {
+  session: string;
+  stage: string;
+  model: string;
+  lines: string;
 }
 
 export interface MediaItem {
@@ -186,6 +196,11 @@ export function miniAPI(initData: string) {
           { signal },
         )
       ).blob();
+    },
+    async screen(bead: string, signal: AbortSignal): Promise<Screen> {
+      return (
+        await request(`/beads/${encodeURIComponent(bead)}/screen`, { signal })
+      ).json();
     },
   };
 }

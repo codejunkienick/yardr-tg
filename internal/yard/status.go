@@ -510,3 +510,22 @@ type NextStages struct {
 	Stage  string   `json:"stage"`
 	Stages []string `json:"stages"`
 }
+
+// ArrivalBoard is the arrivals view (Arrivals): the open beads still
+// travelling in arrival order, beside the platforms in travel order.
+type ArrivalBoard struct {
+	Rows      []ArrivalRow `json:"rows"`
+	Platforms []string     `json:"platforms,omitempty"`
+}
+
+// ArrivalRow is one bead of the arrivals view.
+type ArrivalRow struct {
+	Bead     string `json:"bead"`
+	Title    string `json:"title"`
+	Platform string `json:"platform"`
+	Line     string `json:"line,omitempty"`
+	Expected string `json:"expected,omitempty"`
+	Remark   string `json:"remark,omitempty"`
+	Tone     string `json:"tone,omitempty"`
+	HeldBy   string `json:"held_by,omitempty"`
+}

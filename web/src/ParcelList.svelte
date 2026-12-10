@@ -1,6 +1,6 @@
 <script lang="ts">
   import { fade } from "svelte/transition";
-  import { defaultCountdown, type Filter, formatDuration, type Home, type Parcel, type Translate } from "./api";
+  import { defaultCountdown, type Filter, formatDuration, type Home, type Parcel, type SortMode, type Translate } from "./api";
   import StatusDot from "./StatusDot.svelte";
 
   interface Props {
@@ -8,17 +8,26 @@
     now: number;
     lang: string;
     filter: Filter;
+    sort: SortMode;
     error: boolean;
     fadeDuration: number;
     hidden: boolean;
     tr: Translate;
     selectFilter: (filter: Filter) => void;
+    selectSort: (sort: SortMode) => void;
     openDetail: (id: string) => void;
   }
 
-  let { home, now, lang, filter, error, fadeDuration, hidden, tr, selectFilter, openDetail }: Props = $props();
+  let { home, now, lang, filter, sort, error, fadeDuration, hidden, tr, selectFilter, selectSort, openDetail }: Props = $props();
   const filters: Filter[] = ["in_transit", "moving", "your_turn", "held"];
-  const items = $derived((home?.parcels ?? []).filter((parcel) => parcel.filters?.[filter]));
+  const sorts: SortMode[] = ["attention", "eta"];
+  const items = $derived.by(() => {
+    const list = (home?.parcels ?? []).filter((parcel) => parcel.filters?.[filter]);
+    if (sort !== "eta") return list;
+    return [...list].sort(
+      (a, b) => (a.eta_rank ?? Number.MAX_SAFE_INTEGER) - (b.eta_rank ?? Number.MAX_SAFE_INTEGER),
+    );
+  });
   const blocking = $derived(home?.counts?.blocking_asks ?? 0);
 
   function status(parcel: Parcel, now: number, lang: string) {
@@ -58,6 +67,14 @@
     <button type="button" class="chip" role="tab" aria-selected={filter === id} onclick={() => selectFilter(id)}>
       {tr(`mini.chip.${id}`)}
       <span class="chip-count" class:loud-wait={id === "your_turn" && blocking > 0} class:loud-fault={id === "held" && count > 0}>{count}</span>
+    </button>
+  {/each}
+</div>
+
+<div class="sortbar" {hidden}>
+  {#each sorts as id (id)}
+    <button type="button" class="sort-btn" class:active={sort === id} aria-pressed={sort === id} onclick={() => selectSort(id)}>
+      {tr(`mini.sort_${id}`)}
     </button>
   {/each}
 </div>
@@ -137,6 +154,33 @@
   .chip-count.loud-fault {
     color: var(--fault);
     font-weight: 700;
+  }
+
+  .sortbar {
+    display: flex;
+    gap: 2px;
+    padding: 7px 14px;
+    border-bottom: 1px solid var(--border-dim);
+    flex-shrink: 0;
+  }
+
+  .sortbar[hidden] { display: none; }
+
+  .sort-btn {
+    flex: 1;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--text-2);
+    font: 500 12px var(--sans);
+    padding: 5px 10px;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .sort-btn.active {
+    background: #282B2F;
+    color: var(--text);
   }
 
   .parcel {

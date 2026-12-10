@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { fade } from "svelte/transition";
-  import { type Bootstrap, type Detail, type Filter, type Home, type Move, miniAPI, RequestError, type Translate } from "./api";
+  import { type Bootstrap, type Detail, type Filter, type Home, type Move, miniAPI, RequestError, type SortMode, type Translate } from "./api";
   import LinesView from "./LinesView.svelte";
   import ParcelDetail from "./ParcelDetail.svelte";
   import ParcelList from "./ParcelList.svelte";
@@ -9,7 +9,7 @@
 
   let { openTelegram, unavailable }: { openTelegram: string; unavailable: string } = $props();
   const initData = webApp?.initData ?? "";
-  const { json: api, media: loadMedia } = miniAPI(initData);
+  const { json: api, media: loadMedia, screen: loadScreen } = miniAPI(initData);
   const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
   const viewFade = { duration: reduceMotion.matches ? 0 : 120 };
 
@@ -17,6 +17,7 @@
   let launchError = $state(false);
   let tab = $state<"parcels" | "lines">("parcels");
   let filter = $state<Filter>("in_transit");
+  let sort = $state<SortMode>("attention");
   let home = $state<Home>();
   let homeError = $state(false);
   let detail = $state<Detail>();
@@ -107,6 +108,12 @@
   function selectFilter(next: Filter) {
     if (filter === next) return;
     filter = next;
+    haptic?.selectionChanged();
+  }
+
+  function selectSort(next: SortMode) {
+    if (sort === next) return;
+    sort = next;
     haptic?.selectionChanged();
   }
 
@@ -260,7 +267,7 @@
       </header>
     {/if}
 
-    <ParcelList {home} {now} {lang} {filter} {tr} {selectFilter} {openDetail}
+    <ParcelList {home} {now} {lang} {filter} {sort} {tr} {selectFilter} {selectSort} {openDetail}
       fadeDuration={viewFade.duration} error={homeError} hidden={!!detailID || tab !== "parcels"} />
     <LinesView {home} {tr} {openDetail}
       fadeDuration={viewFade.duration} error={homeError} hidden={!!detailID || tab !== "lines"} />
@@ -269,7 +276,7 @@
         {#if detailError}
           <div class="empty-card" role="status">{tr("mini.unavailable")}</div>
         {:else if detail}
-          <ParcelDetail {detail} {tr} {loadMedia} {now} {lang} {writeBead} {writing} {openAsk} {openingAsk}
+          <ParcelDetail {detail} {tr} {loadMedia} {loadScreen} {now} {lang} {writeBead} {writing} {openAsk} {openingAsk}
             bind:mediaIndex reduceMotion={reduceMotion.matches} onToggle={() => haptic?.selectionChanged()} />
         {:else}
           <div class="empty-card" role="status">{tr("mini.loading")}</div>

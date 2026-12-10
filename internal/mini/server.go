@@ -176,6 +176,13 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request) bool {
 				return true
 			}
 		}
+		if id, ok := strings.CutSuffix(rest, "/screen"); ok {
+			if r.Method != http.MethodGet {
+				return false
+			}
+			s.handleScreen(w, r, id)
+			return true
+		}
 		if r.Method == http.MethodGet {
 			if strings.Contains(rest, "/") {
 				return false
