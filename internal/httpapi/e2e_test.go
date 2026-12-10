@@ -1087,6 +1087,7 @@ func TestPollRouteAndEffects(t *testing.T) {
 	for name, req := range map[string]map[string]any{
 		"unknown": {"text": "hi", "key": "e2", "effect": "sparkles"},
 		"media":   {"key": "e3", "effect": "fire", "attachment": "/nonexistent.png"},
+		"replace": {"text": "hi", "key": "e5", "effect": "fire", "replace_message_id": 1},
 	} {
 		if code, ans := b.post(t, "/v1/send", secret, req); code != 400 {
 			t.Fatalf("%s: %d %v", name, code, ans)

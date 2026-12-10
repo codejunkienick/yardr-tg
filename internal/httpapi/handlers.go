@@ -163,6 +163,8 @@ func (s *Server) apiSend(ctx context.Context, req request, keyHeader string) (an
 		switch {
 		case o.replyTo > 0:
 			return nil, refuse("replace_message_id cannot be used with reply_to")
+		case o.effect != "":
+			return nil, refuse("replace_message_id cannot be used with effect")
 		case len(o.files) > 1:
 			return nil, refuse("replace_message_id cannot be used with multiple attachments")
 		case len(o.files) == 1 && o.files[0].Kind != "" && o.files[0].Kind != tg.KindPhoto && o.files[0].Kind != tg.KindVideo && o.files[0].Kind != tg.KindDocument:
