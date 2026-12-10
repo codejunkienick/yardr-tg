@@ -182,6 +182,9 @@ func (s *Service) text(c *yard.Card, p *pending, k caps) (string, bool) {
 		add(s.hints(c, p)...)
 	} else {
 		add(s.outcome(c)...)
+		if s.canReviseDefault(c) {
+			add(s.hints(c, p)...)
+		}
 	}
 	return strings.Join(blocks, "\n\n"), inlined
 }
@@ -285,10 +288,10 @@ func (s *Service) when(at time.Time) string {
 
 // buttons are a card's rows: the second step's, else one row per option
 // or move and the plain actions two to a row, then Report and Refresh. A
-// decided card has none.
+// recent default answer can still offer a new pick.
 func (s *Service) buttons(c *yard.Card, p *pending, inlined bool) [][]button {
 	t := s.cat.T
-	if !live(c) {
+	if !live(c) && !s.canReviseDefault(c) {
 		return nil
 	}
 	if p != nil {

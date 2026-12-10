@@ -93,6 +93,9 @@ type parcelItem struct {
 	OpenAsk    bool          `json:"open_ask,omitempty"`
 	AskCardID  string        `json:"ask_card_id,omitempty"`
 	AskNumber  uint64        `json:"ask_number,omitempty"`
+	Revision   string        `json:"revision,omitempty"`
+	Moves      []yard.Move   `json:"moves,omitempty"`
+	DefaultAt  *time.Time    `json:"default_at,omitempty"`
 	ParkedMove bool          `json:"parked_move,omitempty"`
 	Model      string        `json:"model,omitempty"`
 	Remark     string        `json:"remark,omitempty"`
@@ -121,39 +124,52 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "yard unavailable")
 		return
 	}
-	writeJSON(w, http.StatusOK, buildHome(s.yardName, board, openCards, s.cardFilter))
+	waiting, err := s.yard.Waiting(r.Context())
+	if err != nil {
+		s.log.Warn("mini: waiting read failed", "err", err)
+	}
+	writeJSON(w, http.StatusOK, buildHome(s.yardName, board, openCards, waiting, s.cardFilter))
 }
 
-func buildHome(yardName string, board *yard.FlowsBoard, openCards []yard.Card, filter config.CardFilter) homeResponse {
+func buildHome(yardName string, board *yard.FlowsBoard, openCards []yard.Card, waiting []yard.WaitingBead, filter config.CardFilter) homeResponse {
 	asksByBead := map[string]yard.Card{}
-	movesByBead := map[string]bool{}
+	defaultsByBead := map[string]yard.Card{}
+	movesByBead := map[string]yard.WaitingBead{}
+	for _, row := range waiting {
+		if row.Bead != "" && row.Revision != "" && len(row.Actions) > 0 {
+			movesByBead[row.Bead] = row
+		}
+	}
 	for _, c := range openCards {
-		if c.Bead == "" || !c.Matches(filter) {
+		if c.Bead == "" || c.State != yard.CardOpen || !c.Matches(filter) || c.Kind == yard.CardKindMove || c.Kind == yard.CardKindPreview {
 			continue
 		}
-		if c.Kind == yard.CardKindMove {
-			movesByBead[c.Bead] = true
-			continue
+		group := asksByBead
+		if len(c.Default) > 0 && c.DefaultAt != nil {
+			group = defaultsByBead
 		}
-		if c.Kind == yard.CardKindPreview {
-			continue
-		}
-		if prev, exists := asksByBead[c.Bead]; !exists || (!c.Since.IsZero() && (prev.Since.IsZero() || c.Since.Before(prev.Since))) {
-			asksByBead[c.Bead] = c
+		if prev, exists := group[c.Bead]; !exists || (!c.Since.IsZero() && (prev.Since.IsZero() || c.Since.Before(prev.Since))) {
+			group[c.Bead] = c
 		}
 	}
 
 	seen := map[string]bool{}
 	var parcels []parcelItem
-	add := func(depot, stage string, human bool, dots stageDots, b yard.FlowBead) {
+	add := func(depot, stage string, dots stageDots, b yard.FlowBead) {
 		if b.Bead == "" || seen[b.Bead] {
 			return
 		}
 		seen[b.Bead] = true
-		askCard, hasAsk := asksByBead[b.Bead]
+		askCard, blockingAsk := asksByBead[b.Bead]
+		defaultAsk, hasDefault := defaultsByBead[b.Bead]
+		if !blockingAsk {
+			askCard = defaultAsk
+		}
+		move, hasMove := movesByBead[b.Bead]
+		hasAsk := blockingAsk || hasDefault
 		inBacklog := stage == "backlog"
 		held := b.Hold || b.HeldBy != "" || b.Tone == "red"
-		parkedMove := !inBacklog && (movesByBead[b.Bead] || (human && !b.Working))
+		parkedMove := hasMove && stage == move.Stage
 		inTransit := !inBacklog || held || hasAsk
 		moving := b.Working
 		yourTurn := hasAsk || parkedMove
@@ -168,7 +184,7 @@ func buildHome(yardName string, board *yard.FlowsBoard, openCards []yard.Card, f
 			Working:    moving,
 			Held:       held,
 			HeldBy:     b.HeldBy,
-			OpenAsk:    hasAsk,
+			OpenAsk:    blockingAsk,
 			ParkedMove: parkedMove,
 			Model:      shortModel(b.Model, b.Kind, b.Worker),
 			Remark:     b.Remark,
@@ -176,6 +192,12 @@ func buildHome(yardName string, board *yard.FlowsBoard, openCards []yard.Card, f
 			Since:      b.EnteredStageAt,
 			StageDots:  dots,
 			Filters:    parcelFilters{InTransit: inTransit, Moving: moving, YourTurn: yourTurn, Held: held},
+		}
+		if parkedMove {
+			p.Moves, p.Revision = move.Actions, move.Revision
+		}
+		if !blockingAsk && hasDefault {
+			p.DefaultAt = defaultAsk.DefaultAt
 		}
 		if hasAsk {
 			p.AskCardID = askCard.ID
@@ -186,13 +208,13 @@ func buildHome(yardName string, board *yard.FlowsBoard, openCards []yard.Card, f
 			}
 		}
 		switch {
-		case hasAsk:
+		case blockingAsk:
 			p.State, p.rank = "wait", 0
 		case held:
 			p.State, p.rank = "fault", 1
 		case moving:
 			p.State, p.rank = "run", 2
-		case parkedMove:
+		case parkedMove || hasDefault:
 			p.State, p.rank = "idle", 3
 		default:
 			p.State, p.rank = "idle", 4
@@ -206,33 +228,35 @@ func buildHome(yardName string, board *yard.FlowsBoard, openCards []yard.Card, f
 				for si, st := range f.Stages {
 					dots := flowStageDots(f.Stages, si)
 					for _, b := range st.Beads {
-						add(d.Name, st.Stage, st.Human, dots, b)
+						add(d.Name, st.Stage, dots, b)
 					}
 				}
 			}
 			for _, b := range d.Elsewhere {
-				add(d.Name, "", false, stageDots{Total: 1, Current: 0}, b)
+				add(d.Name, movesByBead[b.Bead].Stage, stageDots{Total: 1, Current: 0}, b)
 			}
 		}
 		for _, b := range board.Unassigned {
-			add("", "", false, stageDots{Total: 1, Current: 0}, b)
+			add("", movesByBead[b.Bead].Stage, stageDots{Total: 1, Current: 0}, b)
 		}
 	}
 
-	// Include any open ask whose bead was not returned in FlowsBoard.
-	for beadID, c := range asksByBead {
-		if seen[beadID] {
-			continue
+	// Waiting and Cards can describe beads outside the Flows board.
+	for beadID, row := range movesByBead {
+		add(row.Depot, row.Stage, stageDots{Total: 1}, yard.FlowBead{Bead: beadID, Title: row.Title, EnteredStageAt: &row.Since})
+	}
+	for _, group := range []map[string]yard.Card{asksByBead, defaultsByBead} {
+		for beadID, c := range group {
+			depot := c.Depot
+			if depot == "" {
+				depot = c.Topic
+			}
+			title := c.BeadTitle
+			if title == "" {
+				title = c.Title
+			}
+			add(depot, c.Stage, stageDots{Total: 1}, yard.FlowBead{Bead: beadID, Title: title})
 		}
-		depot := c.Depot
-		if depot == "" {
-			depot = c.Topic
-		}
-		title := c.BeadTitle
-		if title == "" {
-			title = c.Title
-		}
-		add(depot, c.Stage, false, stageDots{Total: 1, Current: 0}, yard.FlowBead{Bead: beadID, Title: title})
 	}
 
 	slices.SortFunc(parcels, func(a, b parcelItem) int {

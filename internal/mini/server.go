@@ -165,12 +165,16 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request) bool {
 		if rest == "" {
 			return false
 		}
-		if id, ok := strings.CutSuffix(rest, "/open-ask"); ok {
-			if r.Method != http.MethodPost {
-				return false
+		if r.Method == http.MethodPost {
+			id, action, _ := strings.Cut(rest, "/")
+			switch action {
+			case "open-ask":
+				s.handleOpenAsk(w, r, id)
+				return true
+			case "move", "release":
+				s.handleBeadAction(w, r, id, action)
+				return true
 			}
-			s.handleOpenAsk(w, r, id)
-			return true
 		}
 		if r.Method == http.MethodGet {
 			if strings.Contains(rest, "/") {

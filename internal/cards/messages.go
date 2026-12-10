@@ -85,7 +85,7 @@ func (s *Service) pendingOn(messageID int64, c *yard.Card) *pending {
 	if p == nil {
 		return nil
 	}
-	if !s.opts.Now().Before(p.until) || p.guard != guardOf(c) || !live(c) {
+	if !s.opts.Now().Before(p.until) || p.guard != guardOf(c) || (!live(c) && !s.canReviseDefault(c)) {
 		delete(s.pending, messageID)
 		return nil
 	}
@@ -100,15 +100,19 @@ func (s *Service) redraw(ctx context.Context, row store.Card, c *yard.Card) erro
 		return errors.New("cards: a card row names no chat")
 	}
 	p := s.pendingOn(row.MessageID, c)
-	d := s.draw(c, p)
 	guard := guardOf(c)
+	keep := live(c) || (row.Guard == guard && s.canReviseDefault(c))
+	d := s.draw(c, p)
+	if !keep {
+		d.rows = nil
+	}
 	kb, bs := markup(d.rows, chat, row.MessageID, c.ID, guard, p)
 	_, err := s.bot.EditMessageText(ctx, tg.EditMessageTextParams{
 		ChatID: chat, MessageID: row.MessageID, Text: d.text, ParseMode: tg.ParseModeHTML,
 		LinkPreviewOptions: &tg.LinkPreviewOptions{IsDisabled: true}, ReplyMarkup: kb,
 	})
 	now := s.opts.Now()
-	if !live(c) {
+	if !keep {
 		// A refused edit (a message Telegram lost) closes the row as a
 		// done one does; one that did not get through leaves it open, at
 		// its old guard, for the next reconcile to draw again.

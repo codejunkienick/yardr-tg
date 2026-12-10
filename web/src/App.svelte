@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { fade } from "svelte/transition";
-  import { type Bootstrap, type Detail, type Filter, type Home, miniAPI, type Translate } from "./api";
+  import { type Bootstrap, type Detail, type Filter, type Home, type Move, miniAPI, RequestError, type Translate } from "./api";
   import LinesView from "./LinesView.svelte";
   import ParcelDetail from "./ParcelDetail.svelte";
   import ParcelList from "./ParcelList.svelte";
@@ -24,6 +24,8 @@
   let detailError = $state(false);
   let mediaIndex = $state<number>();
   let openingAsk = $state(false);
+  let writing = $state(false);
+  let now = $state(Date.now());
   let toast = $state("");
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let homeRequest: AbortController | undefined;
@@ -37,7 +39,8 @@
     return text;
   };
 
-  const firstAsk = $derived(detail?.asks?.[0]);
+  const firstAsk = $derived(detail?.asks?.find((ask) => !ask.default_at && !ask.answered_at));
+  const lang = $derived(bootstrap?.lang || "en");
   const eta = $derived(detail?.eta ? tr("mini.eta", { value: detail.eta }) : detail?.late);
   const yardMeta = $derived(home
     ? [home.yard || bootstrap?.yard, tr("mini.active_count", { count: home.counts?.in_transit ?? 0 })].filter(Boolean).join(" · ")
@@ -52,6 +55,7 @@
 
   onMount(() => {
     const launch = new AbortController();
+    const clock = setInterval(() => { now = Date.now(); }, 1000);
     backButton?.onClick(goBack);
     matchTelegramChrome();
     webApp?.ready();
@@ -62,6 +66,7 @@
       homeRequest?.abort();
       detailRequest?.abort();
       clearTimeout(toastTimer);
+      clearInterval(clock);
       backButton?.offClick(goBack);
       backButton?.hide();
     };
@@ -151,14 +156,14 @@
     toastTimer = setTimeout(() => { toast = ""; }, 2600);
   }
 
-  async function openAsk() {
-    if (!detail || !firstAsk || openingAsk) return;
+  async function openAsk(cardID: string) {
+    if (!detail || openingAsk) return;
     openingAsk = true;
     try {
       const result = await api<{ ok: boolean }>(`/beads/${encodeURIComponent(detail.id)}/open-ask`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ card_id: firstAsk.card_id }),
+        body: JSON.stringify({ card_id: cardID }),
       });
       if (result?.ok !== true) throw new Error("Invalid open ask response");
       haptic?.notificationOccurred("success");
@@ -168,6 +173,40 @@
       showToast(tr("mini.open_ask_failed"));
     } finally {
       openingAsk = false;
+    }
+  }
+
+  async function writeBead(move?: Move, note = "") {
+    if (!detail?.revision || writing) return;
+    const { id, revision } = detail;
+    writing = true;
+    try {
+      const path = move ? "move" : "release";
+      const result = await api<{ ok: boolean }>(`/beads/${encodeURIComponent(id)}/${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          revision,
+          outcome: move?.kind === "done" ? move.outcome : undefined,
+          to: move?.kind === "advance" ? move.to : undefined,
+          note: move ? note : undefined,
+        }),
+      });
+      if (result?.ok !== true) throw new Error("Invalid bead action response");
+      haptic?.notificationOccurred("success");
+      void loadHome();
+      if (detailID === id) await openDetail(id);
+    } catch (err) {
+      haptic?.notificationOccurred("error");
+      if (err instanceof RequestError && err.status === 409) {
+        showToast(tr("mini.stale_revision"));
+        void loadHome();
+        if (detailID === id) await openDetail(id);
+      } else {
+        showToast(tr("mini.action_failed"));
+      }
+    } finally {
+      writing = false;
     }
   }
 
@@ -221,7 +260,7 @@
       </header>
     {/if}
 
-    <ParcelList {home} {filter} {tr} {selectFilter} {openDetail}
+    <ParcelList {home} {now} {lang} {filter} {tr} {selectFilter} {openDetail}
       fadeDuration={viewFade.duration} error={homeError} hidden={!!detailID || tab !== "parcels"} />
     <LinesView {home} {tr} {openDetail}
       fadeDuration={viewFade.duration} error={homeError} hidden={!!detailID || tab !== "lines"} />
@@ -230,8 +269,8 @@
         {#if detailError}
           <div class="empty-card" role="status">{tr("mini.unavailable")}</div>
         {:else if detail}
-          <ParcelDetail {detail} {tr} {loadMedia} bind:mediaIndex
-            reduceMotion={reduceMotion.matches} onToggle={() => haptic?.selectionChanged()} />
+          <ParcelDetail {detail} {tr} {loadMedia} {now} {lang} {writeBead} {writing} {openAsk} {openingAsk}
+            bind:mediaIndex reduceMotion={reduceMotion.matches} onToggle={() => haptic?.selectionChanged()} />
         {:else}
           <div class="empty-card" role="status">{tr("mini.loading")}</div>
         {/if}
@@ -245,7 +284,7 @@
     {#if detailID}
       <div class="actionbar">
         {#if firstAsk}
-          <button type="button" class="action-btn ask-wait" disabled={openingAsk} onclick={openAsk}>{tr(openingAsk ? "mini.opening_ask" : "mini.open_ask")}</button>
+          <button type="button" class="action-btn ask-wait" disabled={openingAsk} onclick={() => openAsk(firstAsk.card_id)}>{tr(openingAsk ? "mini.opening_ask" : "mini.open_ask")}</button>
         {/if}
         <button type="button" class="action-btn" onclick={askYardmaster}>{tr("mini.ask_yardmaster")}</button>
       </div>

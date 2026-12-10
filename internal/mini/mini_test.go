@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -210,10 +211,17 @@ func TestMiniHome(t *testing.T) {
 			}},
 		}},
 	})
+	waitingMove := yard.Move{Kind: "done", Outcome: "ship", To: "merged"}
+	y.Result("Waiting", []yard.WaitingBead{
+		{Bead: "yt-parked", Stage: "decide", Since: t10, Revision: "r1", Actions: []yard.Move{waitingMove}},
+		{Bead: "yt-extra", Stage: "manual", Since: t30, Revision: "r2", Actions: []yard.Move{waitingMove}},
+	})
+	deadline := now.Add(time.Hour)
 	y.Result("Cards", []yard.Card{
 		{ID: "ask:yt-ask:10", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-ask", Ask: 10, Since: t30},
 		{ID: "ask:yt-bl-ask:11", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-bl-ask", Ask: 11, Since: t10},
-		{ID: "move:yt-parked", Kind: yard.CardKindMove, State: yard.CardOpen, Bead: "yt-parked", Since: t10},
+		{ID: "ask:yt-default:12", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-default", Since: t30, Default: []int{1}, DefaultAt: &deadline},
+		{ID: "ask:yt-ask:13", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-ask", Since: t30.Add(-time.Minute), Default: []int{1}, DefaultAt: &deadline},
 	})
 
 	cfg := config.Config{Yard: "odyssey", Language: "en", Bot: config.Bot{UserID: 7},
@@ -236,10 +244,10 @@ func TestMiniHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Ordinary backlog bead excluded; held & asked backlog beads included.
-	if got.Counts != (homeCounts{InTransit: 6, Moving: 1, YourTurn: 3, BlockingAsks: 2, Held: 1}) {
+	if got.Counts != (homeCounts{InTransit: 8, Moving: 1, YourTurn: 5, BlockingAsks: 2, Held: 1}) {
 		t.Fatalf("counts=%+v", got.Counts)
 	}
-	wantOrder := []string{"yt-ask", "yt-bl-ask", "yt-bl-held", "yt-run", "yt-parked", "yt-wait"}
+	wantOrder := []string{"yt-ask", "yt-bl-ask", "yt-bl-held", "yt-run", "yt-default", "yt-extra", "yt-parked", "yt-wait"}
 	if len(got.Parcels) != len(wantOrder) {
 		t.Fatalf("parcels=%d want %d", len(got.Parcels), len(wantOrder))
 	}
@@ -250,8 +258,13 @@ func TestMiniHome(t *testing.T) {
 		}
 		byID[p.ID] = p
 	}
-	if byID["yt-parked"].State != "idle" || !byID["yt-parked"].Filters.YourTurn || byID["yt-parked"].OpenAsk {
-		t.Errorf("parked manual must stay quiet: %+v", byID["yt-parked"])
+	for _, id := range []string{"yt-default", "yt-extra", "yt-parked"} {
+		p := byID[id]
+		if p.State != "idle" || !p.Filters.YourTurn || p.OpenAsk ||
+			(id == "yt-default" && (p.DefaultAt == nil || !p.DefaultAt.Equal(deadline))) ||
+			(id != "yt-default" && (!p.ParkedMove || len(p.Moves) != 1 || p.Revision == "")) {
+			t.Errorf("quiet your-turn parcel %s: %+v", id, p)
+		}
 	}
 	if byID["yt-run"].Model != "neon" || byID["yt-run"].StageDots != (stageDots{Total: 4, Current: 1}) {
 		t.Errorf("running parcel: %+v", byID["yt-run"])
@@ -285,7 +298,7 @@ func TestMiniLines(t *testing.T) {
 		}}}},
 	}}
 	cards := []yard.Card{{ID: "ask:yt-run:7", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-run", Ask: 7}}
-	got := buildHome("odyssey", board, cards, config.CardFilter{})
+	got := buildHome("odyssey", board, cards, nil, config.CardFilter{})
 	byDepot := map[string]depotLine{}
 	for _, l := range got.Lines {
 		byDepot[l.Depot] = l
@@ -367,7 +380,8 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 	t3 := now.Add(-10 * time.Minute)
 	depot := "yardr-tg"
 	sessErr := "lint failed"
-	bead := yard.Bead{ID: "yt-loop", Title: "Fix parser", Depot: &depot, Stage: "review", Status: "open", Revision: "abc1234", CreatedAt: t0, UpdatedAt: t3}
+	group := "reviewers"
+	bead := yard.Bead{Group: &group, ID: "yt-loop", Title: "Fix parser", Depot: &depot, Stage: "review", Status: "open", Revision: "abc1234", CreatedAt: t0, UpdatedAt: t3}
 	sessions := []yard.Session{
 		{ID: "s1", Bead: "yt-loop", Stage: "new", Model: "spark", State: "ended", StartedAt: t0, EndedAt: &t1},
 		{ID: "s2", Bead: "yt-loop", Stage: "review", Model: "opus", State: "ended", StartedAt: t1, EndedAt: &t2, Error: &sessErr},
@@ -411,9 +425,11 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 			{Ask: 43, To: "nick", Asker: "reviewer", Question: "Put aside?", State: "put aside", Since: t2},
 			{Ask: 44, To: "nick", Asker: "other-bot", Question: "Filtered?", State: yard.CardOpen, Since: t2},
 			{Ask: 42, To: "nick", Asker: "reviewer", Question: "Ship it?", State: yard.CardOpen, Since: t3},
+			{Ask: 45, To: "nick", Asker: "reviewer", State: "answered", ByDefault: true, AnsweredAt: &t3},
 		},
 	})
 	y.Result("GetBead", bead)
+	y.Result("BeadMoves", yard.WaitingBead{Bead: "yt-loop", Stage: "review", Revision: bead.Revision, Actions: []yard.Move{{Kind: "advance", To: "repair", NoteRequired: true}}})
 	y.Result("ListSessions", sessions)
 	y.Result("NextStages", yard.NextStages{Bead: "yt-loop", Stage: "review", Stages: []string{"approved", "merged"}})
 
@@ -468,8 +484,11 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 				t.Fatal(err)
 			}
-			if got.Fallback != tc.fallback || len(got.Asks) != 1 || got.Asks[0].CardID != "ask:yt-loop:42" {
+			if got.Fallback != tc.fallback || len(got.Asks) != 2 || got.Asks[0].CardID != "ask:yt-loop:42" || got.Asks[1].AnsweredAt == nil {
 				t.Fatalf("fallback=%v asks=%+v", got.Fallback, got.Asks)
+			}
+			if !got.CanRelease || got.Revision != bead.Revision || len(got.Moves) != 1 || !got.Moves[0].NoteRequired {
+				t.Fatalf("actions=%+v revision=%s", got.beadActions, got.Revision)
 			}
 			if body := w.Body.String(); strings.Contains(body, "secret-setting-val") || strings.Contains(body, "run settings?") {
 				t.Fatalf("structured ask/answer note leaked: %s", body)
@@ -516,6 +535,7 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 	}{
 		{"default ask", `{}`, nil, 200},
 		{"explicit ask", `{"card_id":"ask:yt-loop:42"}`, nil, 200},
+		{"change default", `{"card_id":"ask:yt-loop:45"}`, nil, 200},
 		{"other recipient", `{"card_id":"ask:yt-loop:41"}`, nil, 404},
 		{"put aside", `{"card_id":"ask:yt-loop:43"}`, nil, 404},
 		{"filtered ask", `{"card_id":"ask:yt-loop:44"}`, nil, 404},
@@ -533,7 +553,7 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 			}
 		})
 	}
-	if len(resurf.called) != 3 || resurf.called[0] != "ask:yt-loop:42" {
+	if len(resurf.called) != 4 || resurf.called[0] != "ask:yt-loop:42" || resurf.called[2] != "ask:yt-loop:45" {
 		t.Fatalf("resurfaced=%v", resurf.called)
 	}
 }
@@ -603,5 +623,105 @@ func TestMiniMedia(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &detail) != nil || len(detail.Media) != 3 ||
 		detail.Media[0] != (mediaItem{Hash: hash(0), Name: "capture", Type: "image/png", Bytes: int64(len(png)), NoteSeq: 42, Author: "reviewer", At: now.Round(0)}) {
 		t.Fatalf("status=%d media=%+v", w.Code, detail.Media)
+	}
+}
+
+func TestMiniRevisionActions(t *testing.T) {
+	y := testutil.NewYard(t)
+	now := time.Now()
+	hdr := signInitData(now, 0, `{"id":7}`, "")
+	s := &Server{yard: y.Client(t, "nick"), now: func() time.Time { return now },
+		key: deriveKey(testToken), userID: 7, maxAge: time.Hour, log: slog.New(slog.DiscardHandler)}
+	for _, tc := range []struct{ path, rpc, body, args string }{
+		{"move", "MoveBead", `"outcome":"ship","note":"ready","revision":"r2"`,
+			`{"actor":"nick","bead":"yt-one","note":"ready","outcome":"ship","revision":"r2","to":""}`},
+		{"release", "Release", `"revision":"r2"`, `["yt-one","Released from Telegram Mini App",{"revision":"r2"},"nick"]`},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			for _, status := range []int{403, 400, 409, 200} {
+				body, auth := "{"+tc.body+"}", hdr
+				switch status {
+				case 403:
+					auth = ""
+				case 400:
+					body = `{"outcome":"ship","revision":" "}`
+				case 409:
+					y.Refuse(tc.rpc, "conflict")
+				case 200:
+					y.Result(tc.rpc, `{"id":"yt-one","stage":"review"}`)
+				}
+				w, r := httptest.NewRecorder(), httptest.NewRequest("POST", "/mini/api/beads/yt-one/"+tc.path, strings.NewReader(body))
+				r.Header.Set(initDataHeader, auth)
+				s.ServeHTTP(w, r)
+				if w.Code != status {
+					t.Fatalf("status=%d want %d: %s", w.Code, status, w.Body)
+				}
+			}
+			got := y.Called(tc.rpc)
+			if len(got) != 2 || got[0].Raw != tc.args || got[1].Raw != tc.args {
+				t.Fatalf("calls=%+v", got)
+			}
+		})
+	}
+}
+
+func TestMiniDefaultWindow(t *testing.T) {
+	now := time.Now()
+	s := Server{yard: testutil.NewYard(t).Client(t, "nick")}
+	for _, tc := range []struct {
+		age        time.Duration
+		open, want bool
+	}{
+		{0, true, true},
+		{72 * time.Hour, true, true},
+		{72*time.Hour + time.Second, true, false},
+		{-time.Minute, true, false},
+		{time.Hour, false, false},
+	} {
+		at := now.Add(-tc.age)
+		view := &yard.BeadView{ID: "yt-one", Asks: []yard.BeadAsk{{Ask: 1, To: "nick", State: "answered", ByDefault: true, AnsweredAt: &at}}}
+		asks := s.beadAsks("yt-one", view, tc.open, now)
+		if (len(asks) == 1 && asks[0].AnsweredAt != nil && asks[0].AnsweredAt.Equal(at)) != tc.want {
+			t.Fatalf("age=%v open=%v asks=%+v", tc.age, tc.open, asks)
+		}
+	}
+}
+
+func TestMiniDiffStat(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	git := func(argv ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=Fixture", "-c", "user.email=f@example.org", "-c", "commit.gpgsign=false"}, argv...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", argv, err, out)
+		}
+	}
+	git("init", "-b", "main")
+	git("commit", "--allow-empty", "-m", "base")
+	git("checkout", "-b", "yard/yt-one")
+	for i := range 350 {
+		if err := os.WriteFile(filepath.Join(dir, strconv.Itoa(i)+"-"+strings.Repeat("path", 12)), []byte("payload line\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("add", ".")
+	git("commit", "-m", "change")
+	git("remote", "add", "origin", "https://forge.example/project/repo.git")
+
+	y := testutil.NewYard(t)
+	s := Server{cfg: &config.Config{}, yard: y.Client(t, "nick")}
+	y.Result("GetDepot", yard.Depot{Path: dir, Base: "main"})
+	got := s.beadChanges(t.Context(), "yt-one", "depot")
+	if len(got.DiffStat) != maxDiffStat || !strings.HasSuffix(got.DiffStat, "…") ||
+		!strings.Contains(got.DiffStat, " | ") || strings.Contains(got.DiffStat, "payload line") ||
+		got.ForgeURL != "https://forge.example/project/repo/compare/main...yard/yt-one" {
+		t.Fatalf("diff bytes=%d forge=%q", len(got.DiffStat), got.ForgeURL)
+	}
+	y.Result("Links", []yard.Link{{URL: "javascript:alert(1)"}, {URL: "https://forge.example/project/repo/issues/1"}})
+	s.cfg.Mini.ForgeBaseURL = "https://override.example/repo"
+	if got := s.beadChanges(t.Context(), "yt-missing", "depot"); got.DiffStat != "" || got.ForgeURL != "https://forge.example/project/repo/issues/1" {
+		t.Fatalf("missing branch: %+v", got)
 	}
 }

@@ -99,6 +99,19 @@ func (s *Service) fresh(ctx context.Context, row store.Card) (*yard.Card, string
 	if err != nil {
 		return nil, s.failed(err)
 	}
+	if c.State == stateAnswered && row.Guard == guardOf(c) {
+		if !s.canReviseDefault(c) {
+			s.redrawQuiet(ctx, row, c)
+			return nil, s.cat.T("cards.notice.closed", nil)
+		}
+		b, err := s.yard.GetBead(ctx, c.Bead)
+		if err != nil {
+			return nil, s.failed(err)
+		}
+		if b.ID != c.Bead || b.Status != "open" {
+			return nil, s.cat.T("cards.notice.closed", nil)
+		}
+	}
 	return c, ""
 }
 

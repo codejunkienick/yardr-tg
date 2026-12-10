@@ -1,10 +1,12 @@
 <script lang="ts">
   import { fade } from "svelte/transition";
-  import { type Filter, formatDuration, type Home, type Parcel, type Translate } from "./api";
+  import { defaultCountdown, type Filter, formatDuration, type Home, type Parcel, type Translate } from "./api";
   import StatusDot from "./StatusDot.svelte";
 
   interface Props {
     home?: Home;
+    now: number;
+    lang: string;
     filter: Filter;
     error: boolean;
     fadeDuration: number;
@@ -14,14 +16,14 @@
     openDetail: (id: string) => void;
   }
 
-  let { home, filter, error, fadeDuration, hidden, tr, selectFilter, openDetail }: Props = $props();
+  let { home, now, lang, filter, error, fadeDuration, hidden, tr, selectFilter, openDetail }: Props = $props();
   const filters: Filter[] = ["in_transit", "moving", "your_turn", "held"];
   const items = $derived((home?.parcels ?? []).filter((parcel) => parcel.filters?.[filter]));
   const blocking = $derived(home?.counts?.blocking_asks ?? 0);
 
-  function status(parcel: Parcel) {
+  function status(parcel: Parcel, now: number, lang: string) {
     const age = parcel.since
-      ? formatDuration(Math.floor((Date.now() - Date.parse(parcel.since)) / 1000))
+      ? formatDuration(Math.floor((now - Date.parse(parcel.since)) / 1000))
       : "";
     let parts: (string | undefined)[];
     let tone = "";
@@ -30,6 +32,9 @@
       parts = [parcel.stage, parcel.ask_number ? tr("mini.ask_label", { n: parcel.ask_number }) : ""];
       tone = "wait";
       tag = tr("mini.status_your_turn");
+    } else if (parcel.default_at) {
+      parts = [parcel.stage, defaultCountdown(parcel.default_at, now, lang)];
+      tag = tr("mini.will_default");
     } else if (parcel.held) {
       const reason = parcel.remark;
       parts = [!reason ? tr("mini.status_held") : reason.toLowerCase().startsWith("held") ? reason : tr("mini.held_prefix", { reason })];
@@ -62,7 +67,7 @@
     <div class="empty-card" role="status">{tr(error ? "mini.unavailable" : !home ? "mini.loading" : "mini.empty")}</div>
   {:else}
     {#each items as parcel (parcel.id)}
-      {@const st = status(parcel)}
+      {@const st = status(parcel, now, lang)}
       {@const current = parcel.stage_dots?.current ?? 0}
       <button type="button" class="parcel" class:attention-wait={parcel.state === "wait"} class:attention-fault={parcel.state === "fault"} onclick={() => openDetail(parcel.id)}>
         <span class="parcel-top">
@@ -76,7 +81,7 @@
         <span class="parcel-title">{parcel.title || parcel.id}</span>
         <span class="parcel-status">
           <span class="parcel-status-left" class:wait-txt={st.tone === "wait"} class:fault-txt={st.tone === "fault"}>{st.label}</span>
-          {#if st.tag}<span class={parcel.parked_move && !parcel.working && !st.tone ? "quiet-tag" : "eta-pill"}>{st.tag}</span>{/if}
+          {#if st.tag}<span class={parcel.default_at || (parcel.parked_move && !parcel.working && !st.tone) ? "quiet-tag" : "eta-pill"}>{st.tag}</span>{/if}
         </span>
       </button>
     {/each}

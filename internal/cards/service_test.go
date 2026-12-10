@@ -363,6 +363,24 @@ func TestResurface(t *testing.T) {
 	if _, err := h.s.Resurface(h.ctx(), aside.ID); !errors.Is(err, ErrNotOpen) {
 		t.Fatalf("put-aside resurface: %v", err)
 	}
+	at := h.clock().Add(-time.Hour)
+	recent := askCard()
+	recent.ID, recent.Topic, recent.State = "ask:yt-1:6", "yard", stateAnswered
+	recent.Decision = &yard.CardDecision{Option: 1, ByDefault: true, AnsweredAt: &at}
+	h.y.put(recent)
+	h.y.Result("GetBead", yard.Bead{ID: recent.Bead, Status: "open"})
+	pub, err := h.s.Resurface(h.ctx(), recent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.tap(pub.MessageID, "2. ")
+	if acts := h.y.acts(); len(acts) != 1 || acts[0].Action != "pick" || acts[0].Option != 2 || acts[0].Turn == nil || *acts[0].Turn != recent.Turn {
+		t.Fatalf("change actions=%+v", acts)
+	}
+	if msg := h.tgf.Message(pub.MessageID); len(msg.Keyboard) != 0 {
+		t.Fatal("changed card kept its buttons")
+	}
+
 }
 
 func TestCardOwnershipFilters(t *testing.T) {

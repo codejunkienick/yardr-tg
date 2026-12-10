@@ -37,6 +37,7 @@ import (
 type Yard interface {
 	Actor() string
 	Cards(ctx context.Context, q yard.CardsQuery) ([]yard.Card, error)
+	GetBead(ctx context.Context, id string) (*yard.Bead, error)
 	GetCard(ctx context.Context, id string, preview bool, tz string) (*yard.Card, error)
 	ActCard(ctx context.Context, req yard.CardAction) (*yard.CardActionResult, error)
 }
@@ -144,6 +145,27 @@ const (
 // its buttons.
 func live(c *yard.Card) bool { return c.State == yard.CardOpen || c.State == stateAside }
 
+// canReviseDefault keeps the yard's offered picks available on a recent default.
+func (s *Service) canReviseDefault(c *yard.Card) bool {
+	if c.State != stateAnswered || c.Kind != yard.CardKindAsk {
+		return false
+	}
+	now := s.opts.Now()
+	recent := yard.RecentDefault(c.ByDefault, c.AnsweredAt, now)
+	if !recent && c.Decision != nil {
+		recent = yard.RecentDefault(c.Decision.ByDefault, c.Decision.AnsweredAt, now)
+	}
+	if !recent {
+		return false
+	}
+	for _, a := range actions(c) {
+		if a.Action == "pick" && len(a.Options) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // guardOf is what a card's guarded write names, with its state: a message
 // drawn at another guard shows a card that moved.
 func guardOf(c *yard.Card) string {
@@ -182,6 +204,9 @@ func takes(action, field string) bool {
 // knows it, the card is not local-only, and it takes no typed or hidden
 // value (a secret, an account, a host).
 func executable(c *yard.Card, a yard.CardActionSpec) bool {
+	if c.State == stateAnswered && a.Action != "pick" {
+		return false
+	}
 	if c.Transport == yard.TransportLocalOnly {
 		return false
 	}

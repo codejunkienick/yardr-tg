@@ -56,6 +56,8 @@ type localHistory struct {
 }
 
 type beadDetailResponse struct {
+	beadActions
+	beadChanges
 	ID       string         `json:"id"`
 	Title    string         `json:"title"`
 	Depot    string         `json:"depot,omitempty"`
@@ -75,11 +77,13 @@ type beadDetailResponse struct {
 }
 
 type beadAskItem struct {
-	CardID   string    `json:"card_id"`
-	Ask      uint64    `json:"ask"`
-	Asker    string    `json:"asker,omitempty"`
-	Question string    `json:"question,omitempty"`
-	Since    time.Time `json:"since"`
+	DefaultAt  *time.Time `json:"default_at,omitempty"`
+	AnsweredAt *time.Time `json:"answered_at,omitempty"`
+	CardID     string     `json:"card_id"`
+	Ask        uint64     `json:"ask"`
+	Asker      string     `json:"asker,omitempty"`
+	Question   string     `json:"question,omitempty"`
+	Since      time.Time  `json:"since"`
 }
 
 type timelineStop struct {
@@ -173,7 +177,11 @@ func (s *Server) handleBead(w http.ResponseWriter, r *http.Request, id string) {
 		working = hasActiveSession(sessions)
 	}
 
-	asks := s.openBeadAsks(id, view)
+	now := s.now()
+	asks := s.beadAsks(id, view, bead.Status == "open", now)
+	blocking := slices.ContainsFunc(asks, func(a beadAskItem) bool {
+		return a.DefaultAt == nil && a.AnsweredAt == nil
+	})
 	var moves []yard.BeadMove
 	var attachments []yard.BeadNote
 	if view != nil {
@@ -193,25 +201,34 @@ func (s *Server) handleBead(w http.ResponseWriter, r *http.Request, id string) {
 	if bead.Depot != nil {
 		depot = *bead.Depot
 	}
-	stops := buildTimeline(bead, route, terminal, moves, sessions, notes, history, asks, working, s.now())
-	state := currentBeadState(bead, asks, working, stops)
+	stops := buildTimeline(bead, route, terminal, moves, sessions, notes, history, blocking, working, now)
+	state := currentBeadState(bead, blocking, working, stops)
+	var actions beadActions
+	var changes beadChanges
+	revision := bead.Revision
+	if viewErr == nil && view != nil && view.ID == id && bead.ID == id {
+		actions, revision = s.beadActions(ctx, bead)
+		changes = s.beadChanges(ctx, id, depot)
+	}
 	writeJSON(w, http.StatusOK, beadDetailResponse{
-		ID:       bead.ID,
-		Title:    bead.Title,
-		Depot:    depot,
-		Stage:    bead.Stage,
-		Status:   bead.Status,
-		Revision: bead.Revision,
-		Hold:     bead.Hold,
-		HeldBy:   bead.HeldBy,
-		Working:  working,
-		State:    state,
-		ETA:      etaLine,
-		Late:     lateLine,
-		Fallback: fallback,
-		Asks:     asks,
-		Stops:    stops,
-		Media:    beadMedia(attachments),
+		beadActions: actions,
+		beadChanges: changes,
+		ID:          bead.ID,
+		Title:       bead.Title,
+		Depot:       depot,
+		Stage:       bead.Stage,
+		Status:      bead.Status,
+		Revision:    revision,
+		Hold:        bead.Hold,
+		HeldBy:      bead.HeldBy,
+		Working:     working,
+		State:       state,
+		ETA:         etaLine,
+		Late:        lateLine,
+		Fallback:    fallback,
+		Asks:        asks,
+		Stops:       stops,
+		Media:       beadMedia(attachments),
 	})
 }
 
@@ -250,8 +267,8 @@ func (s *Server) fetchLocalBead(ctx context.Context, id string) (*localBeadPage,
 	return &page, false
 }
 
-func (s *Server) openBeadAsks(beadID string, view *yard.BeadView) []beadAskItem {
-	if view == nil || s.yard == nil {
+func (s *Server) beadAsks(beadID string, view *yard.BeadView, open bool, now time.Time) []beadAskItem {
+	if view == nil || view.ID != beadID || s.yard == nil {
 		return []beadAskItem{}
 	}
 	actor := s.yard.Actor()
@@ -260,19 +277,27 @@ func (s *Server) openBeadAsks(beadID string, view *yard.BeadView) []beadAskItem 
 	}
 	asks := make([]beadAskItem, 0, len(view.Asks))
 	for _, a := range view.Asks {
-		if a.State != yard.CardOpen || a.To != actor {
+		recent := open && a.State == "answered" && yard.RecentDefault(a.ByDefault, a.AnsweredAt, now)
+		if (a.State != yard.CardOpen && !recent) || a.To != actor {
 			continue
 		}
 		if !(yard.Card{Topic: view.Topic, Asker: a.Asker}).Matches(s.cardFilter) {
 			continue
 		}
-		asks = append(asks, beadAskItem{
+		item := beadAskItem{
 			CardID:   cards.AskCardID(beadID, a.Ask),
 			Ask:      a.Ask,
 			Asker:    a.Asker,
 			Question: a.Question,
 			Since:    a.Since,
-		})
+		}
+		switch {
+		case recent:
+			item.AnsweredAt = a.AnsweredAt
+		case len(a.Default) > 0:
+			item.DefaultAt = a.DefaultAt
+		}
+		asks = append(asks, item)
 	}
 	return asks
 }
@@ -305,16 +330,8 @@ func (s *Server) handleOpenAsk(w http.ResponseWriter, r *http.Request, id string
 	var reqBody struct {
 		CardID string `json:"card_id"`
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxActionBody+1))
-	if err != nil || len(raw) > maxActionBody {
-		writeError(w, http.StatusBadRequest, "request body too large")
+	if !readAction(w, r, &reqBody, true) {
 		return
-	}
-	if trimmed := strings.TrimSpace(string(raw)); trimmed != "" {
-		if err := json.Unmarshal([]byte(trimmed), &reqBody); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid JSON body")
-			return
-		}
 	}
 	view, err := s.yard.Bead(r.Context(), id)
 	if errors.Is(err, yard.ErrNotFound) {
@@ -327,11 +344,22 @@ func (s *Server) handleOpenAsk(w http.ResponseWriter, r *http.Request, id string
 		return
 	}
 	var cardID string
-	for _, a := range s.openBeadAsks(id, view) {
-		if reqBody.CardID == "" || reqBody.CardID == a.CardID {
-			cardID = a.CardID
-			break
+	for _, a := range s.beadAsks(id, view, reqBody.CardID != "", s.now()) {
+		if reqBody.CardID != "" && reqBody.CardID != a.CardID {
+			continue
 		}
+		if a.AnsweredAt != nil {
+			bead, err := s.yard.GetBead(r.Context(), id)
+			if err != nil && !errors.Is(err, yard.ErrNotFound) {
+				writeError(w, http.StatusServiceUnavailable, "yard unavailable")
+				return
+			}
+			if bead == nil || bead.ID != id || bead.Status != "open" {
+				break
+			}
+		}
+		cardID = a.CardID
+		break
 	}
 	if cardID == "" {
 		writeError(w, http.StatusNotFound, "no open ask")
@@ -375,7 +403,7 @@ func buildTimeline(
 	sessions []yard.Session,
 	notes []yard.BeadNote,
 	history []localHistory,
-	asks []beadAskItem,
+	blockingAsk bool,
 	working bool,
 	now time.Time,
 ) []timelineStop {
@@ -501,7 +529,7 @@ func buildTimeline(
 			switch {
 			case bead.Hold || sessErr != "":
 				tone = "fault"
-			case len(asks) > 0:
+			case blockingAsk:
 				tone = "wait"
 			case working:
 				tone = "run"
@@ -662,7 +690,7 @@ func hasActiveSession(sessions []yard.Session) bool {
 	return false
 }
 
-func currentBeadState(bead *yard.Bead, asks []beadAskItem, working bool, stops []timelineStop) string {
+func currentBeadState(bead *yard.Bead, blockingAsk bool, working bool, stops []timelineStop) string {
 	if bead.Status == "closed" {
 		return "closed"
 	}
@@ -674,7 +702,7 @@ func currentBeadState(bead *yard.Bead, asks []beadAskItem, working bool, stops [
 	switch {
 	case bead.Hold:
 		return "fault"
-	case len(asks) > 0:
+	case blockingAsk:
 		return "wait"
 	case working:
 		return "run"

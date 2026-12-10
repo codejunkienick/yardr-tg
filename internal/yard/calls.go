@@ -130,6 +130,54 @@ func (c *Client) Bead(ctx context.Context, id string) (*BeadView, error) {
 	return &b, nil
 }
 
+// Waiting lists beads parked for the actor to move.
+func (c *Client) Waiting(ctx context.Context) ([]WaitingBead, error) {
+	actor := c.Actor()
+	var rows []WaitingBead
+	return rows, c.Call(ctx, "Waiting", args{"name": actor, "actor": actor, "viewer": actor}, &rows)
+}
+
+// BeadMoves reads the actor's offered moves and the revision that guards them.
+func (c *Client) BeadMoves(ctx context.Context, bead string) (*WaitingBead, error) {
+	actor := c.Actor()
+	var row *WaitingBead
+	return row, c.Call(ctx, "BeadMoves", args{"bead": bead, "name": actor, "actor": actor, "viewer": actor}, &row)
+}
+
+// MoveBead applies one offered move at the supplied revision.
+func (c *Client) MoveBead(ctx context.Context, req MoveBeadRequest) (*Bead, error) {
+	var res struct {
+		Bead
+		ReceiptID string `json:"bead"`
+		Closed    bool   `json:"closed"`
+	}
+	err := c.Call(ctx, "MoveBead", args{"bead": req.Bead, "outcome": req.Outcome, "to": req.To,
+		"note": req.Note, "revision": req.Revision, "actor": c.Actor()}, &res)
+	if err != nil {
+		return nil, err
+	}
+	// The yard's move receipt supplies only the bead, stage and closure.
+	if res.ID == "" && res.ReceiptID != "" {
+		res.ID, res.Status = res.ReceiptID, "open"
+		if res.Closed {
+			res.Status = "closed"
+		}
+	}
+	return &res.Bead, nil
+}
+
+// GetDepot reads one depot's metadata.
+func (c *Client) GetDepot(ctx context.Context, name string) (*Depot, error) {
+	var depot *Depot
+	return depot, c.Call(ctx, "GetDepot", []any{name}, &depot)
+}
+
+// Links lists a bead's external links.
+func (c *Client) Links(ctx context.Context, bead string) ([]Link, error) {
+	var links []Link
+	return links, c.Call(ctx, "Links", []any{bead}, &links)
+}
+
 // HoldBead holds a bead at the revision read; UnholdBead lifts the hold.
 func (c *Client) HoldBead(ctx context.Context, id, revision string) (*Bead, error) {
 	return c.setHold(ctx, id, true, revision)

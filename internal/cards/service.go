@@ -37,7 +37,7 @@ type PublishRequest struct {
 	Key string
 	// resurface is set by /decide to replace an open copy in this conversation.
 	resurface bool
-	// ownOnly requires the card to belong to the bridge's operator and be open.
+	// ownOnly requires the card to belong to the bridge’s operator.
 	ownOnly bool
 }
 
@@ -93,9 +93,9 @@ func (s *Service) publish(ctx context.Context, r PublishRequest, matchFilter boo
 		return Published{}, ErrNoCard
 	case r.ownOnly && c.Kind != yard.CardKindPreview && (s.yard.Actor() == "" || c.To != s.yard.Actor()):
 		return Published{}, ErrNoCard
-	case r.ownOnly && c.State != yard.CardOpen:
+	case r.ownOnly && c.State != yard.CardOpen && !s.canReviseDefault(c):
 		return Published{}, ErrNotOpen
-	case !live(c):
+	case !live(c) && !r.ownOnly:
 		return Published{}, ErrNotOpen
 	}
 	if len(retired) > 0 {
@@ -106,6 +106,9 @@ func (s *Service) publish(ctx context.Context, r PublishRequest, matchFilter boo
 	key := r.Key
 	if key == "" {
 		key = "cards:" + opening(c) + "@" + conv
+		if c.State == stateAnswered {
+			key += "#" + guardOf(c)
+		}
 	}
 	d, reserved, err := s.st.ReserveDelivery(ctx, key, "card:"+c.ID+"@"+conv, s.opts.Now())
 	if err != nil {

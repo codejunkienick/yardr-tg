@@ -88,6 +88,23 @@ func TestTypedCalls(t *testing.T) {
 				b := g.(*BeadView)
 				return b.Notes[0].Seq == 4 && b.Asks[0].Question == "q" && b.Now.Session.State == "running"
 			}},
+		{"Waiting", "Waiting", func(c *Client) (any, error) { return c.Waiting(ctx(t)) },
+			`{"name":"nick","actor":"nick","viewer":"nick"}`, `[{"bead":"yd-1","revision":"r1","actions":[{"kind":"advance","to":"review","note_required":true}]}]`,
+			func(g any) bool { return g.([]WaitingBead)[0].Actions[0].NoteRequired }},
+		{"BeadMoves", "BeadMoves", func(c *Client) (any, error) { return c.BeadMoves(ctx(t), "yd-1") },
+			`{"bead":"yd-1","name":"nick","actor":"nick","viewer":"nick"}`, `null`,
+			func(g any) bool { return g.(*WaitingBead) == nil }},
+		{"MoveBead", "MoveBead", func(c *Client) (any, error) {
+			return c.MoveBead(ctx(t), MoveBeadRequest{Bead: "yd-1", Outcome: "done", Revision: "r1"})
+		},
+			`{"bead":"yd-1","outcome":"done","to":"","note":"","revision":"r1","actor":"nick"}`, `{"bead":"yd-1","stage":"merged","closed":true}`,
+			func(g any) bool { b := g.(*Bead); return b.ID == "yd-1" && b.Stage == "merged" && b.Status == "closed" }},
+		{"GetDepot", "GetDepot", func(c *Client) (any, error) { return c.GetDepot(ctx(t), "yard") },
+			`["yard"]`, future(`{"name":"yard","path":"/repo","base":"main"}`),
+			func(g any) bool { return g.(*Depot).Path == "/repo" }},
+		{"Links", "Links", func(c *Client) (any, error) { return c.Links(ctx(t), "yd-1") },
+			`["yd-1"]`, `[{"url":"https://forge.example/item"}]`,
+			func(g any) bool { return g.([]Link)[0].URL == "https://forge.example/item" }},
 		{"HoldBead", "SetHold", func(c *Client) (any, error) { return c.HoldBead(ctx(t), "yd-1", "r1") },
 			`["yd-1",true,{"revision":"r1"},"nick"]`, future(`{"id":"yd-1","hold":true,"revision":"r2"}`),
 			func(g any) bool { b := g.(*Bead); return b.Hold && b.Revision == "r2" }},

@@ -131,6 +131,10 @@ type BeadNote struct {
 
 // BeadAsk is one ask on a bead.
 type BeadAsk struct {
+	Default     []int           `json:"default,omitempty"`
+	DefaultAt   *time.Time      `json:"default_at,omitempty"`
+	ByDefault   bool            `json:"by_default,omitempty"`
+	AnsweredAt  *time.Time      `json:"answered_at,omitempty"`
 	Ask         uint64          `json:"ask"`
 	To          string          `json:"to"`
 	Asker       string          `json:"asker"`
@@ -415,6 +419,7 @@ type LimitWindow struct {
 
 // Depot is a repository or directory the yard works in.
 type Depot struct {
+	Path string `json:"path,omitempty"`
 	Name string `json:"name"`
 	Kind string `json:"kind,omitempty"`
 	Base string `json:"base,omitempty"`

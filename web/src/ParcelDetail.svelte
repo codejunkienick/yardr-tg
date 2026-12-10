@@ -1,15 +1,25 @@
 <script lang="ts">
-  import type { Detail, Translate } from "./api";
+  import { type Detail, defaultCountdown, type Move, type Translate } from "./api";
+  import BeadActions from "./BeadActions.svelte";
   import MediaGallery from "./MediaGallery.svelte";
   import StatusDot from "./StatusDot.svelte";
   import TimelineStop from "./TimelineStop.svelte";
+  import { webApp } from "./telegram";
 
-  let { detail, tr, reduceMotion, onToggle, loadMedia, mediaIndex = $bindable() }: {
+  let { detail, tr, reduceMotion, onToggle, loadMedia, now, lang, writeBead, writing, openAsk, openingAsk, mediaIndex = $bindable() }: {
     detail: Detail; tr: Translate; reduceMotion: boolean; onToggle: () => void;
     loadMedia: (bead: string, hash: string, signal: AbortSignal) => Promise<Blob>;
     mediaIndex: number | undefined;
+    now: number;
+    lang: string;
+    writeBead: (move?: Move, note?: string) => void;
+    writing: boolean;
+    openAsk: (cardID: string) => void;
+    openingAsk: boolean;
   } = $props();
-  const ask = $derived(detail.asks?.[0]);
+  const ask = $derived(detail.asks?.find((item) => !item.default_at && !item.answered_at));
+  const defaults = $derived(detail.asks?.filter((item) => item.default_at ||
+    (item.answered_at && now - Date.parse(item.answered_at) <= 72 * 60 * 60 * 1000)) ?? []);
   const stops = $derived(detail.stops ?? []);
   const meta = $derived([detail.id, detail.depot,
     detail.revision && tr("mini.revision", { value: detail.revision.slice(0, 6) }),
@@ -27,6 +37,41 @@
     </div>
   {/if}
 </div>
+
+{#if detail.revision && (detail.moves?.length || detail.can_release)}
+  <BeadActions moves={detail.moves ?? []} canRelease={!!detail.can_release} busy={writing} submit={writeBead} {tr} />
+{/if}
+
+{#each defaults as item (item.card_id)}
+  {@const countdown = item.default_at ? defaultCountdown(item.default_at, now, lang) : ""}
+  <div class="quiet-ask">
+    <div>
+      <span class="quiet-tag">{tr(item.answered_at ? "mini.taken_default" : "mini.will_default")}{countdown ? ` · ${countdown}` : ""}</span>
+      {#if item.question}<div class="quiet-question">{item.question}</div>{/if}
+    </div>
+    <button type="button" class="outline-action" disabled={openingAsk} onclick={() => openAsk(item.card_id)}>
+      {tr(item.answered_at ? "mini.change_default" : "mini.open_ask")}
+    </button>
+  </div>
+{/each}
+
+{#if detail.diff_stat || detail.forge_url}
+  <section class="change-card" aria-label={tr("mini.diff_summary")}>
+    {#if detail.diff_stat}
+      <h3>{tr("mini.diff_summary")}</h3>
+      <pre>{detail.diff_stat}</pre>
+    {/if}
+    {#if detail.forge_url}
+      <a class="outline-action" href={detail.forge_url}
+        target="_blank" rel="noopener noreferrer" onclick={(event) => {
+          if (webApp?.openLink && detail.forge_url) {
+            event.preventDefault();
+            webApp.openLink(detail.forge_url);
+          }
+        }}>{tr("mini.forge_link")}</a>
+    {/if}
+  </section>
+{/if}
 
 {#if detail.media?.length}
   <MediaGallery bead={detail.id} items={detail.media} {tr} {loadMedia} bind:index={mediaIndex} />
@@ -85,6 +130,53 @@
     font-size: 10.5px;
     color: var(--wait);
     margin-bottom: 3px;
+  }
+
+  .quiet-ask, .change-card {
+    min-width: 0;
+    padding: 10px 12px;
+    border: 1px solid var(--border-dim);
+    border-radius: 11px;
+    background: var(--surface);
+  }
+
+  .quiet-ask {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    overflow-wrap: anywhere;
+  }
+
+  .quiet-tag { color: var(--text-2); font: 500 11px var(--mono); }
+  .quiet-question { margin-top: 4px; font-size: 12px; }
+
+  .outline-action {
+    display: inline-flex;
+    align-items: center;
+    min-height: 36px;
+    padding: 6px 9px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text);
+    font: 550 12px var(--sans);
+    text-decoration: none;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .change-card h3 { margin: 0; font-size: 13px; font-weight: 600; }
+
+  pre {
+    margin: 8px 0 10px;
+    padding: 7px 8px;
+    max-height: 10rem;
+    overflow: auto;
+    border-radius: 7px;
+    background: var(--surface-2);
+    color: var(--text-2);
+    font: 11px/1.5 var(--mono);
   }
 
   .timeline {

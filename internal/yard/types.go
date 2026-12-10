@@ -22,6 +22,10 @@ const (
 
 // Card is one thing waiting on a person: an ask, a parked bead, a preview.
 type Card struct {
+	Default    []int      `json:"default,omitempty"`
+	DefaultAt  *time.Time `json:"default_at,omitempty"`
+	ByDefault  bool       `json:"by_default,omitempty"`
+	AnsweredAt *time.Time `json:"answered_at,omitempty"`
 	// ID names the card for GetCard: ask:<bead>:<seq>, move:<bead> or
 	// preview:<app>.
 	ID    string `json:"id"`
@@ -111,6 +115,10 @@ type CardActionSpec struct {
 
 // CardDecision is what was done with an ask that is not open.
 type CardDecision struct {
+	Default     []int      `json:"default,omitempty"`
+	DefaultAt   *time.Time `json:"default_at,omitempty"`
+	ByDefault   bool       `json:"by_default,omitempty"`
+	AnsweredAt  *time.Time `json:"answered_at,omitempty"`
 	Option      int        `json:"option,omitempty"`
 	OptionLabel string     `json:"option_label,omitempty"`
 	Words       string     `json:"words,omitempty"`
@@ -260,6 +268,38 @@ type IdentityAsked struct {
 	Sender  string `json:"sender"`
 	Channel string `json:"channel,omitempty"`
 	Held    int    `json:"held,omitempty"`
+}
+
+// RecentDefault reports whether a default answer still falls within the change window.
+func RecentDefault(byDefault bool, answeredAt *time.Time, now time.Time) bool {
+	return byDefault && answeredAt != nil && !answeredAt.After(now) && now.Sub(*answeredAt) <= 72*time.Hour
+}
+
+// WaitingBead is one row in the actor's queue of parked beads.
+type WaitingBead struct {
+	Bead     string    `json:"bead"`
+	Title    string    `json:"title"`
+	Depot    string    `json:"depot,omitempty"`
+	Stage    string    `json:"stage"`
+	Since    time.Time `json:"since"`
+	Revision string    `json:"revision"`
+	Actions  []Move    `json:"actions"`
+}
+
+// MoveBeadRequest selects a done outcome or an advance destination.
+type MoveBeadRequest struct {
+	Bead     string `json:"-"`
+	Outcome  string `json:"outcome"`
+	To       string `json:"to"`
+	Note     string `json:"note"`
+	Revision string `json:"revision"`
+}
+
+// Link is an external reference attached to a bead.
+type Link struct {
+	Kind   string `json:"kind"`
+	Source string `json:"source"`
+	URL    string `json:"url"`
 }
 
 // Move is one move a parked bead offers.

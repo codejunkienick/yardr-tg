@@ -71,12 +71,30 @@ export interface Parcel {
   open_ask?: boolean;
   ask_number?: number;
   parked_move?: boolean;
+  default_at?: string;
   model?: string;
   remark?: string;
   expected?: string;
   since?: string;
   stage_dots: { total: number; current: number };
   filters: Record<Filter, boolean>;
+}
+
+export interface Move {
+  kind: "done" | "advance";
+  label: string;
+  outcome?: string;
+  to: string;
+  note_required?: boolean;
+}
+
+export interface BeadAsk {
+  card_id: string;
+  ask: number;
+  asker?: string;
+  question?: string;
+  default_at?: string;
+  answered_at?: string;
 }
 
 export interface Detail {
@@ -87,9 +105,11 @@ export interface Detail {
   state: Tone;
   eta?: string;
   late?: string;
-  asks:
-    | { card_id: string; ask: number; asker?: string; question?: string }[]
-    | null;
+  asks: BeadAsk[] | null;
+  moves?: Move[];
+  can_release?: boolean;
+  diff_stat?: string;
+  forge_url?: string;
   stops: Stop[] | null;
   media?: MediaItem[];
 }
@@ -117,6 +137,24 @@ export interface Stop {
   notes?: { author?: string; text: string }[];
 }
 
+export class RequestError extends Error {
+  constructor(readonly status: number) {
+    super("Mini App request failed");
+  }
+}
+
+export function defaultCountdown(at: string, now: number, lang: string) {
+  const seconds = Math.ceil((Date.parse(at) - now) / 1000);
+  if (!(seconds > 0)) return "";
+  const relative = new Intl.RelativeTimeFormat(lang, { style: "short" });
+  if (seconds >= 86400)
+    return relative.format(Math.floor(seconds / 86400), "day");
+  if (seconds >= 3600)
+    return relative.format(Math.floor(seconds / 3600), "hour");
+  if (seconds >= 60) return relative.format(Math.floor(seconds / 60), "minute");
+  return relative.format(seconds, "second");
+}
+
 export function miniAPI(initData: string) {
   async function request(
     path: string,
@@ -129,7 +167,7 @@ export function miniAPI(initData: string) {
       headers,
       redirect: "error",
     });
-    if (!response.ok) throw new Error("Mini App request failed");
+    if (!response.ok) throw new RequestError(response.status);
     return response;
   }
 
