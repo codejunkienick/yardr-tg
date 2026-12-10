@@ -24,9 +24,10 @@ Defense in depth, outside in:
    every other path is rejected at the edge with `404`, so `/v1/*` never
    leaves the host even if the daemon's listen address is misread.
 2. **Static shell, zero secrets.** `GET /mini` and `GET /mini/` return one
-   self-contained HTML response (embedded template + CSS + JS, one
-   round-trip) holding zero secrets and zero yard data. Only public
-   `mini.*` UI strings are baked in. Every response carries
+   self-contained HTML response (the embedded Svelte bundle, one
+   round-trip) holding zero secrets and zero yard data. The shell includes
+   three public English launch strings. Authenticated clients get the EN
+   or RU catalog from `/mini/api/bootstrap`. Every response carries
    `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
    `Cache-Control: no-store` and a strict `Content-Security-Policy`
    (`default-src 'none'`, scripts only from `'self'`, inline and
@@ -141,5 +142,21 @@ See [`configuration.md`](configuration.md) for the full settings reference.
 - **Dark graphite shell.** `#161718` background; `#4CC38A` marks running,
   `#D3602F` marks waiting-on-you, `#E5675A` marks fault/held — no other
   status colours.
-- **Zero toolchain.** Vanilla HTML/CSS/JS plus Telegram's
-  `telegram-web-app.js`; no npm, no bundler, nothing built at deploy time.
+
+## Frontend development
+
+Edit the Svelte 5 and TypeScript sources under `web/`. From that directory,
+use Node.js 22.12 or newer and run:
+
+```sh
+npm ci
+npm run lint
+npm run build
+```
+
+The build runs `svelte-check` and uses Vite to inline the app's JS and CSS
+into `internal/mini/assets/index.html`. Commit that generated file with the
+source changes. The shell still loads Telegram's official WebApp SDK.
+
+Go embeds the checked-in bundle directly. `go build ./...` and
+cross-compiled releases only need the Go toolchain.

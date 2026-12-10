@@ -1,0 +1,235 @@
+<script lang="ts">
+  import { fade } from "svelte/transition";
+  import { type Filter, formatDuration, type Home, type Parcel, type Translate } from "./api";
+  import StatusDot from "./StatusDot.svelte";
+
+  interface Props {
+    home?: Home;
+    filter: Filter;
+    error: boolean;
+    fadeDuration: number;
+    hidden: boolean;
+    tr: Translate;
+    selectFilter: (filter: Filter) => void;
+    openDetail: (id: string) => void;
+  }
+
+  let { home, filter, error, fadeDuration, hidden, tr, selectFilter, openDetail }: Props = $props();
+  const filters: Filter[] = ["in_transit", "moving", "your_turn", "held"];
+  const items = $derived((home?.parcels ?? []).filter((parcel) => parcel.filters?.[filter]));
+  const blocking = $derived(home?.counts?.blocking_asks ?? 0);
+
+  function status(parcel: Parcel) {
+    const age = parcel.since
+      ? formatDuration(Math.floor((Date.now() - Date.parse(parcel.since)) / 1000))
+      : "";
+    let parts: (string | undefined)[];
+    let tone = "";
+    let tag = parcel.expected ? tr("mini.eta", { value: parcel.expected }) : "";
+    if (parcel.open_ask) {
+      parts = [parcel.stage, parcel.ask_number ? tr("mini.ask_label", { n: parcel.ask_number }) : ""];
+      tone = "wait";
+      tag = tr("mini.status_your_turn");
+    } else if (parcel.held) {
+      const reason = parcel.remark;
+      parts = [!reason ? tr("mini.status_held") : reason.toLowerCase().startsWith("held") ? reason : tr("mini.held_prefix", { reason })];
+      tone = "fault";
+      tag = tr("mini.status_held");
+    } else if (parcel.working) {
+      parts = [parcel.stage, parcel.model];
+    } else if (parcel.parked_move) {
+      parts = [parcel.stage, tr("mini.ready_to_move")];
+      tag = tr("mini.move_tag");
+    } else {
+      parts = [parcel.stage, parcel.remark || tr("mini.waiting")];
+    }
+    return { label: [...parts, age].filter(Boolean).join(" · "), tone, tag };
+  }
+</script>
+
+<div class="chips" {hidden} role="tablist" aria-label={tr("mini.parcels")}>
+  {#each filters as id (id)}
+    {@const count = id === "your_turn" && blocking > 0 ? blocking : home?.counts?.[id] ?? 0}
+    <button type="button" class="chip" role="tab" aria-selected={filter === id} onclick={() => selectFilter(id)}>
+      {tr(`mini.chip.${id}`)}
+      <span class="chip-count" class:loud-wait={id === "your_turn" && blocking > 0} class:loud-fault={id === "held" && count > 0}>{count}</span>
+    </button>
+  {/each}
+</div>
+
+<main class="content" {hidden} in:fade={{ duration: fadeDuration }}>
+  {#if error || !home || !items.length}
+    <div class="empty-card" role="status">{tr(error ? "mini.unavailable" : !home ? "mini.loading" : "mini.empty")}</div>
+  {:else}
+    {#each items as parcel (parcel.id)}
+      {@const st = status(parcel)}
+      {@const current = parcel.stage_dots?.current ?? 0}
+      <button type="button" class="parcel" class:attention-wait={parcel.state === "wait"} class:attention-fault={parcel.state === "fault"} onclick={() => openDetail(parcel.id)}>
+        <span class="parcel-top">
+          <span class="parcel-id"><StatusDot tone={parcel.state} />{[parcel.id, parcel.depot].filter(Boolean).join(" · ")}</span>
+          <span class="stage-bar" aria-hidden="true">
+            {#each { length: Math.max(1, parcel.stage_dots?.total || 1) } as _, index (index)}
+              <i class={["sdot", index < current ? "past" : index === current ? `now-${parcel.state || "idle"}` : ""]}></i>
+            {/each}
+          </span>
+        </span>
+        <span class="parcel-title">{parcel.title || parcel.id}</span>
+        <span class="parcel-status">
+          <span class="parcel-status-left" class:wait-txt={st.tone === "wait"} class:fault-txt={st.tone === "fault"}>{st.label}</span>
+          {#if st.tag}<span class={parcel.parked_move && !parcel.working && !st.tone ? "quiet-tag" : "eta-pill"}>{st.tag}</span>{/if}
+        </span>
+      </button>
+    {/each}
+  {/if}
+</main>
+
+<style>
+  .chips[hidden], .content[hidden] { display: none; }
+
+  .chips {
+    display: flex;
+    gap: 6px;
+    padding: 9px 14px;
+    border-bottom: 1px solid var(--border-dim);
+    overflow-x: auto;
+    flex-shrink: 0;
+    scrollbar-width: none;
+  }
+
+  .chips::-webkit-scrollbar { display: none; }
+
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    font: 500 12px var(--sans);
+    background: var(--surface);
+    color: var(--text-2);
+    border: 1px solid var(--border);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .chip[aria-selected="true"] {
+    background: #282B2F;
+    color: var(--text);
+    border-color: #3D4248;
+  }
+
+  .chip-count {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .chip-count.loud-wait {
+    color: var(--wait);
+    font-weight: 700;
+  }
+
+  .chip-count.loud-fault {
+    color: var(--fault);
+    font-weight: 700;
+  }
+
+  .parcel {
+    width: 100%;
+    text-align: left;
+    background: var(--surface);
+    border: 1px solid var(--border-dim);
+    border-radius: 11px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .parcel:active { background: #212427; }
+  .parcel.attention-wait { border-left: 2px solid var(--wait); }
+  .parcel.attention-fault { border-left: 2px solid var(--fault); }
+
+  .parcel-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .parcel-id {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--text-2);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .stage-bar {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex-shrink: 0;
+  }
+
+  .sdot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #30343A;
+  }
+
+  .sdot.past { background: #6D737B; }
+  .sdot.now-run { background: var(--run); width: 7px; height: 7px; }
+  .sdot.now-wait { background: var(--wait); width: 7px; height: 7px; }
+  .sdot.now-fault { background: var(--fault); width: 7px; height: 7px; }
+  .sdot.now-idle { background: #AEB4BC; width: 7px; height: 7px; }
+
+  .parcel-title {
+    font-size: 13.5px;
+    font-weight: 560;
+    line-height: 1.3;
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+
+  .parcel-status {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--text-2);
+    font-family: var(--mono);
+  }
+
+  .parcel-status-left {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .wait-txt { color: var(--wait); }
+  .fault-txt { color: var(--fault); }
+
+  .quiet-tag {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--text-2);
+    background: #202326;
+    border: 1px dashed #383D43;
+    padding: 1px 6px;
+    border-radius: 5px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+</style>

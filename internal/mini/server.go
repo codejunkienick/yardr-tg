@@ -2,13 +2,11 @@
 package mini
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
 	"errors"
-	"html/template"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -21,13 +19,7 @@ import (
 )
 
 //go:embed assets/index.html
-var indexHTML string
-
-//go:embed assets/app.css
-var appCSS string
-
-//go:embed assets/app.js
-var appJS string
+var indexHTML []byte
 
 const contentPolicy = "default-src 'none'; script-src 'self' 'unsafe-inline' https://telegram.org; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'"
 
@@ -55,7 +47,7 @@ type bootstrap struct {
 	Strings     i18n.Table `json:"strings"`
 }
 
-// Server holds the assembled shell and the metadata authorized clients see.
+// Server holds the metadata authorized clients see.
 type Server struct {
 	key          [sha256.Size]byte
 	userID       int64
@@ -68,7 +60,6 @@ type Server struct {
 	localClient  *http.Client
 	log          *slog.Logger
 	now          func() time.Time
-	shell        []byte
 	bootstrap    []byte
 }
 
@@ -86,20 +77,6 @@ func New(o Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	tmpl, err := template.New("mini").Parse(indexHTML)
-	if err != nil {
-		return nil, err
-	}
-	var shell bytes.Buffer
-	// CSS and JS come from the source tree. Only public UI strings enter HTML.
-	if err := tmpl.Execute(&shell, struct {
-		CSS     template.CSS
-		JS      template.JS
-		Strings i18n.Table
-	}{template.CSS(appCSS), template.JS(appJS), catalogs[i18n.English]}); err != nil {
-		return nil, err
-	}
-
 	catalog := make(i18n.Table)
 	for key, value := range catalogs[cfg.Language] {
 		if strings.HasPrefix(key, "mini.") {
@@ -135,7 +112,6 @@ func New(o Options) (*Server, error) {
 		},
 		log:       log,
 		now:       now,
-		shell:     shell.Bytes(),
 		bootstrap: payload,
 	}, nil
 }
@@ -163,7 +139,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case (p == "/mini" || p == "/mini/") && r.Method == http.MethodGet:
 		h.Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(s.shell)
+		_, _ = w.Write(indexHTML)
 		return
 	}
 	writeError(w, http.StatusNotFound, "not found")

@@ -1,0 +1,207 @@
+<script lang="ts">
+  import { slide } from "svelte/transition";
+  import { formatDuration, type Stop, type Translate } from "./api";
+
+  let { stop, last, tr, reduceMotion, onToggle }: { stop: Stop; last: boolean; tr: Translate; reduceMotion: boolean; onToggle: () => void } = $props();
+  let expanded = $state(false);
+  const slideOptions = $derived({ duration: reduceMotion ? 0 : 160 });
+  const current = $derived(stop.status === "current");
+  const upcoming = $derived(stop.status === "upcoming");
+  const hasDetails = $derived(Boolean(stop.error || stop.notes?.length));
+  const nodeTone = $derived(current ? `now-${stop.tone || "idle"}` : upcoming ? "upcoming" : stop.tone === "fault" ? "fault" : "done");
+  const label = $derived(stop.attempt > 1 ? tr("mini.attempt", { stage: stop.stage, n: stop.attempt }) : stop.stage);
+  const meta = $derived([stop.model, formatDuration(stop.duration_sec), current ? "" : stop.outcome].filter(Boolean).join(" · "));
+
+  function toggle() {
+    expanded = !expanded;
+    if (hasDetails) onToggle();
+  }
+</script>
+
+{#snippet details()}
+  {#if stop.error}<div class="stop-err">{stop.error}</div>{/if}
+  {#each stop.notes ?? [] as note}
+    <div class="stop-note">{#if note.author}<span class="stop-note-author">{note.author}</span>{/if}{note.text}</div>
+  {/each}
+  {#if !hasDetails}{tr("mini.no_notes")}{/if}
+{/snippet}
+
+<li class="stop" class:last>
+  <div class="rail-col" aria-hidden="true">
+    <i class={["rail-node", nodeTone]}></i>
+    {#if !last}<div class="rail-line" class:dotted={current || upcoming}></div>{/if}
+  </div>
+
+  <div class="stop-body">
+    {#if upcoming}
+      <div class="stop-line upcoming-txt">
+        <strong>{stop.stage}</strong>
+        <span class="stop-mono">{tr(stop.terminal ? "mini.final_stop" : "mini.upcoming")}</span>
+      </div>
+    {:else if current}
+      <div class="stop-line">
+        <strong>{label}</strong><span class="stop-mono">{meta}</span>
+      </div>
+      {#if hasDetails}<div class="stop-card">{@render details()}</div>{/if}
+    {:else}
+      <button type="button" class="stop-toggle" aria-expanded={expanded} onclick={toggle}>
+        <span class="stop-line">
+          <strong>{label}</strong><span class="stop-mono">{meta}<span aria-hidden="true">{expanded ? " ▾" : " ▸"}</span></span>
+        </span>
+      </button>
+      {#if expanded}<div class="stop-card" transition:slide={slideOptions}>{@render details()}</div>{/if}
+    {/if}
+  </div>
+</li>
+
+<style>
+  @keyframes pulse-run {
+    0%, 100% { box-shadow: 0 0 0 3px rgba(76, 195, 138, 0.22); }
+    50% { box-shadow: 0 0 0 6px rgba(76, 195, 138, 0.08); }
+  }
+
+  .stop {
+    display: grid;
+    grid-template-columns: 18px 1fr;
+    gap: 9px;
+  }
+
+  .rail-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .rail-node {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    margin-top: 4px;
+    background: #676D74;
+    flex-shrink: 0;
+  }
+
+  .rail-node.done { background: #7D848C; }
+  .rail-node.now-run {
+    background: var(--run);
+    animation: pulse-run 2s ease-in-out infinite;
+  }
+  .rail-node.now-wait {
+    background: var(--wait);
+    box-shadow: 0 0 0 4px rgba(211, 96, 47, 0.22);
+  }
+  .rail-node.now-fault {
+    background: var(--fault);
+    box-shadow: 0 0 0 4px rgba(229, 103, 90, 0.22);
+  }
+  .rail-node.now-idle {
+    background: #AEB4BC;
+    box-shadow: 0 0 0 3px rgba(174, 180, 188, 0.16);
+  }
+  .rail-node.fault { background: var(--fault); }
+  .rail-node.upcoming {
+    background: transparent;
+    border: 1.5px solid #454A50;
+  }
+
+  .rail-line {
+    width: 1.5px;
+    flex: 1;
+    min-height: 12px;
+    background: #35393E;
+    margin: 2px 0;
+  }
+
+  .rail-line.dotted {
+    background: none;
+    border-left: 1.5px dotted #3E4349;
+    width: 0;
+  }
+
+  .stop-body {
+    padding-bottom: 10px;
+    min-width: 0;
+  }
+
+  .stop.last .stop-body { padding-bottom: 2px; }
+
+  .stop-toggle {
+    width: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .stop-line {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--text-2);
+  }
+
+  .stop-line strong {
+    color: var(--text);
+    font-weight: 560;
+    font-size: 12.5px;
+    overflow-wrap: anywhere;
+  }
+
+  .stop-line.upcoming-txt strong,
+  .stop-line.upcoming-txt {
+    color: var(--muted);
+    font-weight: 450;
+  }
+
+  .stop-mono {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .stop-card {
+    margin-top: 6px;
+    background: #17191B;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 9px;
+    font-size: 11.5px;
+    color: var(--text-2);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .stop-note {
+    line-height: 1.38;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .stop-note-author {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--muted);
+    margin-right: 5px;
+  }
+
+  .stop-err {
+    color: var(--fault);
+    font-family: var(--mono);
+    font-size: 11px;
+    line-height: 1.38;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rail-node.now-run { animation: none; }
+  }
+</style>

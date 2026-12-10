@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/net/html"
+
 	"yardr-tg/internal/cards"
 	"yardr-tg/internal/config"
 	"yardr-tg/internal/testutil"
@@ -111,14 +113,62 @@ func TestMiniHTTP(t *testing.T) {
 					t.Errorf("invalid bootstrap: %+v", out)
 				}
 			case w.Code == 200:
-				body := w.Body.String()
-				if !strings.Contains(body, "https://telegram.org/js/telegram-web-app.js") ||
-					!strings.Contains(body, "#161718") || !strings.Contains(body, "webApp?.ready()") ||
-					strings.Contains(body, cfg.Yard) || strings.Contains(body, "fixture_bot") || strings.Contains(body, testToken) {
-					t.Error("shell must embed the assets and omit private metadata")
-				}
+				assertMiniShell(t, w, cfg.Yard, "fixture_bot", testToken, valid)
 			}
 		})
+	}
+}
+
+func assertMiniShell(t *testing.T, w *httptest.ResponseRecorder, privateValues ...string) {
+	t.Helper()
+	body := w.Body.String()
+	if w.Header().Get("Content-Type") != "text/html; charset=utf-8" || !strings.HasPrefix(body, "<!doctype html>") {
+		t.Fatal("expected an HTML5 document")
+	}
+	for _, value := range append(privateValues, "{{mini.") {
+		if strings.Contains(body, value) {
+			t.Fatal("shell contains private metadata or an unresolved placeholder")
+		}
+	}
+	doc, err := html.Parse(strings.NewReader(body))
+	if err != nil {
+		t.Fatal("embedded shell could not be parsed as HTML")
+	}
+	var sdk, module, styles, mount int
+	for node := range doc.Descendants() {
+		if node.Type != html.ElementNode {
+			continue
+		}
+		attrs := make(map[string]string, len(node.Attr))
+		for _, attr := range node.Attr {
+			attrs[attr.Key] = attr.Val
+		}
+		switch node.Data {
+		case "script":
+			switch {
+			case attrs["src"] == "https://telegram.org/js/telegram-web-app.js":
+				sdk++
+			case attrs["src"] == "" && attrs["type"] == "module" && node.FirstChild != nil:
+				module++
+			default:
+				t.Fatal("unexpected script in embedded shell")
+			}
+		case "style":
+			if node.FirstChild == nil || !strings.Contains(node.FirstChild.Data, "#161718") {
+				t.Fatal("expected inline graphite stylesheet")
+			}
+			styles++
+		case "div":
+			if attrs["id"] == "app" && node.Parent.Data == "body" {
+				mount++
+			}
+		}
+		if node.Data == "link" || (attrs["src"] != "" && node.Data != "script") {
+			t.Fatal("unexpected external resource in embedded shell")
+		}
+	}
+	if sdk != 1 || module != 1 || styles != 1 || mount != 1 {
+		t.Fatal("expected the Telegram SDK, one inline module and stylesheet, and an app mount")
 	}
 }
 
