@@ -80,16 +80,16 @@ func assertNoSecretLeak(t *testing.T, combined string, secrets ...string) {
 func TestInitEndToEnd(t *testing.T) {
 	const rawToken = "987654321:SUPER_SECRET_BOT_TOKEN_XYZ"
 	cases := []struct {
-		name       string
-		args       []string
-		stdin      string
-		pushUpdate bool
-		wantYard   string
-		wantHook   string
-		wantUser   int64
-		wantPairID int64
-		wantLang   string
-		wantTZ     string
+		name        string
+		args        []string
+		stdin       string
+		pushUpdate  bool
+		wantYard    string
+		wantHook    string
+		wantUser    int64
+		wantPairID  int64
+		wantLang    string
+		wantTZ      string
 		wantListen  string
 		goos        string
 		wantUnit    bool
@@ -706,20 +706,20 @@ func TestInitHookListenerAndYardHomePinning(t *testing.T) {
 
 func TestInitYardGuards(t *testing.T) {
 	cases := []struct {
-		name             string
-		stoppedDB        bool
-		state            string
-		yardmaster       string
-		crewEnv          string
-		crewEnvSelf      bool
-		crewEnvCmd       any
-		sources          []map[string]string
-		hooks            []map[string]string
-		args             []string
-		wantCode         int
-		wantErr          string
-		wantOut          []string
-		forbidOut        []string
+		name        string
+		stoppedDB   bool
+		state       string
+		yardmaster  string
+		crewEnv     string
+		crewEnvSelf bool
+		crewEnvCmd  any
+		sources     []map[string]string
+		hooks       []map[string]string
+		args        []string
+		wantCode    int
+		wantErr     string
+		wantOut     []string
+		forbidOut   []string
 	}{
 		{
 			name:     "failed_hooks_state_rejected",

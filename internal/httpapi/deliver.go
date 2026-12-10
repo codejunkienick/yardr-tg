@@ -55,21 +55,21 @@ type file struct {
 
 // outbound is one checked /v1/send, /v1/tell or mail mirror.
 type outbound struct {
-	route       relay.Route
-	key         string
-	text        string
-	format      string // plain, html or markdown
-	fallback    string // auto format's reason the text went plain
-	silent      bool
-	effect      string // a resolved message_effect_id, "" when none
-	notice      bool   // a plain /v1/tell, whose prefix is presentation only
-	mirror      bool // a yardmail or peermail part
+	route            relay.Route
+	key              string
+	text             string
+	format           string // plain, html or markdown
+	fallback         string // auto format's reason the text went plain
+	silent           bool
+	effect           string // a resolved message_effect_id, "" when none
+	notice           bool   // a plain /v1/tell, whose prefix is presentation only
+	mirror           bool   // a yardmail or peermail part
 	textOptions      bool
 	replyTo          int64
 	replaceMessageID int64
 	files            []file
-	keyboard    *tg.InlineKeyboardMarkup
-	asks        []store.AgentAsk // the ask: and act: ids the keyboard carries
+	keyboard         *tg.InlineKeyboardMarkup
+	asks             []store.AgentAsk // the ask: and act: ids the keyboard carries
 
 	retryAmbiguous bool // ordinary /v1/send only
 }

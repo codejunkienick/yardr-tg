@@ -5,11 +5,11 @@ carries the same invariants for any agent working in the repo.
 
 ## Build and verify
 
-Run all three on your last commit, from the worktree:
+Run the depot gate on your last commit, from the worktree:
 
-- `CGO_ENABLED=0 go build ./...`
-- `go vet ./...`
-- `go test -race ./...` — record the exact line in the handoff note:
+- `sh .yardr/test` — `gofmt -l` check, `CGO_ENABLED=0 go build ./...`,
+  `go vet ./...`, then `go test -race ./...`. Record the exact line in the
+  handoff note:
   `test: go test -race ./... @ <short-sha>: pass, <n> ok, 0 failed`.
 
 ## Test-bloat clamp (mandatory)

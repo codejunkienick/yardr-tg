@@ -155,7 +155,9 @@ func TestCarouselMediaFileIDCachingAndAction(t *testing.T) {
 		t.Fatalf("expected 3 editMessageMedia calls, got %d", len(edits))
 	}
 	mediaField := func(c testutil.Call) string {
-		var m struct{ Media string `json:"media"` }
+		var m struct {
+			Media string `json:"media"`
+		}
 		if s, ok := c.Body["media"].(string); ok {
 			_ = json.Unmarshal([]byte(s), &m)
 		} else if raw, err := json.Marshal(c.Body["media"]); err == nil {

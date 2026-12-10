@@ -101,7 +101,10 @@ func TestTypedCalls(t *testing.T) {
 			func(g any) bool { return g.(*Bead).Status == "closed" }},
 		{"Crew", "Crew", func(c *Client) (any, error) { return c.Crew(ctx(t)) },
 			`{}`, `[` + future(`{"name":"yardmaster","runner":"herdr","config":{"model":"opus"},"enabled":true,"state":"running","session_generation":"g1","cursor":5,"notified":5}`) + `]`,
-			func(g any) bool { m := g.([]CrewMember); return m[0].State == "running" && m[0].Generation == "g1" && m[0].Config["model"] == "opus" }},
+			func(g any) bool {
+				m := g.([]CrewMember)
+				return m[0].State == "running" && m[0].Generation == "g1" && m[0].Config["model"] == "opus"
+			}},
 		{"GetCrew", "GetCrew", func(c *Client) (any, error) { return c.GetCrew(ctx(t), "yardmaster") },
 			`{"name":"yardmaster"}`, future(`{"name":"yardmaster","revision":"c1","state":"stopped"}`),
 			func(g any) bool { return g.(*CrewMember).Revision == "c1" }},
@@ -121,15 +124,24 @@ func TestTypedCalls(t *testing.T) {
 			func(g any) bool { p := g.([]Peer); return p[0].Name == "daisy" && p[0].Waiting == 1 }},
 		{"PeerOutbox", "PeerOutbox", func(c *Client) (any, error) { return c.PeerOutbox(ctx(t), "daisy", 0) },
 			`["daisy",0]`, `[` + future(`{"peer":"daisy","id":"m1","kind":"mail","body":{"text":"hi"},"at":"2026-12-02T10:00:00Z","attempts":2}`) + `]`,
-			func(g any) bool { o := g.([]PeerOut); return o[0].ID == "m1" && o[0].Attempts == 2 && string(o[0].Body) == `{"text":"hi"}` }},
+			func(g any) bool {
+				o := g.([]PeerOut)
+				return o[0].ID == "m1" && o[0].Attempts == 2 && string(o[0].Body) == `{"text":"hi"}`
+			}},
 		{"UserInbox", "UserInbox", func(c *Client) (any, error) { return c.UserInbox(ctx(t), "nick", 1) },
 			`{"name":"nick","limit":1,"actor":"nick"}`,
 			future(`{"mail":[{"seq":8,"at":"2026-12-02T10:00:00Z","from":"yardmaster","to":"nick","text":"hi","read":false,"files":[{"hash":"h","type":"text/plain","bytes":2}]}],"unread":3,"last":8,"from":["yardmaster"]}`),
-			func(g any) bool { b := g.(*Mailbox); return b.Unread == 3 && b.Mail[0].Seq == 8 && b.Mail[0].Files[0].Hash == "h" }},
+			func(g any) bool {
+				b := g.(*Mailbox)
+				return b.Unread == 3 && b.Mail[0].Seq == 8 && b.Mail[0].Files[0].Hash == "h"
+			}},
 		{"AddNotedAs", "AddNotedAs", func(c *Client) (any, error) { return c.AddNotedAs(ctx(t), "yd-1", "go on", nil) },
 			`["yd-1","go on","nick","",null]`,
 			future(`{"seq":9,"kind":"note","author":"nick","text":"go on","at":"2026-12-02T10:00:00Z","notify":"s1"}`),
-			func(g any) bool { n := g.(*BeadNote); return n.Seq == 9 && n.Author == "nick" && n.Text == "go on" && n.Notify == "s1" }},
+			func(g any) bool {
+				n := g.(*BeadNote)
+				return n.Seq == 9 && n.Author == "nick" && n.Text == "go on" && n.Notify == "s1"
+			}},
 		{"SessionScreen", "SessionScreen", func(c *Client) (any, error) { return c.SessionScreen(ctx(t), "neon") },
 			`{"session":"neon"}`, future(`{"screen":"hi"}`), func(g any) bool { return g == "hi" }},
 		{"InterruptSession", "InterruptSession", func(c *Client) (any, error) { return nil, c.InterruptSession(ctx(t), "neon") },
