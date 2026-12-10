@@ -31,12 +31,17 @@
     const seconds = Math.floor((Date.now() - Date.parse(at)) / 1000);
     return formatDuration(seconds);
   }
+
+  function shortBeadID(id: string, depot: string): string {
+    const prefix = `${depot}-`;
+    return depot !== "" && id.startsWith(prefix) ? id.slice(prefix.length) : id;
+  }
 </script>
 
-{#snippet beadRow(id: string, title: string, state = "", age = "")}
+{#snippet beadRow(id: string, title: string, state = "", age = "", depot = "")}
   <button type="button" class="bead-row" onclick={() => openDetail(id)}>
     {#if state}<StatusDot tone={state === "wait" ? "wait" : state === "fault" ? "fault" : "idle"} />{/if}
-    <span class="bead-id">{id}</span>
+    <span class="bead-id">{shortBeadID(id, depot)}</span>
     <span class="bead-title">{title || id}</span>
     {#if age}<span class="bead-age">{age}</span>{/if}
   </button>
@@ -81,7 +86,7 @@
               {@render badges(stage.badges, true)}
             </div>
             {#each stage.beads ?? [] as bead (bead.id)}
-              {@render beadRow(bead.id, bead.title, bead.state)}
+              {@render beadRow(bead.id, bead.title, bead.state, "", line.depot)}
             {/each}
           </div>
         {/each}
@@ -96,7 +101,7 @@
           </button>
           {#if expanded[line.depot]}
             {#each line.backlog.beads ?? [] as bead (bead.id)}
-              {@render beadRow(bead.id, bead.title, bead.state)}
+              {@render beadRow(bead.id, bead.title, bead.state, "", line.depot)}
             {/each}
           {/if}
         {/if}
@@ -104,7 +109,7 @@
         {#if line.landings?.length}
           <div class="landed-head">{tr("mini.lines_landed_24h")}</div>
           {#each line.landings as landing (landing.bead)}
-            {@render beadRow(landing.bead, landing.title, "", landedAge(landing.landed_at))}
+            {@render beadRow(landing.bead, landing.title, "", landedAge(landing.landed_at), line.depot)}
           {/each}
         {/if}
       </section>
