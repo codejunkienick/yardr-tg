@@ -54,6 +54,12 @@ enabled     = false
 whisper_cli = "/home/operator/whisper.cpp/build/bin/whisper-cli"
 models_dir  = "/home/operator/whisper.cpp/models"
 method      = "auto"                         # "auto" (GPU, CPU fallback), "cpu" or "gpu"
+
+[mini]                                      # optional Telegram Mini App (see docs/mini-app.md)
+enabled         = false
+local_read_url  = "http://127.0.0.1:8793"
+max_age_seconds = 3600                        # 60..86400
+# forge_base_url = "https://forge.example"
 ```
 
 `~` is expanded in every path. Keys this binary does not know are reported (by `check`) and logged (by `serve`), never fatal.
@@ -88,6 +94,10 @@ alert_interval = 300    # seconds between polls, at least 30 (default 300)
 
 Each alert goes exactly once per provider, window and reset time (without a reset time, at most once a day); it re-arms when the window resets. The built-in `machine` source is skipped. Like `/quota`, alerts need `[yardr] home` + `operator`.
 
+## Mini App (`[mini]`)
+
+With `enabled = true`, the bridge serves the Telegram Mini App shell at `GET /mini` and `GET /mini/` and its operator-only API at `/mini/api/*`, gated by the `X-Telegram-Init-Data` HMAC check plus the `user.id == bot.user_id` allowlist; with `false` (the default), those paths answer `404`. Enabling it needs `[yardr] home` + `operator`. `local_read_url` (default `http://127.0.0.1:8793`) must be a loopback `http://` URL with an explicit port and no userinfo, query, fragment or traversal; `max_age_seconds` (default `3600`, valid `60`–`86400`) bounds the `initData` replay window; `forge_base_url` (default unset) is an optional `http://`/`https://` link base without userinfo, query, fragment or control characters. The tunnel rule, BotFather setup and threat model live in [`mini-app.md`](mini-app.md).
+
 ## Feature reference
 
 - **Private allowlist relay.** Only the paired user in the paired private chat (`bot.chat_id == bot.user_id`) is read; the allowlist is applied before anything an update names is read. Messages go to the yard's hook.
@@ -104,6 +114,7 @@ Each alert goes exactly once per provider, window and reset time (without a rese
 - **Mail mirrors.** Whole mail is on whenever yard RPC is configured: a tell's whole mail is mirrored into the chat and the mail's own tell is then a delivered no-op; `[yardr.mail] enabled = false` opts out. `[yardr.peer_mail]` mirrors linked-yard mail of the listed crew into a topic.
 - **Custom commands.** `[[command]]` adds `/name` handlers — an executable or a `http://127.0.0.1:<port>/…` URL — answering `{"actions": [...]}` over JSON, with their own callback prefixes; `[[menu]]` adds plain menu entries. The `/` menu is set from all of these.
 - **i18n and time.** All UI text is embedded in English and Russian (`language = "en" | "ru"`); `timezone` takes an IANA zone or a `±HH:MM` offset, and the IANA database is compiled in.
+- **Telegram Mini App** (with `[mini] enabled = true`). The `/mini` shell and `/mini/api/*` behind `X-Telegram-Init-Data` HMAC-SHA256 plus the operator allowlist, exposed through a `/mini/*`-only Cloudflare Tunnel ingress (see [`mini-app.md`](mini-app.md)).
 
 ## Check and serve
 

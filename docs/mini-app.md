@@ -1,0 +1,145 @@
+# Telegram Mini App
+
+The Bead Parcel Tracker is a Telegram Mini App served by this bridge at
+`/mini/*`: a read-heavy mobile shell with two tabs (`Parcels`, `Lines`) for
+watching bead parcels and their lines. The canonical asks stay in Telegram
+chat, answered through the resurfaced native cards; the Mini App never takes
+over asking. This guide covers the threat model, the `[mini]` settings, the
+Cloudflare Tunnel ingress rule that exposes only `/mini/*`, and the BotFather
+Web App setup. Phase 1.1 ships the shell, the auth gate and
+`GET /mini/api/bootstrap`; parcel reads arrive in later phases.
+
+## Architecture & threat model
+
+```text
+Telegram client -- HTTPS --> cloudflared -- loopback --> yardr-tg /mini/*
+(WebApp, initData)   (/mini/* only)        (tunnel)      (shell + gated API)
+```
+
+`/mini/*` is the bridge's only internet-facing surface: everything else
+(`/v1/*`, `yard.sock`, the whisper queue) stays on loopback or unix sockets.
+Defense in depth, outside in:
+
+1. **Cloudflare edge.** The tunnel ingress exposes only `/mini/*` (below);
+   every other path is rejected at the edge with `404`, so `/v1/*` never
+   leaves the host even if the daemon's listen address is misread.
+2. **Static shell, zero secrets.** `GET /mini` and `GET /mini/` return one
+   self-contained HTML response (embedded template + CSS + JS, one
+   round-trip) holding zero secrets and zero yard data. Only public
+   `mini.*` UI strings are baked in. Every response carries
+   `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+   `Cache-Control: no-store` and a strict `Content-Security-Policy`
+   (`default-src 'none'`, scripts only from `'self'`, inline and
+   `https://telegram.org`, `connect-src 'self'`, `frame-ancestors 'none'`).
+3. **Cryptographic auth gate.** Every `/mini/api/*` request must carry the
+   raw Telegram WebApp `initData` in the `X-Telegram-Init-Data` header
+   (never query params or cookies). The bridge verifies it before touching
+   `yard.sock`, `local_read_url` or the filesystem:
+   - rejects empty bodies, bodies over 8192 bytes, control characters,
+     malformed percent-encoding, empty keys and duplicate keys (no
+     parameter pollution);
+   - checks the 64-hex `hash` against
+     `HMAC_SHA256(key = HMAC_SHA256("WebAppData", botToken), data_check_string)`
+     with a constant-time comparison, excluding `hash` and preserving Bot
+     API 8.0+ `signature`;
+   - requires `auth_date` within the `max_age_seconds` replay window (plus
+     60 s of future skew);
+   - requires `user.id` to equal the paired `bot.user_id`
+     (single-operator allowlist).
+4. **Fail closed.** Any failure answers `403 {"error":"forbidden"}`. No log,
+   error or answer carries a token, hash or raw `initData`, and the raw bot
+   token is never retained past key derivation. With `[mini] enabled = false`
+   (the default), `/mini` and `/mini/*` answer `404 {"error":"not found"}`
+   and `/v1/*` bearer behaviour is unchanged.
+
+## Cloudflare Tunnel ingress (`cloudflared`)
+
+Expose **only** `/mini/*`. With a tunnel hostname pointing at the host (for
+example `mini.example.com`), this `config.yml` forwards `/mini` and
+`/mini/...` to the bridge's loopback listener and answers `404` to
+everything else at the Cloudflare edge — `/v1/*` included:
+
+```yaml
+ingress:
+  - hostname: mini.example.com
+    path: ^/mini(/.*)?$
+    service: http://127.0.0.1:8765
+  - service: http_status:404
+```
+
+Keep the bridge's `[http] listen` on loopback (`127.0.0.1:8765`); the tunnel
+is the only inbound path. The `path` regex must stay anchored (`^...$`) so
+prefixes such as `/mini-evil` do not match, and the `http_status:404`
+catch-all must stay last so no later rule re-opens the tree. Verify from the
+outside after any tunnel change: `GET https://mini.example.com/mini/` serves
+the shell, while `GET https://mini.example.com/v1/...` and
+`GET https://mini.example.com/` return `404`.
+
+This repository documents the rule only: tunnel configs, host services and
+DNS stay out of source, and no real hostname, token, chat ID or
+machine-specific path belongs here.
+
+## BotFather Mini App setup
+
+The Telegram client loads the shell from the tunnel URL over HTTPS. Wire it
+in BotFather once:
+
+1. Open a chat with BotFather and run `/newapp` (or `/myapps` to edit an
+   existing app).
+2. Pick the bridge's bot, then give the app a title, a short description
+   and an icon.
+3. When BotFather asks for the Web App URL, enter the tunnel address of the
+   shell with a trailing slash, for example
+   `https://mini.example.com/mini/`.
+4. Accept the short name BotFather offers (or choose one); the app is then
+   reachable from the bot's profile, its menu button and direct
+   `https://t.me/<bot_username>/<short_name>` links.
+
+No other BotFather setting is needed: authentication is the `initData` the
+Telegram client already signs for every Web App launch, verified as above.
+If the shell shows but API calls fail with `403`, the clock skew between the
+client and the host exceeds the window, or the opener is not the paired
+operator — both fail closed by design.
+
+## `[mini]` settings
+
+```toml
+[mini]
+enabled         = false                        # true serves /mini/* (needs [yardr] home + operator)
+local_read_url  = "http://127.0.0.1:8793"      # loopback read endpoint for later phases
+max_age_seconds = 3600                         # initData replay window, 60..86400
+# forge_base_url = "https://forge.example"     # optional outbound link base
+```
+
+- `enabled` (default `false`) turns the Mini App on. Enabling it requires
+  `[yardr] home` and `[yardr] operator`; otherwise `check` refuses, naming
+  `mini.enabled`.
+- `local_read_url` (default `http://127.0.0.1:8793`) is the loopback HTTP
+  endpoint later phases read parcels through. It must be an `http://`
+  URL on `127.0.0.1`, `::1` or `localhost` with an explicit port and no
+  userinfo, query, fragment or path traversal.
+- `max_age_seconds` (default `3600`, valid `60`–`86400`) bounds how old a
+  signed `auth_date` may be before its `initData` is refused as replayed.
+- `forge_base_url` (default unset) is an optional `http://` or `https://`
+  base for outbound links, without userinfo, query, fragment or control
+  characters.
+
+Unknown `[mini]` keys are reported, never fatal, like every other table.
+See [`configuration.md`](configuration.md) for the full settings reference.
+
+## UX scope & guardrails (Phase 1.1)
+
+- **Two tabs only**: `Parcels` and `Lines`. No third surface, no settings
+  screen, no in-app asking.
+- **Asks stay in chat.** Anything needing the operator's decision is
+  answered in Telegram chat through the resurfaced native cards, not in the
+  Mini App.
+- **Bounded reads.** The App shows open parcels plus parcels landed in the
+  last 24 hours; history beyond that stays in chat and the yard.
+- **Inline `diff --stat` only.** Change previews are stat summaries, never
+  full diffs or file contents.
+- **Dark graphite shell.** `#161718` background; `#4CC38A` marks running,
+  `#D3602F` marks waiting-on-you, `#E5675A` marks fault/held — no other
+  status colours.
+- **Zero toolchain.** Vanilla HTML/CSS/JS plus Telegram's
+  `telegram-web-app.js`; no npm, no bundler, nothing built at deploy time.

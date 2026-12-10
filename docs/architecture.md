@@ -23,6 +23,7 @@ flowchart LR
         commands["commands<br/>[[command]] handlers"]
         media["media<br/>files + transcription"]
         httpapi["httpapi<br/>loopback /v1/*"]
+        mini["mini<br/>/mini/* shell + API"]
         store[("store<br/>SQLite WAL")]
         tgc["tg<br/>Bot API client"]
     end
@@ -31,6 +32,8 @@ flowchart LR
     HOOK["yard hook<br/>http://127.0.0.1/hooks/..."]
     W["whisper-cli<br/>(optional, shared FIFO)"]
     CLI["yardr-tg send / pin / react<br/>and other local clients"]
+    WA["Telegram WebApp client<br/>(initData in header)"]
+    CF["cloudflared tunnel<br/>(/mini/* only, 404 rest)"]
 
     TG <--> tgc
     tgc <--> relay
@@ -45,6 +48,9 @@ flowchart LR
     media --> W
     CLI -- "Bearer secret" --> httpapi
     httpapi --> tgc
+    httpapi --> mini
+    WA -- "HTTPS /mini/*" --> CF
+    CF -- "loopback" --> mini
     relay --- store
     cards --- store
     httpapi --- store
@@ -61,6 +67,7 @@ flowchart LR
 | `internal/commands` | The user's own `[[command]]` handlers (executable or loopback URL) |
 | `internal/media` | Inbound files, outbound path policy, voice transcription through the shared whisper queue |
 | `internal/httpapi` | Loopback `/v1/*` HTTP API for the `yardr` source packs and CLI |
+| `internal/mini` | Telegram Mini App: embedded `/mini` shell and `/mini/api/*` behind `X-Telegram-Init-Data` HMAC-SHA256 plus the operator allowlist |
 | `internal/store` | One pure-Go SQLite database in WAL mode with migrations and TTL GC |
 | `internal/tg` | Bot API client, delivery classifier, Telegram HTML formatting, splitting and Markdown rendering |
 | `internal/yard` | `yard.sock` client, event stream, hook sender, per-bot and card-owner locks |
