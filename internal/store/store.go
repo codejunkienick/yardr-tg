@@ -202,33 +202,35 @@ func (s *Store) ReserveDeliveryIn(ctx context.Context, key, fingerprint, convers
 		return Delivery{}, false, errors.New("store: delivery key and fingerprint are required")
 	}
 	var d Delivery
-	reserved := false
+	var reserved bool
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		saved, err := scanDelivery(tx.QueryRowContext(ctx, `SELECT `+deliveryCols+` FROM deliveries WHERE key = ?`, key))
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			d = Delivery{Key: key, Fingerprint: fingerprint, Status: DeliveryPending, ConversationID: conversationID, CreatedAt: fromMS(ms(now)), UpdatedAt: fromMS(ms(now))}
-			reserved = true
-			_, err = tx.ExecContext(ctx, `INSERT INTO deliveries (`+deliveryCols+`) VALUES (?, ?, ?, NULL, ?, ?, ?)`,
-				key, fingerprint, DeliveryPending, conversationID, ms(now), ms(now))
-			return err
-		case err != nil:
-			return err
-		case saved.Fingerprint != fingerprint:
-			return ErrFingerprintMismatch
-		case saved.Status == DeliveryFailed:
-			saved.Status, saved.Receipt, saved.ConversationID, saved.UpdatedAt = DeliveryPending, "", conversationID, fromMS(ms(now))
-			reserved = true
-			d = saved
-			_, err = tx.ExecContext(ctx, `UPDATE deliveries SET status = ?, receipt = NULL, conversation_id = ?, updated_at = ? WHERE key = ?`,
-				DeliveryPending, conversationID, ms(now), key)
-			return err
-		default:
-			d = saved
-			return nil
-		}
+		var err error
+		d, reserved, err = reserveDelivery(ctx, tx, key, fingerprint, conversationID, now)
+		return err
 	})
 	return d, reserved, err
+}
+
+func reserveDelivery(ctx context.Context, tx *sql.Tx, key, fingerprint, conversationID string, now time.Time) (Delivery, bool, error) {
+	saved, err := scanDelivery(tx.QueryRowContext(ctx, `SELECT `+deliveryCols+` FROM deliveries WHERE key = ?`, key))
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		d := Delivery{Key: key, Fingerprint: fingerprint, Status: DeliveryPending, ConversationID: conversationID, CreatedAt: fromMS(ms(now)), UpdatedAt: fromMS(ms(now))}
+		_, err = tx.ExecContext(ctx, `INSERT INTO deliveries (`+deliveryCols+`) VALUES (?, ?, ?, NULL, ?, ?, ?)`,
+			key, fingerprint, DeliveryPending, conversationID, ms(now), ms(now))
+		return d, true, err
+	case err != nil:
+		return Delivery{}, false, err
+	case saved.Fingerprint != fingerprint:
+		return Delivery{}, false, ErrFingerprintMismatch
+	case saved.Status == DeliveryFailed:
+		saved.Status, saved.Receipt, saved.ConversationID, saved.UpdatedAt = DeliveryPending, "", conversationID, fromMS(ms(now))
+		_, err = tx.ExecContext(ctx, `UPDATE deliveries SET status = ?, receipt = NULL, conversation_id = ?, updated_at = ? WHERE key = ?`,
+			DeliveryPending, conversationID, ms(now), key)
+		return saved, true, err
+	default:
+		return saved, false, nil
+	}
 }
 
 // FinishDelivery records the outcome of a reserved delivery.

@@ -15,13 +15,8 @@ import (
 
 // Quota alerts poll yard.Limits every [yardr.quota] alert_interval and send
 // the operator one Telegram message per provider window per reset cycle once
-// its used percent reaches alert_pct. The deliveries ledger keys each alert,
-// so it goes exactly once across restarts and re-arms when resets_at moves.
-
-// quotaAlertFingerprint is every quota alert's ledger fingerprint: the key
-// already names provider, window and reset, so the body (the percent) stays
-// out of what a retry compares.
-const quotaAlertFingerprint = "quota-alert"
+// its used percent reaches alert_pct. The deliveries ledger deduplicates
+// across restarts and re-arms when resets_at moves to a new cycle.
 
 // defaultAlertInterval is the poll gap when alert_pct is set without one.
 const defaultAlertInterval = 300 * time.Second
@@ -90,8 +85,7 @@ func (s *Service) alertWindows(ctx context.Context, name string, p yard.Provider
 		if w.UsedPercent == nil || *w.UsedPercent < float64(pct) {
 			continue
 		}
-		key := quotaAlertKey(name, w.Label, w.ResetsAt, s.now())
-		_, reserved, err := s.st.ReserveDelivery(ctx, key, quotaAlertFingerprint, s.now())
+		key, reserved, err := s.st.ReserveQuotaAlert(ctx, name, w.Label, w.ResetsAt, s.now())
 		if err != nil {
 			s.log.Warn("hubs: quota alert not reserved", "err", err)
 			continue
@@ -116,16 +110,6 @@ func (s *Service) alertWindows(ctx context.Context, name string, p yard.Provider
 			s.log.Warn("hubs: quota alert outcome not recorded", "err", ferr)
 		}
 	}
-}
-
-// quotaAlertKey names one provider window's reset cycle; without a reset
-// time it falls back to the UTC date, so at most one alert a day.
-func quotaAlertKey(provider, window string, resetsAt *time.Time, now time.Time) string {
-	reset := now.UTC().Format("2006-01-02")
-	if resetsAt != nil && !resetsAt.IsZero() {
-		reset = resetsAt.UTC().Format(time.RFC3339)
-	}
-	return "quota-alert:" + provider + ":" + window + ":" + reset
 }
 
 func (s *Service) quotaAlertText(name string, w yard.LimitWindow) string {

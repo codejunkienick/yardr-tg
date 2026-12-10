@@ -463,6 +463,11 @@ func TestQuotaAlertFiresOncePerResetCycle(t *testing.T) {
 	if sent() != 3 {
 		t.Fatalf("no reset: %d messages", sent())
 	}
+	limits(98, "2026-12-03T00:00:02Z") // the reset range crosses the ledger's date-only key
+	h.s.checkQuotaAlerts(h.ctx())
+	if sent() != 4 {
+		t.Fatalf("dated reset: %d messages", sent())
+	}
 }
 
 func TestViewTextFitsOneMessage(t *testing.T) {
