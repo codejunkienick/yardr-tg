@@ -543,9 +543,29 @@ func TestStatusPin(t *testing.T) {
 	}
 	b.y.Result("GetCrew", `{"name":"clerk","model":"ember","context_pct":55}`)
 	b.y.Events <- event(10, "crew_usage", `{"member":"clerk"}`)
-	testutil.Wait(t, "Ops pin", func() bool { return len(b.called("pinChatMessage")) == 3 })
-	if m := b.called("sendMessage")[4].Body; m["message_thread_id"] != float64(77) || m["text"] != "ember · ctx 55% · 1 ask\n• Ship it?\n/decide" {
-		t.Fatalf("Ops context pin %v", m)
+	// Two crews now share the one root pin: no model, effort or ctx.
+	testutil.Wait(t, "multi-crew pin", func() bool {
+		c := b.called("editMessageText")
+		return len(c) > 0 && c[len(c)-1].Body["text"] == "Idle · 1 ask\n• Ship it?\n/decide"
+	})
+	if n := len(b.called("pinChatMessage")); n != 2 {
+		t.Fatalf("topic got its own pin: %d pins", n)
+	}
+	// Legacy per-topic pins are unpinned, deleted and forgotten.
+	if err := b.st.PutPin(t.Context(), store.Pin{Slot: "~status@t77", MessageID: 99, Generation: 1}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.srv.SweepStatusPins(t.Context(), "~status"); err != nil {
+		t.Fatal(err)
+	}
+	if u := b.called("unpinChatMessage"); len(u) != 1 || u[0].Body["message_id"] != float64(99) || len(b.called("deleteMessage")) != 1 {
+		t.Fatalf("legacy pin not retired: %v", u)
+	}
+	if _, ok, _ := b.st.Pin(t.Context(), "~status@t77"); ok {
+		t.Fatal("legacy pin record kept")
+	}
+	if _, ok, _ := b.st.Pin(t.Context(), "~status"); !ok {
+		t.Fatal("root pin record gone")
 	}
 }
 

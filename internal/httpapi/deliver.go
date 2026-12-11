@@ -700,3 +700,29 @@ func (s *Server) PinTopic(ctx context.Context, slot string, thread int64, text s
 	}
 	return nil
 }
+
+// SweepStatusPins unpins and forgets the legacy per-topic status pins
+// (slot "<slot>@t<thread>"), best effort on the old message itself.
+func (s *Server) SweepStatusPins(ctx context.Context, slot string) error {
+	pins, err := s.st.PinsWithPrefix(ctx, slot+"@t")
+	if err != nil {
+		return err
+	}
+	for _, p := range pins {
+		th, err := strconv.ParseInt(strings.TrimPrefix(p.Slot, slot+"@t"), 10, 64)
+		if err != nil || th <= 0 {
+			continue
+		}
+		r := s.unpin(ctx, slot, th)
+		if !r.Delivered {
+			return errors.New("httpapi: legacy status pin not unpinned: " + r.Reason)
+		}
+		if mid, err := strconv.ParseInt(r.MessageID, 10, 64); err == nil {
+			_ = s.bot.DeleteMessage(ctx, s.cfg.Bot.ChatID, mid)
+		}
+		if err := s.st.DeletePin(ctx, p.Slot); err != nil {
+			return err
+		}
+	}
+	return nil
+}

@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -287,5 +288,58 @@ func TestAwarenessSendVsReactHookGap(t *testing.T) {
 	}
 	if row, ok, _ := tr.st.ReadStateOf(ctx, 70); !ok || row.State != store.ReadDone {
 		t.Fatalf("hook-gap react row = %+v %v, want ReadDone", row, ok)
+	}
+}
+
+// One pin on the chat root however many topics are active; model/effort/ctx
+// show only while a single crew is served.
+func TestStatusPinSingleAggregate(t *testing.T) {
+	for _, c := range []struct{ name, otherCrew, want string }{
+		{"one crew", "c", "m · high · ctx 24% · pending (2)"},
+		{"two crews", "other", "Working · pending (2)"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tr, ctx := newTestRelay(t, true), t.Context()
+			tr.yard.Result("GetCrew", `{"model":"m","config":{"effort":"high"},"context_pct":24}`)
+			if err := tr.st.RecordOnDemandTopic(ctx, 7, "ops", c.otherCrew, tr.now); err != nil {
+				t.Fatal(err)
+			}
+			type shown struct {
+				thread int64
+				text   string
+			}
+			var pins []shown
+			tr.r.EnableStatusPin(func(_ context.Context, slot string, th int64, text string) error {
+				pins = append(pins, shown{th, slot + text})
+				return nil
+			})
+			tr.r.aware.Landed(ctx, Route{Conversation: "1", Crew: "c"}, 0, 60, 10, "one")
+			tr.r.aware.Landed(ctx, Route{Conversation: "1:7", Crew: c.otherCrew, Thread: 7}, 7, 61, 11, "two")
+			tr.r.status.refresh(ctx, nil, true)
+			if want := (shown{0, statusSlot + c.want}); len(pins) != 1 || pins[0] != want {
+				t.Fatalf("pins %v, want %v", pins, want)
+			}
+		})
+	}
+}
+
+// refreshAll retires legacy per-topic pins once, retrying after a failure.
+func TestStatusPinSweepsLegacyOnce(t *testing.T) {
+	tr, ctx := newTestRelay(t, false), t.Context()
+	calls, fail := 0, true
+	tr.r.EnableStatusPin(func(context.Context, string, int64, string) error { return nil },
+		func(_ context.Context, slot string) error {
+			calls++
+			if fail {
+				return errors.New("down")
+			}
+			return nil
+		})
+	tr.r.status.refreshAll(ctx)
+	fail = false
+	tr.r.status.refreshAll(ctx)
+	tr.r.status.refreshAll(ctx)
+	if calls != 2 {
+		t.Fatalf("sweep ran %d times", calls)
 	}
 }

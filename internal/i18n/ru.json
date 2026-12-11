@@ -717,5 +717,7 @@
  "statuspin.asks": "{n} вопр.",
  "statuspin.context": "конт. {pct}%",
  "statuspin.pending": "ожид. ({n})",
- "statuspin.decide": "/decide"
+ "statuspin.decide": "/decide",
+ "statuspin.idle": "Свободно",
+ "statuspin.working": "Работает"
 }

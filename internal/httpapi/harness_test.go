@@ -85,6 +85,7 @@ type bridge struct {
 	st    *store.Store
 	relay *relay.Relay
 	api   *httptest.Server
+	srv   *httpapi.Server
 	done  chan error
 }
 
@@ -180,12 +181,12 @@ crew = "clerk"
 		t.Fatal(err)
 	}
 	if f.status {
-		rel.EnableStatusPin(api.PinTopic)
+		rel.EnableStatusPin(api.PinTopic, api.SweepStatusPins)
 	}
 	if _, err := api.StartMail(ctx, stream); err != nil {
 		t.Fatal(err)
 	}
-	b := &bridge{fakes: f, cfg: cfg, st: st, relay: rel, api: httptest.NewServer(api.Handler()), done: make(chan error, 1)}
+	b := &bridge{fakes: f, cfg: cfg, st: st, relay: rel, srv: api, api: httptest.NewServer(api.Handler()), done: make(chan error, 1)}
 	go func() { _ = stream.Run(ctx) }()
 	go func() { b.done <- rel.Run(ctx) }()
 	t.Cleanup(func() { cancel(); <-b.done; b.api.Close(); st.Close() })

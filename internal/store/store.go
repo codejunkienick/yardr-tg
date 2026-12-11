@@ -596,6 +596,26 @@ func (s *Store) PutPin(ctx context.Context, p Pin, now time.Time) error {
 	return err
 }
 
+// PinsWithPrefix lists the pins whose slot starts with prefix.
+func (s *Store) PinsWithPrefix(ctx context.Context, prefix string) ([]Pin, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT slot, message_id FROM pins WHERE substr(slot, 1, length(?1)) = ?1`, prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Pin
+	for rows.Next() {
+		var p Pin
+		var mid sql.NullInt64
+		if err := rows.Scan(&p.Slot, &mid); err != nil {
+			return nil, err
+		}
+		p.MessageID = mid.Int64
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 // DeletePin forgets a slot.
 func (s *Store) DeletePin(ctx context.Context, slot string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM pins WHERE slot = ?`, slot)

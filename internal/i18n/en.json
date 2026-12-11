@@ -717,5 +717,7 @@
  "statuspin.asks": "{n} ask",
  "statuspin.context": "ctx {pct}%",
  "statuspin.pending": "pending ({n})",
- "statuspin.decide": "/decide"
+ "statuspin.decide": "/decide",
+ "statuspin.idle": "Idle",
+ "statuspin.working": "Working"
 }

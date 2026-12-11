@@ -10,14 +10,17 @@ import (
 	"yardr-tg/internal/yard"
 )
 
-// The status pin: one compact pinned message per topic, edited in place.
-// Line 1 (what the Telegram topbar shows) says what the crew is on, or,
-// idle, which crew/model/effort is bound; open asks add a count and, below
-// line 1, their titles. It consumes turn state from Awareness and runs all
-// refreshes serially on a single worker loop.
+// The status pin: one compact pinned message per chat (the root, General),
+// edited in place; Telegram stacks every topic's pin in the unified header,
+// so topics share it. Line 1 (what the Telegram topbar shows) says what the
+// crews are on, or, idle, which crew/model/effort is bound (one distinct
+// crew across the served routes; with two or more the per-crew segments are
+// omitted); open asks add a count and, below line 1, their titles. It
+// consumes turn state from Awareness and runs all refreshes serially on a
+// single worker loop.
 const (
 	statusSlot     = "~status"               // outside the public slot names, which never contain ~
-	statusDebounce = 1500 * time.Millisecond // one edit per topic per window
+	statusDebounce = 1500 * time.Millisecond // one edit per window
 	statusEvery    = 30 * time.Second        // asks and crew change without a message
 	statusLineMax  = 55
 	statusSnipMax  = 16
@@ -31,43 +34,55 @@ const (
 // chat root).
 type PinFunc func(ctx context.Context, slot string, thread int64, text string) error
 
-// StatusPin keeps every topic's status pin; inactive until EnableStatusPin.
+// SweepFunc unpins and forgets the legacy per-topic pins of slot.
+type SweepFunc func(ctx context.Context, slot string) error
+
+// StatusPin keeps the chat's status pin; inactive until EnableStatusPin.
 type StatusPin struct {
-	r    *Relay
-	yard *yard.Client
-	cat  *i18n.Catalog
-	pin  PinFunc
+	r     *Relay
+	yard  *yard.Client
+	cat   *i18n.Catalog
+	pin   PinFunc
+	sweep SweepFunc
 
 	debounce time.Duration
 	every    time.Duration
 
-	mu      sync.Mutex
-	pending map[int64]bool // thread -> allowed during a draft
-	wake    chan struct{}
+	mu          sync.Mutex
+	pendingWake bool // a Notify is queued
+	duringDraft bool // ... and at least one came from a draft
+	wake        chan struct{}
 
 	// Owned serially by run(ctx).
-	last        map[int64]string
-	lastPending map[int64]int // pending count each pin last showed
+	swept       bool
+	last        string
+	lastPending int // pending count the pin last showed
 	lastAsks    []string
 }
 
 func newStatusPin(r *Relay, y *yard.Client, cat *i18n.Catalog) *StatusPin {
 	return &StatusPin{r: r, yard: y, cat: cat, debounce: statusDebounce, every: statusEvery,
-		pending: map[int64]bool{}, wake: make(chan struct{}, 1), last: map[int64]string{}, lastPending: map[int64]int{}}
+		wake: make(chan struct{}, 1)}
 }
 
-// EnableStatusPin turns the status pin on, pinning through pin. Call it
-// before Run.
-func (r *Relay) EnableStatusPin(pin PinFunc) { r.status.pin = pin }
+// EnableStatusPin turns the status pin on, pinning through pin; sweep (may
+// be nil) retires the legacy per-topic pins. Call it before Run.
+func (r *Relay) EnableStatusPin(pin PinFunc, sweep ...SweepFunc) {
+	r.status.pin = pin
+	if len(sweep) > 0 {
+		r.status.sweep = sweep[0]
+	}
+}
 
-// Notify coalesces a debounced refresh for thread onto the single status
-// pin worker loop. Calls inside the debounce window share one edit.
-func (sp *StatusPin) Notify(thread int64, duringDraft bool) {
+// Notify coalesces a debounced refresh of the chat's status pin onto the
+// single worker loop. Calls inside the debounce window share one edit.
+func (sp *StatusPin) Notify(_ int64, duringDraft bool) {
 	if sp == nil || sp.pin == nil {
 		return
 	}
 	sp.mu.Lock()
-	sp.pending[thread] = sp.pending[thread] || duringDraft
+	sp.pendingWake = true
+	sp.duringDraft = sp.duringDraft || duringDraft
 	sp.mu.Unlock()
 	select {
 	case sp.wake <- struct{}{}:
@@ -75,22 +90,18 @@ func (sp *StatusPin) Notify(thread int64, duringDraft bool) {
 	}
 }
 
-// crewUsage schedules each pin bound to the crew whose usage changed.
+// crewUsage schedules a refresh when a served crew's usage changed.
 func (sp *StatusPin) crewUsage(ctx context.Context, crew string) {
 	if sp.pin == nil {
 		return
 	}
-	routes, err := sp.r.topics.crewRoutes(ctx, crew)
-	if err != nil {
-		return // the periodic refresh will try again
-	}
-	for _, rt := range routes {
-		sp.Notify(rt.Thread, true)
+	if routes, err := sp.r.topics.crewRoutes(ctx, crew); err == nil && len(routes) > 0 {
+		sp.Notify(0, true)
 	}
 }
 
-// run serialises debounced per-thread refreshes and periodic refreshAll
-// ticks in one goroutine until ctx ends.
+// run serialises debounced refreshes and periodic ticks in one goroutine
+// until ctx ends.
 func (sp *StatusPin) run(ctx context.Context) {
 	if sp.pin == nil {
 		return
@@ -125,70 +136,90 @@ func (sp *StatusPin) run(ctx context.Context) {
 
 func (sp *StatusPin) drainPending(ctx context.Context) {
 	sp.mu.Lock()
-	if len(sp.pending) == 0 {
-		sp.mu.Unlock()
-		return
-	}
-	batch := sp.pending
-	sp.pending = map[int64]bool{}
+	queued, duringDraft := sp.pendingWake, sp.duringDraft
+	sp.pendingWake, sp.duringDraft = false, false
 	sp.mu.Unlock()
-	asks := sp.openAsks(ctx)
-	for th, duringDraft := range batch {
-		if ctx.Err() != nil {
-			return
-		}
-		sp.refresh(ctx, th, asks, duringDraft)
+	if queued {
+		sp.refresh(ctx, sp.openAsks(ctx), duringDraft)
 	}
 }
 
+// refreshAll retires legacy per-topic pins (until that succeeds), then
+// reconciles the pin; busy state reconciles a missing or changed pending
+// count here, refresh keeps suppressing the rest during drafts.
 func (sp *StatusPin) refreshAll(ctx context.Context) {
 	sp.r.aware.Expire(sp.r.now())
+	if sp.sweep != nil && !sp.swept {
+		if err := sp.sweep(ctx, statusSlot); err != nil {
+			if ctx.Err() == nil {
+				sp.r.log.Info("relay: legacy status pins not retired", "err", err)
+			}
+		} else {
+			sp.swept = true
+		}
+	}
+	sp.refresh(ctx, sp.openAsks(ctx), false)
+}
+
+// refresh pins the chat's aggregate text unless the pin already shows it.
+func (sp *StatusPin) refresh(ctx context.Context, asks []string, duringDraft bool) {
 	threads := map[int64]bool{0: true}
+	crews := map[string]bool{}
+	if c := sp.r.topics.main().Crew; c != "" {
+		crews[c] = true
+	}
 	if rows, err := sp.r.topics.Served(ctx); err == nil {
 		for _, rt := range rows {
 			threads[rt.Thread] = true
+			if rt.Crew != "" {
+				crews[rt.Crew] = true
+			}
 		}
 	}
 	for _, th := range sp.r.aware.ActiveThreads() {
 		threads[th] = true
 	}
-	asks := sp.openAsks(ctx)
-	// Busy threads reconcile a missing or changed pending count here;
-	// refresh keeps suppressing the rest during drafts.
+	busy, pending := false, 0
+	var snips []string
 	for th := range threads {
-		sp.refresh(ctx, th, asks, false)
-	}
-}
-
-// refresh pins thread's current text unless the pin already shows it.
-func (sp *StatusPin) refresh(ctx context.Context, thread int64, asks []string, duringDraft bool) {
-	busy, snips := sp.r.aware.ThreadState(thread)
-	pending := 0
-	if busy {
-		pending = sp.r.aware.PendingCount(thread)
-		// Startup and periodic ticks reconcile a missing or changed
-		// count; unrelated draft refreshes stay suppressed.
-		if !duringDraft && sp.lastPending[thread] == pending {
-			return
+		b, s := sp.r.aware.ThreadState(th)
+		if b {
+			busy = true
+			pending += sp.r.aware.PendingCount(th)
 		}
+		snips = append(snips, s...)
 	}
-	rt, err := sp.r.topics.route(ctx, thread)
-	if err != nil {
+	// Startup and periodic ticks reconcile a missing or changed count;
+	// unrelated draft refreshes stay suppressed.
+	if busy && !duringDraft && sp.lastPending == pending {
 		return
 	}
-	label, contextPct := sp.crewLabel(ctx, rt.Crew)
+	var label string
+	var contextPct int
+	switch len(crews) {
+	case 1:
+		for c := range crews {
+			label, contextPct = sp.crewLabel(ctx, c)
+		}
+	case 0:
+		label, _ = sp.crewLabel(ctx, "")
+	default: // per-crew model/effort/ctx would mislead
+		label = sp.cat.T("statuspin.idle", nil)
+		if busy {
+			label = sp.cat.T("statuspin.working", nil)
+		}
+	}
 	text := sp.render(label, contextPct, pending, snips, asks)
-	if sp.last[thread] == text {
+	if sp.last == text {
 		return
 	}
-	if err := sp.pin(ctx, statusSlot, thread, text); err != nil {
+	if err := sp.pin(ctx, statusSlot, 0, text); err != nil {
 		if ctx.Err() == nil {
-			sp.r.log.Info("relay: status pin not shown", "thread", thread, "err", err)
+			sp.r.log.Info("relay: status pin not shown", "err", err)
 		}
 		return
 	}
-	sp.last[thread] = text
-	sp.lastPending[thread] = pending // idle pins record 0, re-arming reconcile
+	sp.last, sp.lastPending = text, pending // idle pins record 0, re-arming reconcile
 }
 
 // openAsks is the titles of the person's open asks that match the filter.
