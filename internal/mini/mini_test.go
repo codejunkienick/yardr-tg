@@ -188,7 +188,7 @@ func TestMiniHome(t *testing.T) {
 		Depots: []yard.FlowsDepot{{
 			Name: "yardr-tg", Kind: "git", Travelling: 4,
 			Flows: []yard.FlowsFlow{{
-				Name: "odyssey.default", Source: "store",
+				Name: "example.default", Source: "store",
 				Landings: []yard.FlowLanding{{Bead: "yt-landed", Title: "Landed", LandedAt: t30}},
 				Stages: []yard.FlowsStage{
 					{Stage: "backlog", Human: true, Beads: []yard.FlowBead{
@@ -224,7 +224,7 @@ func TestMiniHome(t *testing.T) {
 		{ID: "ask:yt-ask:13", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-ask", Since: t30.Add(-time.Minute), Default: []int{1}, DefaultAt: &deadline},
 	})
 
-	cfg := config.Config{Yard: "odyssey", Language: "en", Bot: config.Bot{UserID: 7},
+	cfg := config.Config{Yard: "example", Language: "en", Bot: config.Bot{UserID: 7},
 		Mini: config.Mini{Enabled: true, MaxAgeSeconds: 3600}}
 	s, err := New(Options{Config: &cfg, BotToken: testToken, Yard: y.Client(t, "nick"), Now: func() time.Time { return now }})
 	if err != nil {
@@ -298,7 +298,7 @@ func TestMiniLines(t *testing.T) {
 		}}}},
 	}}
 	cards := []yard.Card{{ID: "ask:yt-run:7", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-run", Ask: 7}}
-	got := buildHome("odyssey", board, cards, nil, nil, config.CardFilter{})
+	got := buildHome("example", board, cards, nil, nil, config.CardFilter{})
 	byDepot := map[string]depotLine{}
 	for _, l := range got.Lines {
 		byDepot[l.Depot] = l
@@ -435,7 +435,7 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 
 	var logBuf bytes.Buffer
 	resurf := &fakeResurfacer{}
-	cfg := config.Config{Yard: "odyssey", Language: "en", Bot: config.Bot{UserID: 7},
+	cfg := config.Config{Yard: "example", Language: "en", Bot: config.Bot{UserID: 7},
 		Yardr: config.Yardr{CardFilter: config.CardFilter{CardsExcludeAskers: []string{"other-bot"}}},
 		Mini:  config.Mini{Enabled: true, LocalReadURL: local.URL, MaxAgeSeconds: 3600}}
 	s, err := New(Options{Config: &cfg, BotToken: testToken, Yard: y.Client(t, "nick"), Cards: resurf,
@@ -755,7 +755,7 @@ func TestMiniScreen(t *testing.T) {
 	y := testutil.NewYard(t)
 	y.Result("ListSessions", live)
 	y.Result("SessionScreen", map[string]string{"screen": "\x1b[32mhi\x1b[0m"})
-	cfg := config.Config{Yard: "odyssey", Language: "en", Bot: config.Bot{UserID: 7}, Mini: config.Mini{Enabled: true, MaxAgeSeconds: 3600}}
+	cfg := config.Config{Yard: "example", Language: "en", Bot: config.Bot{UserID: 7}, Mini: config.Mini{Enabled: true, MaxAgeSeconds: 3600}}
 	s, err := New(Options{Config: &cfg, BotToken: testToken, Yard: y.Client(t, "nick"), Now: func() time.Time { return now }})
 	if err != nil {
 		t.Fatal(err)
@@ -818,7 +818,7 @@ func TestMiniETAOrder(t *testing.T) {
 
 func TestMiniBasePath(t *testing.T) {
 	cfg := config.Config{Yard: "fixture-yard", Language: "en", Bot: config.Bot{UserID: 7},
-		Mini: config.Mini{Enabled: true, BasePath: "/odyssey", LocalReadURL: "http://127.0.0.1:8793", MaxAgeSeconds: 3600}}
+		Mini: config.Mini{Enabled: true, BasePath: "/example", LocalReadURL: "http://127.0.0.1:8793", MaxAgeSeconds: 3600}}
 	s, err := New(Options{Config: &cfg, BotToken: testToken, BotUsername: "fixture_bot"})
 	if err != nil {
 		t.Fatal(err)
@@ -828,14 +828,14 @@ func TestMiniBasePath(t *testing.T) {
 		name, path, auth string
 		want             int
 	}{
-		{"shell", "/odyssey", "", 200},
-		{"shell slash", "/odyssey/", "", 200},
+		{"shell", "/example", "", 200},
+		{"shell slash", "/example/", "", 200},
 		{"old shell gone", "/mini", "", 404},
 		{"old shell slash gone", "/mini/", "", 404},
-		{"bootstrap", "/odyssey/api/bootstrap", valid, 200},
-		{"bootstrap unauth", "/odyssey/api/bootstrap", "", 403},
+		{"bootstrap", "/example/api/bootstrap", valid, 200},
+		{"bootstrap unauth", "/example/api/bootstrap", "", 403},
 		{"old bootstrap gone", "/mini/api/bootstrap", valid, 404},
-		{"unknown API", "/odyssey/api/unknown", valid, 404},
+		{"unknown API", "/example/api/unknown", valid, 404},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, r := httptest.NewRecorder(), httptest.NewRequest("GET", tc.path, nil)

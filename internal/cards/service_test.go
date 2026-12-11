@@ -386,7 +386,7 @@ func TestResurface(t *testing.T) {
 func TestCardOwnershipFilters(t *testing.T) {
 	byDepot, byAsker, both, neither := moveCard(), stageAskCard(), askCard(), routineRunCard()
 	byDepot.Topic, byDepot.Depot = "", "render" // the yard's move card shape
-	byAsker.Topic, byAsker.Asker = "odyssey", "secretary"
+	byAsker.Topic, byAsker.Asker = "example", "secretary"
 	both.Topic, both.Asker = "render", "secretary"
 	names, askers := []string{"render"}, []string{"secretary"}
 	for _, tc := range []struct {

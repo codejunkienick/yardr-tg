@@ -108,7 +108,7 @@ operator — both fail closed by design.
 ```toml
 [mini]
 enabled         = false                        # true serves <base_path>/* (needs [yardr] home + operator)
-# base_path    = "/odyssey"                    # mount prefix, default "/mini"
+# base_path    = "/example"                    # mount prefix, default "/mini"
 local_read_url  = "http://127.0.0.1:8793"      # loopback read endpoint for later phases
 max_age_seconds = 3600                         # initData replay window, 60..86400
 # forge_base_url = "https://forge.example"     # optional outbound link base
@@ -117,10 +117,10 @@ max_age_seconds = 3600                         # initData replay window, 60..864
 - `enabled` (default `false`) turns the Mini App on. Enabling it requires
   `[yardr] home` and `[yardr] operator`; otherwise `check` refuses, naming
   `mini.enabled`.
-- `base_path` (default `/mini`, e.g. `/odyssey`) mounts the shell and API
+- `base_path` (default `/mini`, e.g. `/example`) mounts the shell and API
   under another prefix so several yards can share one tunnel hostname
-  (tunnel `path: ^/odyssey(/.*)?$`, BotFather URL
-  `https://mini.example.com/odyssey/`). A trailing slash is trimmed; `/`,
+  (tunnel `path: ^/example(/.*)?$`, BotFather URL
+  `https://mini.example.com/example/`). A trailing slash is trimmed; `/`,
   `/v1` and anything under `/v1/` are refused.
 - `local_read_url` (default `http://127.0.0.1:8793`) is the loopback HTTP
   endpoint later phases read parcels through. It must be an `http://`

@@ -57,7 +57,7 @@ method      = "auto"                         # "auto" (GPU, CPU fallback), "cpu"
 
 [mini]                                      # optional Telegram Mini App (see docs/mini-app.md)
 enabled         = false
-# base_path    = "/odyssey"                 # mount prefix, default "/mini"
+# base_path    = "/example"                 # mount prefix, default "/mini"
 local_read_url  = "http://127.0.0.1:8793"
 max_age_seconds = 3600                        # 60..86400
 # forge_base_url = "https://forge.example"
@@ -97,7 +97,7 @@ Each alert goes exactly once per provider, window and reset time (without a rese
 
 ## Mini App (`[mini]`)
 
-With `enabled = true`, the bridge serves the Telegram Mini App shell at `GET <base_path>` and `GET <base_path>/` and its operator-only API at `<base_path>/api/*`, gated by the `X-Telegram-Init-Data` HMAC check plus the `user.id == bot.user_id` allowlist; with `false` (the default), those paths answer `404`. Enabling it needs `[yardr] home` + `operator`. `base_path` (default `/mini`, e.g. `/odyssey`) mounts the shell and API under another prefix so several yards can share one tunnel hostname; it must be a `/`-led path of `[A-Za-z0-9._-]` segments and must not be `/v1` or under it. `local_read_url` (default `http://127.0.0.1:8793`) must be a loopback `http://` URL with an explicit port and no userinfo, query, fragment or traversal; `max_age_seconds` (default `3600`, valid `60`–`86400`) bounds the `initData` replay window; `forge_base_url` (default unset) is an optional `http://`/`https://` link base without userinfo, query, fragment or control characters. The tunnel rule, BotFather setup and threat model live in [`mini-app.md`](mini-app.md).
+With `enabled = true`, the bridge serves the Telegram Mini App shell at `GET <base_path>` and `GET <base_path>/` and its operator-only API at `<base_path>/api/*`, gated by the `X-Telegram-Init-Data` HMAC check plus the `user.id == bot.user_id` allowlist; with `false` (the default), those paths answer `404`. Enabling it needs `[yardr] home` + `operator`. `base_path` (default `/mini`, e.g. `/example`) mounts the shell and API under another prefix so several yards can share one tunnel hostname; it must be a `/`-led path of `[A-Za-z0-9._-]` segments and must not be `/v1` or under it. `local_read_url` (default `http://127.0.0.1:8793`) must be a loopback `http://` URL with an explicit port and no userinfo, query, fragment or traversal; `max_age_seconds` (default `3600`, valid `60`–`86400`) bounds the `initData` replay window; `forge_base_url` (default unset) is an optional `http://`/`https://` link base without userinfo, query, fragment or control characters. The tunnel rule, BotFather setup and threat model live in [`mini-app.md`](mini-app.md).
 
 ## Feature reference
 

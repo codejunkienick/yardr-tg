@@ -82,8 +82,8 @@ func TestMissingTranslationFallsBackPerKey(t *testing.T) {
 
 func TestFormatNamedPlaceholders(t *testing.T) {
 	c := MustFor(English)
-	got, err := c.Format("decide.card.heading", map[string]any{"yard": "odyssey", "bead": "b-1", "n": 3})
-	if err != nil || got != "odyssey · b-1 · ask #3" {
+	got, err := c.Format("decide.card.heading", map[string]any{"yard": "example", "bead": "b-1", "n": 3})
+	if err != nil || got != "example · b-1 · ask #3" {
 		t.Fatalf("got %q, %v", got, err)
 	}
 	if _, err := c.Format("no.such.key", nil); err == nil || !strings.Contains(err.Error(), "no.such.key") {

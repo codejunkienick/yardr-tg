@@ -26,7 +26,7 @@ func TestMatchesDepotFallback(t *testing.T) {
 		{"preview exclude", preview, exclude, false},
 		{"move exclude", move, exclude, false},
 		{"preview open filter", preview, config.CardFilter{}, true},
-		{"preview other depot", Card{Kind: CardKindPreview, Depot: "odyssey", Asker: "yardmaster"}, include, false},
+		{"preview other depot", Card{Kind: CardKindPreview, Depot: "example", Asker: "yardmaster"}, include, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := tc.card.Matches(tc.filter); got != tc.want {

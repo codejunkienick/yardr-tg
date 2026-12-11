@@ -211,8 +211,8 @@ func TestMiniSettings(t *testing.T) {
 		{"forge_base_url = 'https://host/?'", "forge_base_url"},
 		{"base_path = '/'", "base_path"},
 		{"base_path = ''", "base_path"},
-		{"base_path = 'odyssey'", "base_path"},
-		{"base_path = '/odyssey//'", "base_path"},
+		{"base_path = 'example'", "base_path"},
+		{"base_path = '/example//'", "base_path"},
 		{"base_path = '/a/../b'", "base_path"},
 		{"base_path = '/mini?x'", "base_path"},
 		{"base_path = '/v1'", "base_path"},
@@ -221,7 +221,7 @@ func TestMiniSettings(t *testing.T) {
 		refuse(t, set("[mini]\n"+tc.settings), "mini."+tc.key)
 	}
 	for _, tc := range []struct{ in, want string }{
-		{"/odyssey/", "/odyssey"},
+		{"/example/", "/example"},
 		{"/a/b", "/a/b"},
 	} {
 		if got := mustParse(t, set("[mini]\nbase_path = '"+tc.in+"'")).Mini.BasePath; got != tc.want {

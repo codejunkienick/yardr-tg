@@ -574,9 +574,9 @@ func TestStatusPinFiltersOpenAsks(t *testing.T) {
 		f.status = true
 		f.yardSettings = "cards_depots = ['render']\ncards_askers = ['secretary']"
 		f.y.Result("Cards", `[
-			{"title":"Other bridge", "topic":"odyssey", "asker":"yardmaster"},
+			{"title":"Other bridge", "topic":"example", "asker":"yardmaster"},
 			{"title":"By depot", "topic":"render"},
-			{"title":"By asker", "topic":"odyssey", "asker":"secretary"}
+			{"title":"By asker", "topic":"example", "asker":"secretary"}
 		]`)
 	})
 	testutil.Wait(t, "filtered pin", func() bool { return len(b.called("pinChatMessage")) == 1 })
