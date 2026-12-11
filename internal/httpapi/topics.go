@@ -11,6 +11,28 @@ import (
 	"yardr-tg/internal/tg"
 )
 
+// apiTopic is /v1/topic: action picks create, edit, close, reopen or delete,
+// each as its /v1/topic-<action> route.
+func (s *Server) apiTopic(ctx context.Context, req request, key string) (any, error) {
+	action, err := req.str("action")
+	if err != nil {
+		return nil, err
+	}
+	switch action {
+	case "create":
+		return s.apiTopicCreate(ctx, req, key)
+	case "edit":
+		return s.apiTopicEdit(ctx, req, key)
+	case "close":
+		return s.apiTopicClose(ctx, req, key)
+	case "reopen":
+		return s.apiTopicReopen(ctx, req, key)
+	case "delete":
+		return s.apiTopicDelete(ctx, req, key)
+	}
+	return nil, refuse("action must be create, edit, close, reopen or delete")
+}
+
 func (s *Server) apiTopicCreate(ctx context.Context, req request, _ string) (any, error) {
 	name, err := req.str("name")
 	if err != nil {

@@ -74,10 +74,11 @@ yardr-tg react --settings "$S" --reaction done
 | Route | Method |
 | --- | --- |
 | `/v1/health` | `GET` — `{"ok", "bot", "last_poll_ok"}`, no auth |
-| `/v1/send`, `/v1/tell` | `POST` |
+| `/v1/send` (a non-empty `rich_message` sends as `/v1/rich`), `/v1/tell` | `POST` |
+| `/v1/widget` (a `message_id` updates as `/v1/widget/data`) | `POST` |
 | `/v1/checklist`, `/v1/checklist-edit` | `POST` |
 | `/v1/carousel` | `POST` |
-| `/v1/topic-create`, `/v1/topic-delete` | `POST` |
+| `/v1/topic` (`action`: create, edit, close, reopen, delete), `/v1/topic-*` aliases | `POST` |
 | `/v1/posted`, `/v1/read` | `GET` or `POST` |
 | `/v1/react`, `/v1/pin`, `/v1/unpin` | `POST` |
 | `/v1/ask-close`, `/v1/card`, `/v1/run-ask`, `/v1/ask-card`, `/v1/siding-card` | `POST` |
@@ -100,7 +101,7 @@ It deletes the served dynamic topic and its Telegram messages and returns
 `{"deleted":true,"thread_id":77}`. Configured topics and the main
 conversation are outside this route's scope.
 
-The `yardr-tg init` connector template ships both calls under `calls:`
+The `yardr-tg init` connector template ships one `topic` call (`action`) under `calls:`
 (see `renderSourceDeclaration` in `cmd/yardr-tg/init_assets.go`).
 
 ### In-place replacement on `/v1/send`

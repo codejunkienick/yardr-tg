@@ -11,7 +11,15 @@ import (
 
 // apiWidget is /v1/widget: a widget message to the paired chat, or one of
 // its topics, straight to Bot API sendWidget; the html is size-checked first.
-func (s *Server) apiWidget(ctx context.Context, req request, _ string) (any, error) {
+// With a message_id it updates that widget's data instead, as /v1/widget/data.
+func (s *Server) apiWidget(ctx context.Context, req request, key string) (any, error) {
+	mid, err := req.positive("message_id")
+	if err != nil {
+		return nil, err
+	}
+	if mid > 0 {
+		return s.apiWidgetData(ctx, req, key)
+	}
 	html, err := req.str("html")
 	if err != nil || html == "" {
 		return nil, refuse("html is required")

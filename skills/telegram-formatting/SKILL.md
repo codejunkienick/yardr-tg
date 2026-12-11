@@ -42,17 +42,17 @@ yardr call <source> send text="$(cat body.html)" format=html topic=<name> --json
 
 ## Rich messages
 
-Send Bot API rich content (tables, collapsible sections, inline media) through `rich`:
+Send Bot API rich content (tables, collapsible sections, inline media) through `send` with `rich_message`:
 
 ```sh
-yardr call <source> rich rich_message='{"markdown": "# Title\n\n- one\n- two"}' --json
-yardr call <source> rich rich_message='{"html": "<b>Done</b><details><summary>log</summary>...</details>"}' --json
+yardr call <source> send rich_message='{"markdown": "# Title\n\n- one\n- two"}' --json
+yardr call <source> send rich_message='{"html": "<b>Done</b><details><summary>log</summary>...</details>"}' --json
 ```
 
 Local files ride along as named uploads referenced with `attach://`, then shown inline:
 
 ```sh
-yardr call <source> rich \
+yardr call <source> send \
   rich_message='{"media": [{"id": "shot", "media": {"type": "photo", "media": "attach://shot"}}], "markdown": "![shot](tg://photo?id=shot)"}' \
   attachments='{"shot": "/abs/path/shot.png"}' --json
 ```
@@ -68,24 +68,24 @@ yardr call <source> rich \
 yardr call <source> send text="Shipped" effect=fire --json
 ```
 
-- `effect` is `fire`, `party`/`confetti`, `heart`, `thumbs_up`/`like`, `thumbs_down`/`dislike`, `poop`, or a raw numeric Telegram effect id. Also accepted on `rich` and `poll`.
+- `effect` is `fire`, `party`/`confetti`, `heart`, `thumbs_up`/`like`, `thumbs_down`/`dislike`, `poop`, or a raw numeric Telegram effect id. Also accepted with `rich_message` and on `poll`.
 - Effects land in private chats only, need a text message (no attachments on `send`), and must be omitted on edits (`replace_message_id`).
 
 ## Dynamic topics
 
 ```sh
-yardr call <source> topic_create name="Build 42" --json
-yardr call <source> topic_delete topic="Build 42" --json
-yardr call <source> topic_edit topic="Build 42" name="Build 42 ✅" --json
-yardr call <source> topic_close topic="Build 42" --json
-yardr call <source> topic_reopen topic="Build 42" --json
+yardr call <source> topic action=create name="Build 42" --json
+yardr call <source> topic action=delete topic="Build 42" --json
+yardr call <source> topic action=edit topic="Build 42" name="Build 42 ✅" --json
+yardr call <source> topic action=close topic="Build 42" --json
+yardr call <source> topic action=reopen topic="Build 42" --json
 yardr call <source> topic_icons --json
 ```
 
-- `topic_create` takes `name` (1–128 chars) plus optional `icon_color` (RGB int), `icon_custom_emoji_id` and `crew`; it returns `thread_id` and `conversation` — use `conversation` for replies.
-- `topic_delete` takes exactly one of `topic`, `thread_id` or `conversation`, and deletes served dynamic topics only (never configured topics or the main chat).
-- `topic_edit` takes exactly one of `topic`, `thread_id` or `conversation` plus `name` (1–128 chars) and/or `icon_custom_emoji_id`; served dynamic topics only.
-- `topic_close` / `topic_reopen` take exactly one of `topic`, `thread_id` or `conversation` (served dynamic topics only) and return `closed` / `reopened` with `thread_id`.
+- `topic action=create` takes `name` (1–128 chars) plus optional `icon_color` (RGB int), `icon_custom_emoji_id` and `crew`; it returns `thread_id` and `conversation` — use `conversation` for replies.
+- `topic action=delete` takes exactly one of `topic`, `thread_id` or `conversation`, and deletes served dynamic topics only (never configured topics or the main chat).
+- `topic action=edit` takes exactly one of `topic`, `thread_id` or `conversation` plus `name` (1–128 chars) and/or `icon_custom_emoji_id`; served dynamic topics only.
+- `topic action=close` / `action=reopen` take exactly one of `topic`, `thread_id` or `conversation` (served dynamic topics only) and return `closed` / `reopened` with `thread_id`.
 - `topic_icons` lists Telegram's free icon stickers as `icons: [{emoji, custom_emoji_id}]`; pass a `custom_emoji_id` as `icon_custom_emoji_id`.
 
 ## Polls

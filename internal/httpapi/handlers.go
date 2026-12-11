@@ -112,6 +112,14 @@ var allowedTagRE = regexp.MustCompile(`</?(?:b|strong|i|em|u|s|code|pre|a|blockq
 
 // apiSend is POST /v1/send: one message, file or album through the ledger.
 func (s *Server) apiSend(ctx context.Context, req request, keyHeader string) (any, error) {
+	if rm := req["rich_message"]; rm != nil && rm != "" {
+		return s.apiRich(ctx, req, keyHeader)
+	}
+	for _, opt := range []string{"message_thread_id", "protect_content"} {
+		if req[opt] != nil {
+			return nil, refuse("%s needs rich_message", opt)
+		}
+	}
 	if req["text"] == nil && req["format"] == "markdown" {
 		return nil, refuse("markdown text must be a string")
 	}
