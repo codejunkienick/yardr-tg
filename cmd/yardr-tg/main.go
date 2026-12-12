@@ -251,8 +251,10 @@ func build(ctx context.Context, cfg *config.Config, token, secret, hookSecret, h
 	if d.cards != nil {
 		resurfacer = d.cards
 	}
+	bot := d.bot // owns the token; the Mini App matches screens through it without a copy.
 	miniApp, err := mini.New(mini.Options{Config: cfg, BotToken: token, BotUsername: me.Username,
-		Yard: d.yard, Stream: d.stream, Cards: resurfacer, Log: log})
+		Yard: d.yard, Stream: d.stream, Cards: resurfacer, Log: log,
+		HasSecret: func(s string) bool { return config.HasSecret(s, bot.Token) }})
 	if err != nil {
 		return fail(err)
 	}

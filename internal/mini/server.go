@@ -45,11 +45,14 @@ type Options struct {
 	Config      *config.Config
 	BotToken    string
 	BotUsername string
-	Yard        *yard.Client
-	Stream      *yard.Stream
-	Cards       CardResurfacer
-	Log         *slog.Logger
-	Now         func() time.Time
+	// HasSecret matches credential-bearing screen text. It is owned by the
+	// bot-token holder; nil scans without the token.
+	HasSecret func(string) bool
+	Yard      *yard.Client
+	Stream    *yard.Stream
+	Cards     CardResurfacer
+	Log       *slog.Logger
+	Now       func() time.Time
 }
 
 type bootstrap struct {
@@ -65,7 +68,7 @@ type Server struct {
 	cfg            *config.Config
 	base           string
 	key            [sha256.Size]byte
-	botToken       string
+	hasSecret      func(string) bool
 	userID         int64
 	maxAge         time.Duration
 	yardName       string
@@ -131,11 +134,15 @@ func New(o Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	hasSecret := o.HasSecret
+	if hasSecret == nil {
+		hasSecret = func(s string) bool { return config.HasSecret(s, "") }
+	}
 	return &Server{
 		cfg:            cfg,
 		base:           base,
 		key:            deriveKey(o.BotToken),
-		botToken:       o.BotToken,
+		hasSecret:      hasSecret,
 		userID:         cfg.Bot.UserID,
 		maxAge:         time.Duration(cfg.Mini.MaxAgeSeconds) * time.Second,
 		yardName:       cfg.Yard,

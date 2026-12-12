@@ -85,7 +85,7 @@ func (s *Server) handleScreen(w http.ResponseWriter, r *http.Request, id string)
 		Session: best.ID,
 		Stage:   best.Stage,
 		Model:   best.Model,
-		Lines:   screenTail(screen, s.botToken),
+		Lines:   screenTail(screen, s.hasSecret),
 	})
 }
 
@@ -109,10 +109,10 @@ func (s *Server) handleInterrupt(w http.ResponseWriter, r *http.Request, id stri
 
 // screenTail strips a styled session screen to plain text: ANSI CSI/OSC
 // sequences and other controls go, \n and \t stay, \r breaks a line. Any
-// screen carrying a credential or botToken is suppressed before clipping.
+// screen the secret matcher flags is suppressed before clipping.
 // Otherwise the answer is the last screenLines lines trimmed of trailing
 // blanks, capped at screenBytes on a UTF-8 boundary.
-func screenTail(screen, botToken string) string {
+func screenTail(screen string, hasSecret func(string) bool) string {
 	stripped := config.StripANSI(screen)
 	var b strings.Builder
 	b.Grow(len(stripped))
@@ -141,7 +141,11 @@ func screenTail(screen, botToken string) string {
 		}
 	}
 	plain := b.String()
-	if config.HasSecret(plain, botToken) {
+	match := hasSecret
+	if match == nil {
+		match = func(s string) bool { return config.HasSecret(s, "") }
+	}
+	if match(plain) {
 		return ""
 	}
 	lines := strings.Split(plain, "\n")

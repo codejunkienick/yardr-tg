@@ -838,6 +838,7 @@ func TestMiniScreen(t *testing.T) {
 		lines[i] = "line-" + strconv.Itoa(i+1)
 	}
 	many, want40 := strings.Join(lines, "\n")+"\n", strings.Join(lines[5:], "\n")
+	match := func(s string) bool { return config.HasSecret(s, testToken) }
 	for _, tc := range []struct{ name, in, want string }{
 		{"csi", "\x1b[1;32mok\x1b[0m", "ok"},
 		{"osc_bel", "\x1b]0;title\x07out", "out"},
@@ -857,7 +858,7 @@ func TestMiniScreen(t *testing.T) {
 		{"secret_preclip", "API_KEY=leaked\n" + many, ""},
 	} {
 		t.Run("tail/"+tc.name, func(t *testing.T) {
-			if got := screenTail(tc.in, testToken); got != tc.want {
+			if got := screenTail(tc.in, match); got != tc.want {
 				t.Fatalf("got %q want %q", got, tc.want)
 			}
 		})
@@ -903,6 +904,24 @@ func TestMiniScreen(t *testing.T) {
 	}
 	if ss := y.Called("SessionScreen"); len(ss) != 1 || ss[0].Body["session"] != "s9" {
 		t.Fatalf("screen call: %+v", ss)
+	}
+	// Without a matcher the Server keeps no token: a token-bearing screen stays visible.
+	y.Result("SessionScreen", map[string]string{"screen": "leak " + testToken})
+	wTok := req("GET", "/mini/api/beads/yt-run/screen", hdr)
+	var tok screenResponse
+	if wTok.Code != 200 || json.Unmarshal(wTok.Body.Bytes(), &tok) != nil || tok.Lines == "" {
+		t.Fatalf("unmatched token must stay visible: %+v", tok)
+	}
+	// An injected matcher drives endpoint scrubbing instead of any stored token.
+	s2, err := New(Options{Config: &cfg, BotToken: testToken, Yard: y.Client(t, "nick"), HasSecret: func(s string) bool { return strings.Contains(s, "MARK") }, Now: func() time.Time { return now }})
+	must0(t, err)
+	y.Result("SessionScreen", map[string]string{"screen": "leak MARK"})
+	w2, r2 := httptest.NewRecorder(), httptest.NewRequest("GET", "/mini/api/beads/yt-run/screen", nil)
+	r2.Header.Set(initDataHeader, hdr)
+	s2.ServeHTTP(w2, r2)
+	var got2 screenResponse
+	if w2.Code != 200 || json.Unmarshal(w2.Body.Bytes(), &got2) != nil || got2.Lines != "" {
+		t.Fatalf("matcher screen: code=%d %+v", w2.Code, got2)
 	}
 
 	beforeY := y.Len()
