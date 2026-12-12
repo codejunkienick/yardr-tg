@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"net"
@@ -218,7 +219,7 @@ func (c *Config) validateYardr(home string) error {
 			if !printable(sc.Label, 32) {
 				return fail("%s label must be 1-32 printable characters", entry)
 			}
-			if sc.Timeout = defInt(sc.Timeout, 60); sc.Timeout < 10 || sc.Timeout > 120 {
+			if sc.Timeout < 10 || sc.Timeout > 120 {
 				return fail("%s timeout must be an integer from 10 to 120", entry)
 			}
 			if err := validatePicks(sc.Picks, entry+" picks"); err != nil {
@@ -363,7 +364,7 @@ func (c *Config) validateCommands(home string) error {
 			t := true
 			cmd.Menu = &t
 		}
-		if cmd.Timeout = defInt(cmd.Timeout, 10); cmd.Timeout < 1 || cmd.Timeout > 3600 {
+		if cmd.Timeout < 1 || cmd.Timeout > 3600 {
 			return fail("%s timeout must be an integer from 1 to 3600", label)
 		}
 		if (cmd.Handler == "") == (cmd.URL == "") {
@@ -377,7 +378,7 @@ func (c *Config) validateCommands(home string) error {
 		} else if m := handlerURLRE.FindStringSubmatch(cmd.URL); m == nil || !validPort(m[2]) {
 			return fail("%s url must be http://127.0.0.1:<port>/<path> or http://[::1]:<port>/<path>", label)
 		}
-		if cmd.CallbackPrefix = def(cmd.CallbackPrefix, cmd.Name+":"); !prefixRE.MatchString(cmd.CallbackPrefix) {
+		if cmd.CallbackPrefix = cmp.Or(cmd.CallbackPrefix, cmd.Name+":"); !prefixRE.MatchString(cmd.CallbackPrefix) {
 			return fail("%s callback_prefix must be 1-64 printable ASCII characters, no spaces", label)
 		}
 		for _, other := range c.Commands[:i] {
@@ -424,7 +425,7 @@ func (c *Config) validateTopics() error {
 			return fail("topic entry %d: name repeats topic entry %d (names differ in more than case)", i+1, prev)
 		}
 		seen[fold] = i + 1
-		if t.Crew = def(t.Crew, c.Crew); !ValidCrewName(t.Crew) {
+		if t.Crew = cmp.Or(t.Crew, c.Crew); !ValidCrewName(t.Crew) {
 			return fail("topic entry %d: crew is missing or malformed", i+1)
 		}
 	}

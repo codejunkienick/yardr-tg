@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -391,10 +392,41 @@ func Parse(raw []byte, path, home string) (*Config, error) {
 		}
 		c.Unknown = append(c.Unknown, k)
 	}
+	slices.Sort(c.Unknown)
+	c.applyArrayDefaults(raw)
 	if err := c.validate(home); err != nil {
 		return nil, err
 	}
 	return c, nil
+}
+
+// applyArrayDefaults fills omitted timeouts inside TOML arrays of tables so
+// an explicit timeout = 0 is still rejected by validate.
+func (c *Config) applyArrayDefaults(raw []byte) {
+	if len(c.Yardr.SwitchCrews) == 0 && len(c.Commands) == 0 {
+		return
+	}
+	var opt struct {
+		Yardr struct {
+			SwitchCrews []struct {
+				Timeout *int `toml:"timeout"`
+			} `toml:"switch_crews"`
+		} `toml:"yardr"`
+		Commands []struct {
+			Timeout *int `toml:"timeout"`
+		} `toml:"command"`
+	}
+	_, _ = toml.Decode(string(raw), &opt)
+	for i := range c.Yardr.SwitchCrews {
+		if i < len(opt.Yardr.SwitchCrews) && opt.Yardr.SwitchCrews[i].Timeout == nil {
+			c.Yardr.SwitchCrews[i].Timeout = 60
+		}
+	}
+	for i := range c.Commands {
+		if i < len(opt.Commands) && opt.Commands[i].Timeout == nil {
+			c.Commands[i].Timeout = 10
+		}
+	}
 }
 
 // defaults pre-fills every optional scalar outside a table array, so an
@@ -564,20 +596,69 @@ func (c *Config) validateHTTP() error {
 		}
 		c.HTTP.Listen = net.JoinHostPort("127.0.0.1", strconv.Itoa(c.Port))
 	}
-	host, port, err := net.SplitHostPort(c.HTTP.Listen)
-	if err != nil {
+	addr, ok := ParseLoopbackAddr(c.HTTP.Listen)
+	if !ok || addr.Kind != LoopbackNumeric {
 		return fail("http.listen must be <loopback address>:<port>")
 	}
-	ip := net.ParseIP(host)
-	n, perr := strconv.Atoi(port)
-	if ip == nil || !ip.IsLoopback() || perr != nil || n < 1 || n > 65535 {
-		return fail("http.listen must be <loopback address>:<port>")
-	}
-	if c.Port != 0 && n != c.Port {
+	if c.Port != 0 && addr.Port != c.Port {
 		return fail("http.listen and the legacy port name different ports")
 	}
-	c.Port = n
+	c.Port = addr.Port
 	return nil
+}
+
+// LoopbackKind classifies the host part of a parsed loopback or local bind address.
+type LoopbackKind int
+
+const (
+	LoopbackNumeric   LoopbackKind = iota // explicit numeric loopback IP (127.0.0.1, ::1, 127.x.y.z)
+	LoopbackWildcard                      // bind-all address ("", 0.0.0.0, ::), normalized to 127.0.0.1 or ::1
+	LoopbackLocalhost                     // literal "localhost", normalized to 127.0.0.1
+)
+
+// LoopbackAddr is a parsed and normalized loopback host:port address.
+type LoopbackAddr struct {
+	Host      string
+	Port      int
+	Kind      LoopbackKind
+	Canonical bool // true when Host is 127.0.0.1 or ::1
+}
+
+// Addr formats the normalized host and port as host:port.
+func (a LoopbackAddr) Addr() string { return net.JoinHostPort(a.Host, strconv.Itoa(a.Port)) }
+
+// ParseLoopbackAddr parses a host:port string referring to a loopback or local
+// bind address. Wildcard binds ("", "0.0.0.0", "::") and "localhost" are
+// normalized to 127.0.0.1 or ::1 and distinguished via Kind.
+func ParseLoopbackAddr(raw string) (LoopbackAddr, bool) {
+	host, portStr, err := net.SplitHostPort(raw)
+	if err != nil {
+		return LoopbackAddr{}, false
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return LoopbackAddr{}, false
+	}
+	switch {
+	case strings.EqualFold(host, "localhost"):
+		return LoopbackAddr{Host: "127.0.0.1", Port: port, Kind: LoopbackLocalhost, Canonical: true}, true
+	case host == "" || host == "0.0.0.0":
+		return LoopbackAddr{Host: "127.0.0.1", Port: port, Kind: LoopbackWildcard, Canonical: true}, true
+	case host == "::":
+		return LoopbackAddr{Host: "::1", Port: port, Kind: LoopbackWildcard, Canonical: true}, true
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return LoopbackAddr{}, false
+	}
+	switch {
+	case ip.Equal(net.IPv4(127, 0, 0, 1)):
+		return LoopbackAddr{Host: "127.0.0.1", Port: port, Kind: LoopbackNumeric, Canonical: true}, true
+	case ip.Equal(net.IPv6loopback):
+		return LoopbackAddr{Host: "::1", Port: port, Kind: LoopbackNumeric, Canonical: true}, true
+	default:
+		return LoopbackAddr{Host: ip.String(), Port: port, Kind: LoopbackNumeric, Canonical: false}, true
+	}
 }
 
 // ParseTimezone resolves an IANA zone name or a ±HH:MM offset; a missing
@@ -658,20 +739,6 @@ func pathSetting(value, what, home string, required bool) (string, error) {
 		return "", fail("%s must be an absolute, normalized path of letters, digits and ._@+-", what)
 	}
 	return p, nil
-}
-
-func def(v, fallback string) string {
-	if v == "" {
-		return fallback
-	}
-	return v
-}
-
-func defInt(v, fallback int) int {
-	if v == 0 {
-		return fallback
-	}
-	return v
 }
 
 func textOK(v string, limit int) bool {

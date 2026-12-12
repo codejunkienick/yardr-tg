@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -48,7 +49,7 @@ func mailParts(cat *i18n.Catalog, l letter) []string {
 				names = append(names[:5], strings.TrimSpace(cat.T("mail.files_more", map[string]any{"rest": len(l.files) - 5})))
 				break
 			}
-			names = append(names, cmpOr(f.Name, cat.T("mail.file", nil)))
+			names = append(names, cmp.Or(f.Name, cat.T("mail.file", nil)))
 		}
 		files = "\n" + cat.T("mail.files", map[string]any{"names": strings.Join(names, ", ")})
 	}
@@ -69,13 +70,6 @@ func mailParts(cat *i18n.Catalog, l letter) []string {
 		}
 	}
 	return out
-}
-
-func cmpOr(v, fallback string) string {
-	if v == "" {
-		return fallback
-	}
-	return v
 }
 
 // splitUnits cuts text into pieces of at most room UTF-16 units, at a line

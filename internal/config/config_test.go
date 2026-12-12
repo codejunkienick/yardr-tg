@@ -358,9 +358,38 @@ newer = "x"
 [yardr.pinned_bar]
 interval = 9999
 `)
-	want := []string{"future_key", "bot2", "bot2.x", "yardr.newer"}
+	want := []string{"bot2", "bot2.x", "future_key", "yardr.newer"}
 	if strings.Join(c.Unknown, ",") != strings.Join(want, ",") {
 		t.Fatalf("unknown %v, want %v", c.Unknown, want)
+	}
+}
+
+func TestParseLoopbackAddr(t *testing.T) {
+	cases := []struct {
+		in        string
+		wantOK    bool
+		wantAddr  string
+		wantKind  LoopbackKind
+		wantCanon bool
+	}{
+		{"127.0.0.1:8765", true, "127.0.0.1:8765", LoopbackNumeric, true},
+		{"[::1]:8765", true, "[::1]:8765", LoopbackNumeric, true},
+		{"127.0.0.2:8765", true, "127.0.0.2:8765", LoopbackNumeric, false},
+		{":8790", true, "127.0.0.1:8790", LoopbackWildcard, true},
+		{"0.0.0.0:8790", true, "127.0.0.1:8790", LoopbackWildcard, true},
+		{"[::]:8790", true, "[::1]:8790", LoopbackWildcard, true},
+		{"LocalHost:8790", true, "127.0.0.1:8790", LoopbackLocalhost, true},
+		{"10.0.0.1:8790", false, "", 0, false},
+		{"127.0.0.1:0", false, "", 0, false},
+		{"127.0.0.1:70000", false, "", 0, false},
+		{"example.com:80", false, "", 0, false},
+	}
+	for _, tc := range cases {
+		got, ok := ParseLoopbackAddr(tc.in)
+		if ok != tc.wantOK || (ok && (got.Addr() != tc.wantAddr || got.Kind != tc.wantKind || got.Canonical != tc.wantCanon)) {
+			t.Errorf("ParseLoopbackAddr(%q) = (%+v, %v), want (%s, %v, %v, %v)",
+				tc.in, got, ok, tc.wantAddr, tc.wantKind, tc.wantCanon, tc.wantOK)
+		}
 	}
 }
 
@@ -472,6 +501,25 @@ label = "B"
 kind = "k"
 model = "n"
 args = []`), "id must be a distinct"},
+		{set(`[yardr]
+home = "/y"
+operator = "op"
+cards = false
+[[yardr.switch_crews]]
+crew = "builder"
+label = "Builder"
+timeout = 0
+[[yardr.switch_crews.picks]]
+id = "a"
+label = "A"
+kind = "k"
+model = "m"
+args = []`), "[[yardr.switch_crews]] entry 1 timeout"},
+		{set(`[[command]]
+name = "go"
+description = "x"
+url = "http://127.0.0.1:1/x"
+timeout = 0`), "command entry 1 (go) timeout"},
 		{set(`[[command]]
 name = "start"
 description = "x"

@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -227,7 +228,7 @@ func Parse(cfg *config.Config, raw []byte, kind string) ([]Action, error) {
 			}
 		}
 		for k := range it {
-			if !contains(keys[0], k) && !contains(keys[1], k) {
+			if !slices.Contains(keys[0], k) && !slices.Contains(keys[1], k) {
 				return nil, fail("unknown_action_key")
 			}
 		}
@@ -273,15 +274,6 @@ func Parse(cfg *config.Config, raw []byte, kind string) ([]Action, error) {
 // str reads an optional string; absent is "".
 func str(raw json.RawMessage, into *string) bool {
 	return raw == nil || json.Unmarshal(raw, into) == nil
-}
-
-func contains(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-	return false
 }
 
 func actionText(it map[string]json.RawMessage, a *Action) error {

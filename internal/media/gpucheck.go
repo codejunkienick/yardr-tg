@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"os"
@@ -117,9 +118,9 @@ func runGPUCheck(ctx context.Context, check string, minFreeMB int) device {
 		}
 	}
 	if gpu {
-		return device{"gpu", def(reason, "gpu")}
+		return device{"gpu", cmp.Or(reason, "gpu")}
 	}
-	return device{"cpu", def(reason, "busy")}
+	return device{"cpu", cmp.Or(reason, "busy")}
 }
 
 func isJSONBool(raw json.RawMessage) bool {
@@ -180,11 +181,4 @@ func lookPathIn(name, path string) string {
 		}
 	}
 	return ""
-}
-
-func def(v, fallback string) string {
-	if v == "" {
-		return fallback
-	}
-	return v
 }

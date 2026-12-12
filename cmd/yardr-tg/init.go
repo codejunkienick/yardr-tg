@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -11,18 +10,15 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/signal"
 	"os/user"
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
-	"unicode"
 
 	"yardr-tg/internal/config"
 	"yardr-tg/internal/tg"
@@ -214,8 +210,8 @@ func (o *initOptions) resolveAndValidate(home string) error {
 	if _, err := config.ParseTimezone(o.timezone); err != nil {
 		return fmt.Errorf("init: --timezone: %w", err)
 	}
-	if err := validateLoopbackListen(o.listen); err != nil {
-		return err
+	if addr, ok := config.ParseLoopbackAddr(o.listen); !ok || addr.Kind != config.LoopbackNumeric {
+		return errors.New("init: --listen must be <loopback address>:<port>")
 	}
 	if o.systemd && o.launchd {
 		return errors.New("init: --systemd and --launchd cannot be used together")
@@ -245,19 +241,6 @@ func (o *initOptions) resolveAndValidate(home string) error {
 			return fmt.Errorf("init: %s must be an absolute path of letters, digits and ._@+-", p.flag)
 		}
 		*p.val = expanded
-	}
-	return nil
-}
-
-func validateLoopbackListen(listen string) error {
-	host, port, err := net.SplitHostPort(listen)
-	if err != nil {
-		return errors.New("init: --listen must be <loopback address>:<port>")
-	}
-	ip := net.ParseIP(host)
-	n, perr := strconv.Atoi(port)
-	if ip == nil || !ip.IsLoopback() || perr != nil || n < 1 || n > 65535 {
-		return errors.New("init: --listen must be <loopback address>:<port>")
 	}
 	return nil
 }
@@ -550,313 +533,12 @@ func inspectSharedBridgeEnv(sourceEnvPath, credEnv string) (pendingBridgePreserv
 	return pendingBridgePreserve{path: preserved, raw: raw}, nil
 }
 
-func readTokenLine(raw io.Reader, br *bufio.Reader, out io.Writer, suppressEcho func(*os.File) (func(), bool, error)) (string, error) {
-	restore := func() {}
-	echoDisabled := false
-	if f, ok := raw.(*os.File); ok {
-		var err error
-		restore, echoDisabled, err = suppressEcho(f)
-		if err != nil {
-			return "", err
-		}
-	}
-	defer restore()
-	fmt.Fprint(out, "Step 1/4 — BotFather token (input hidden): ")
-	line, err := br.ReadString('\n')
-	if echoDisabled {
-		fmt.Fprintln(out)
-	}
-	if err != nil && !errors.Is(err, io.EOF) {
-		return "", errors.New("init: failed to read bot token")
-	}
-	token := strings.TrimSpace(line)
-	if token == "" || strings.ContainsFunc(token, unicode.IsSpace) || strings.ContainsFunc(token, unicode.IsControl) {
-		return "", errors.New("init: bot token is empty or malformed")
-	}
-	return token, nil
-}
-
-func readYesNo(br *bufio.Reader) bool {
-	line, _ := br.ReadString('\n')
-	ans := strings.ToLower(strings.TrimSpace(line))
-	return ans == "y" || ans == "yes"
-}
-
-func drainPendingUpdates(ctx context.Context, bot *tg.Client) (int64, error) {
-	drainCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	updates, err := bot.GetUpdates(drainCtx, tg.GetUpdatesParams{
-		Offset:         -1,
-		Limit:          100,
-		Timeout:        0,
-		AllowedUpdates: []string{"message"},
-	})
-	if err != nil {
-		if errors.Is(err, tg.ErrConflict409) {
-			return 0, err
-		}
-		var apiErr *tg.APIError
-		if errors.As(err, &apiErr) {
-			return 0, fmt.Errorf("init: telegram getUpdates failed: %w", err)
-		}
-		if ctx.Err() != nil {
-			return 0, errors.New("init: cancelled while preparing Telegram pairing")
-		}
-		return 0, nil
-	}
-	var offset int64
-	for _, u := range updates {
-		if u.UpdateID >= offset {
-			offset = u.UpdateID + 1
-		}
-	}
-	return offset, nil
-}
-
-func matchesPairCode(text, botUsername, code string) bool {
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" || code == "" {
-		return false
-	}
-	if config.EqualSecret(trimmed, code) {
-		return true
-	}
-	cmd, arg, ok := strings.Cut(trimmed, " ")
-	if !ok {
-		return false
-	}
-	cmdLower := strings.ToLower(cmd)
-	if cmdLower != "/start" && cmdLower != "/start@"+strings.ToLower(botUsername) {
-		return false
-	}
-	return config.EqualSecret(strings.TrimSpace(arg), code)
-}
-
-func pairPrivateChat(ctx context.Context, bot *tg.Client, botUsername, yard, code string, offset, startedAt int64, errs io.Writer, pairTimeout time.Duration, pollTimeout int) (int64, int64, error) {
-	if pairTimeout <= 0 {
-		pairTimeout = defaultPairTimeout
-	}
-	if pollTimeout < 0 {
-		pollTimeout = 0
-	}
-	pairCtx, cancel := context.WithTimeout(ctx, pairTimeout)
-	defer cancel()
-
-	for pairCtx.Err() == nil {
-		waitSec := pollTimeout
-		if dl, ok := pairCtx.Deadline(); ok {
-			rem := int(time.Until(dl).Seconds())
-			if rem < waitSec {
-				waitSec = max(rem, 0)
-			}
-		}
-		updates, err := bot.GetUpdates(pairCtx, tg.GetUpdatesParams{
-			Offset:         offset,
-			Limit:          100,
-			Timeout:        waitSec,
-			AllowedUpdates: []string{"message"},
-		})
-		if err != nil {
-			if errors.Is(err, tg.ErrConflict409) {
-				return 0, -1, err
-			}
-			var apiErr *tg.APIError
-			if errors.As(err, &apiErr) {
-				return 0, -1, fmt.Errorf("init: telegram getUpdates failed: %w", err)
-			}
-			if pairCtx.Err() != nil {
-				break
-			}
-			delay := time.Second
-			var rl *tg.RateLimitError
-			if errors.As(err, &rl) && rl.RetryAfter > 0 {
-				delay = rl.RetryAfter
-			}
-			t := time.NewTimer(delay)
-			select {
-			case <-pairCtx.Done():
-				t.Stop()
-			case <-t.C:
-			}
-			continue
-		}
-		for _, u := range updates {
-			if u.UpdateID >= offset {
-				offset = u.UpdateID + 1
-			}
-			if u.DecodeErr != nil || u.Message == nil {
-				continue
-			}
-			m := u.Message
-			if m.Chat.Type != "private" || m.From == nil || m.From.IsBot || m.From.ID < 1 || m.Chat.ID != m.From.ID {
-				continue
-			}
-			if m.Date <= 0 || m.Date < startedAt-60 {
-				continue
-			}
-			if !matchesPairCode(m.Text, botUsername, code) {
-				continue
-			}
-			sendCtx, cancelSend := context.WithTimeout(ctx, 15*time.Second)
-			_, sendErr := bot.SendMessage(sendCtx, tg.SendMessageParams{
-				ChatID: m.Chat.ID,
-				Text:   fmt.Sprintf("Paired with yardr-tg (%s). Finish setup in your terminal.", yard),
-			})
-			cancelSend()
-			if sendErr != nil {
-				fmt.Fprintf(errs, "yardr-tg: init: paired, but confirmation message failed: %v\n", sendErr)
-			}
-			return m.From.ID, u.UpdateID, nil
-		}
-	}
-	if ctx.Err() != nil {
-		return 0, -1, errors.New("init: cancelled while waiting for Telegram pairing")
-	}
-	return 0, -1, errors.New("init: timed out waiting for a private Telegram message with the pairing code (retry or pass --user-id)")
-}
-
 func randomHex(n int) (string, error) {
 	b := make([]byte, n)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(b), nil
-}
-
-func writePrivateFile(path string, data []byte, force bool) error {
-	if st, err := os.Lstat(path); err == nil {
-		if st.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("init: refusing to write symlink: %s", path)
-		}
-		if !force {
-			return fmt.Errorf("init: %s already exists (pass --force to overwrite)", path)
-		}
-	}
-	if !force {
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if err != nil {
-			if errors.Is(err, os.ErrExist) {
-				return fmt.Errorf("init: %s already exists (pass --force to overwrite)", path)
-			}
-			return fmt.Errorf("init: cannot write %s", path)
-		}
-		werr := f.Chmod(0o600)
-		if werr == nil {
-			_, werr = f.Write(data)
-		}
-		if werr == nil {
-			werr = f.Sync()
-		}
-		if cerr := f.Close(); werr == nil {
-			werr = cerr
-		}
-		if werr != nil {
-			return fmt.Errorf("init: cannot write %s", path)
-		}
-		return nil
-	}
-	// Replace atomically via a fresh 0600 temp file so secrets are never written
-	// into a pre-existing file with wider permissions.
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".yardr-tg-init-*")
-	if err != nil {
-		return fmt.Errorf("init: cannot write %s", path)
-	}
-	tmpPath := tmp.Name()
-	cleanup := func() { _ = os.Remove(tmpPath) }
-	werr := tmp.Chmod(0o600)
-	if werr == nil {
-		_, werr = tmp.Write(data)
-	}
-	if werr == nil {
-		werr = tmp.Sync()
-	}
-	if cerr := tmp.Close(); werr == nil {
-		werr = cerr
-	}
-	if werr != nil {
-		cleanup()
-		return fmt.Errorf("init: cannot write %s", path)
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		cleanup()
-		return fmt.Errorf("init: cannot write %s", path)
-	}
-	return nil
-}
-
-func renderInitConfig(opts initOptions, me *tg.User, userID, pairingUpdateID int64, tokenPath, callbackSecretPath, hookURL, hookSecretPath string) []byte {
-	var b bytes.Buffer
-	fmt.Fprintln(&b, "# Generated by yardr-tg init")
-	fmt.Fprintf(&b, "yard = %s\n", strconv.Quote(opts.yard))
-	fmt.Fprintf(&b, "state_dir = %s\n", strconv.Quote(opts.stateDir))
-	fmt.Fprintf(&b, "token_file = %s\n", strconv.Quote(tokenPath))
-	fmt.Fprintf(&b, "callback_secret_file = %s\n", strconv.Quote(callbackSecretPath))
-	fmt.Fprintf(&b, "language = %s\n", strconv.Quote(opts.language))
-	fmt.Fprintf(&b, "timezone = %s\n", strconv.Quote(opts.timezone))
-	if pairingUpdateID >= 0 {
-		fmt.Fprintf(&b, "pairing_update_id = %d\n", pairingUpdateID)
-	}
-	fmt.Fprintln(&b)
-	fmt.Fprintln(&b, "[bot]")
-	fmt.Fprintf(&b, "bot_id = %d\n", me.ID)
-	fmt.Fprintf(&b, "user_id = %d\n", userID)
-	fmt.Fprintf(&b, "chat_id = %d\n", userID)
-	fmt.Fprintf(&b, "account_id = %s\n", strconv.Quote(me.Username))
-	fmt.Fprintln(&b)
-	fmt.Fprintln(&b, "[http]")
-	fmt.Fprintf(&b, "listen = %s\n", strconv.Quote(opts.listen))
-	fmt.Fprintln(&b)
-	fmt.Fprintln(&b, "[yardr]")
-	fmt.Fprintf(&b, "hook_url = %s\n", strconv.Quote(hookURL))
-	fmt.Fprintf(&b, "hook_secret_file = %s\n", strconv.Quote(hookSecretPath))
-	fmt.Fprintf(&b, "source = %s\n", strconv.Quote(opts.hookName))
-	fmt.Fprintf(&b, "home = %s\n", strconv.Quote(opts.yardHome))
-	fmt.Fprintf(&b, "operator = %s\n", strconv.Quote(opts.operator))
-	fmt.Fprintln(&b, "cards = true")
-	fmt.Fprintln(&b)
-	fmt.Fprintln(&b, "[topics]")
-	fmt.Fprintln(&b, "auto = true")
-	fmt.Fprintln(&b)
-	fmt.Fprintln(&b, "[reactions]")
-	fmt.Fprintln(&b, `seen = "👀"`)
-	fmt.Fprintln(&b, `done = "👌"`)
-	return b.Bytes()
-}
-
-func writeSystemdUnit(unitPath, yard, settingsPath, exePath string) error {
-	if err := os.MkdirAll(filepath.Dir(unitPath), 0o700); err != nil {
-		return fmt.Errorf("init: cannot create systemd user directory for %s", unitPath)
-	}
-	if st, err := os.Lstat(unitPath); err == nil && st.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("init: refusing to write symlink: %s", unitPath)
-	}
-	unit := fmt.Sprintf(`[Unit]
-Description=yardr-tg Telegram bridge (%s)
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=exec
-Environment=TELEGRAM_BRIDGE_SETTINGS=%s
-ExecStart=%s serve
-Restart=on-failure
-RestartSec=5
-# Exit 2 is Telegram's 409 Conflict (another poller has this bot): do not loop.
-RestartPreventExitStatus=2
-UMask=0077
-NoNewPrivileges=yes
-LockPersonality=yes
-RestrictRealtime=yes
-RestrictSUIDSGID=yes
-SystemCallArchitectures=native
-
-[Install]
-WantedBy=default.target
-`, yard, settingsPath, exePath)
-	if err := os.WriteFile(unitPath, []byte(unit), 0o644); err != nil {
-		return fmt.Errorf("init: cannot write %s", unitPath)
-	}
-	return nil
 }
 
 func printNextSteps(out io.Writer, opts initOptions, home, exePath string, userID int64, settingsPath, hookSecretPath, sourceEnvPath, sourceYAMLPath, skillsDir string, yardInfo yardInspection, svc initService, preservedCrewEnv string) {

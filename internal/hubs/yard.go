@@ -3,6 +3,7 @@ package hubs
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -206,7 +207,7 @@ func (s *Service) activeTab(ctx context.Context, v *view) []string {
 				row += " · " + esc(ss.Model)
 			}
 			rows = append(rows, row+" · "+esc(span(s.now().Sub(ss.StartedAt))))
-			if ss.Bead != "" && !contains(beads, ss.Bead) {
+			if ss.Bead != "" && !slices.Contains(beads, ss.Bead) {
 				beads = append(beads, ss.Bead)
 			}
 		}
@@ -218,15 +219,6 @@ func (s *Service) activeTab(ctx context.Context, v *view) []string {
 		s.section(v, s.t("yard.active.crew_heading", nil), crewRows, s.t("yard.active.no_crew", nil))
 	}
 	return beads
-}
-
-func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *Service) waitingTab(ctx context.Context, v *view) []string {

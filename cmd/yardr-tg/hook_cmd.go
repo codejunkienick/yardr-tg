@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"yardr-tg/internal/config"
 	"yardr-tg/internal/yard"
 )
 
@@ -214,11 +215,11 @@ func validateSourceBase(raw string) (string, error) {
 	if err != nil || u.Scheme != "http" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
 		return "", errors.New("YARDR_SOURCE_BASE must be a loopback http://host:port URL")
 	}
-	host, ok := normalizeLoopbackHookAddr(u.Host)
+	addr, ok := config.ParseLoopbackAddr(strings.TrimSpace(u.Host))
 	if !ok {
 		return "", errors.New("YARDR_SOURCE_BASE must be a loopback http://host:port URL")
 	}
-	return "http://" + host, nil
+	return "http://" + addr.Addr(), nil
 }
 
 func isDigits(s string) bool {

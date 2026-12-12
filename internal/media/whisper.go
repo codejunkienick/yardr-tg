@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -308,20 +309,11 @@ func longestRepeat(text string) int {
 	for size := 2; size <= min(loopMaxPhrase, len(words)/2); size++ {
 		for start := 0; start+size*2 <= len(words); start++ {
 			count, at := 1, start+size
-			for at+size <= len(words) && equalWords(words[start:start+size], words[at:at+size]) {
+			for at+size <= len(words) && slices.Equal(words[start:start+size], words[at:at+size]) {
 				count, at = count+1, at+size
 			}
 			best = max(best, count)
 		}
 	}
 	return best
-}
-
-func equalWords(a, b []string) bool {
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
