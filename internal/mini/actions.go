@@ -16,17 +16,42 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"yardr-tg/internal/yard"
 )
 
-func (s *Server) handleBeadAction(w http.ResponseWriter, r *http.Request, id, action string) {
+const (
+	maxNoteRunes         = 1200
+	maxCancelReasonRunes = 300
+)
+
+func (s *Server) requireBeadWrite(w http.ResponseWriter, id string) bool {
 	if !beadIDRE.MatchString(id) {
 		writeError(w, http.StatusBadRequest, "invalid bead id")
-		return
+		return false
 	}
 	if s.yard == nil {
 		writeError(w, http.StatusServiceUnavailable, "yard unavailable")
+		return false
+	}
+	return true
+}
+
+func (s *Server) writeBeadActionError(w http.ResponseWriter, action, id string, err error) {
+	switch {
+	case errors.Is(err, yard.ErrConflict):
+		writeError(w, http.StatusConflict, "bead changed")
+	case errors.Is(err, yard.ErrNotFound):
+		writeError(w, http.StatusNotFound, "not found")
+	default:
+		s.log.Warn("mini: bead action failed", "action", action, "bead", id, "err", err)
+		writeError(w, http.StatusBadGateway, "bead action failed")
+	}
+}
+
+func (s *Server) handleBeadAction(w http.ResponseWriter, r *http.Request, id, action string) {
+	if !s.requireBeadWrite(w, id) {
 		return
 	}
 	var req yard.MoveBeadRequest
@@ -52,17 +77,107 @@ func (s *Server) handleBeadAction(w http.ResponseWriter, r *http.Request, id, ac
 	} else {
 		bead, err = s.yard.ReleaseBead(r.Context(), id, req.Revision, "Released from Telegram Mini App")
 	}
-	switch {
-	case err == nil && bead != nil && bead.ID == id:
+	if err == nil && bead != nil && bead.ID == id {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-	case errors.Is(err, yard.ErrConflict):
-		writeError(w, http.StatusConflict, "bead changed")
-	case errors.Is(err, yard.ErrNotFound):
-		writeError(w, http.StatusNotFound, "not found")
-	default:
-		s.log.Warn("mini: bead action failed", "action", action, "bead", id, "err", err)
-		writeError(w, http.StatusBadGateway, "bead action failed")
+		return
 	}
+	s.writeBeadActionError(w, action, id, err)
+}
+
+func (s *Server) handleBeadNote(w http.ResponseWriter, r *http.Request, id string) {
+	if !s.requireBeadWrite(w, id) {
+		return
+	}
+	var req struct {
+		Text string `json:"text"`
+	}
+	if !readAction(w, r, &req, false) {
+		return
+	}
+	text := strings.TrimSpace(req.Text)
+	if text == "" {
+		writeError(w, http.StatusBadRequest, "text is required")
+		return
+	}
+	if utf8.RuneCountInString(text) > maxNoteRunes {
+		writeError(w, http.StatusBadRequest, "text too long")
+		return
+	}
+	note, err := s.yard.AddNotedAs(r.Context(), id, text, nil)
+	if err == nil && note != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "seq": note.Seq})
+		return
+	}
+	s.writeBeadActionError(w, "note", id, err)
+}
+
+func (s *Server) handleBeadHold(w http.ResponseWriter, r *http.Request, id string) {
+	if !s.requireBeadWrite(w, id) {
+		return
+	}
+	var req struct {
+		Hold     *bool  `json:"hold"`
+		Revision string `json:"revision"`
+	}
+	if !readAction(w, r, &req, false) {
+		return
+	}
+	rev := strings.TrimSpace(req.Revision)
+	if rev == "" {
+		writeError(w, http.StatusBadRequest, "revision is required")
+		return
+	}
+	if req.Hold == nil {
+		writeError(w, http.StatusBadRequest, "hold is required")
+		return
+	}
+	var (
+		bead *yard.Bead
+		err  error
+	)
+	if *req.Hold {
+		bead, err = s.yard.HoldBead(r.Context(), id, rev)
+	} else {
+		bead, err = s.yard.UnholdBead(r.Context(), id, rev)
+	}
+	if err == nil && bead != nil && bead.ID == id {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hold": bead.Hold, "revision": bead.Revision})
+		return
+	}
+	s.writeBeadActionError(w, "hold", id, err)
+}
+
+func (s *Server) handleBeadCancel(w http.ResponseWriter, r *http.Request, id string) {
+	if !s.requireBeadWrite(w, id) {
+		return
+	}
+	var req struct {
+		Revision string `json:"revision"`
+		Reason   string `json:"reason"`
+	}
+	if !readAction(w, r, &req, false) {
+		return
+	}
+	rev := strings.TrimSpace(req.Revision)
+	if rev == "" {
+		writeError(w, http.StatusBadRequest, "revision is required")
+		return
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		writeError(w, http.StatusBadRequest, "reason is required")
+		return
+	}
+	if utf8.RuneCountInString(reason) > maxCancelReasonRunes {
+		writeError(w, http.StatusBadRequest, "reason too long")
+		return
+	}
+	bead, err := s.yard.CancelBead(r.Context(), id, rev, reason)
+	if err == nil && bead != nil && bead.ID == id {
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		return
+	}
+	s.writeBeadActionError(w, "cancel", id, err)
 }
 
 func readAction(w http.ResponseWriter, r *http.Request, dst any, optional bool) bool {

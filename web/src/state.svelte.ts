@@ -18,6 +18,11 @@ export type Tab = "parcels" | "lines";
 // offline: transient failure, Retry may work. Loaded content is kept either way.
 export type Issue = "expired" | "offline";
 
+export interface ToastAction {
+  label: string;
+  run: () => void;
+}
+
 const issueOf = (err: unknown): Issue =>
   err instanceof RequestError && err.expired ? "expired" : "offline";
 
@@ -70,6 +75,7 @@ export class MiniState {
   writing = $state(false);
   now = $state(Date.now());
   toast = $state("");
+  toastAction = $state<ToastAction>();
 
   #toastTimer: ReturnType<typeof setTimeout> | undefined;
   #homeRequest: AbortController | undefined;
@@ -450,22 +456,52 @@ export class MiniState {
     return this.loadHome();
   };
 
-  showToast(message: string) {
+  showToast(
+    message: string,
+    action?: ToastAction,
+    durationMs = action ? 5_000 : 2_600,
+  ) {
     this.toast = message;
+    this.toastAction = action;
     clearTimeout(this.#toastTimer);
     this.#toastTimer = setTimeout(() => {
       this.toast = "";
-    }, 2600);
+      this.toastAction = undefined;
+    }, durationMs);
   }
 
-  async #post(path: string, body: unknown) {
-    const result = await this.api.json<{ ok: boolean }>(path, {
+  runToastAction = () => {
+    const action = this.toastAction;
+    if (!action) return;
+    this.toast = "";
+    this.toastAction = undefined;
+    clearTimeout(this.#toastTimer);
+    action.run();
+  };
+
+  async #post<T extends { ok: boolean } = { ok: boolean }>(
+    path: string,
+    body: unknown,
+  ): Promise<T> {
+    const result = await this.api.json<T>(path, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
     if (result?.ok !== true)
       throw new Error("Invalid Mini App action response");
+    return result;
+  }
+
+  async #handleWriteError(id: string, err: unknown) {
+    haptic?.notificationOccurred("error");
+    if (err instanceof RequestError && err.status === 409) {
+      this.showToast(this.tr("mini.stale_revision"));
+      void this.loadHome();
+      if (this.detailID === id) await this.#loadDetail(id, true);
+    } else {
+      this.showToast(this.tr("mini.action_failed"));
+    }
   }
 
   openAsk = async (cardID: string) => {
@@ -507,14 +543,93 @@ export class MiniState {
       void this.loadHome();
       if (this.detailID === id) await this.#loadDetail(id, true);
     } catch (err) {
-      haptic?.notificationOccurred("error");
-      if (err instanceof RequestError && err.status === 409) {
-        this.showToast(this.tr("mini.stale_revision"));
-        void this.loadHome();
-        if (this.detailID === id) await this.#loadDetail(id, true);
+      await this.#handleWriteError(id, err);
+    } finally {
+      this.writing = false;
+    }
+  };
+
+  addNote = async (text: string): Promise<boolean> => {
+    const trimmed = text.trim();
+    if (!this.detail || !trimmed || this.writing) return false;
+    const { id } = this.detail;
+    this.writing = true;
+    try {
+      await this.#post(`/beads/${encodeURIComponent(id)}/note`, {
+        text: trimmed,
+      });
+      haptic?.notificationOccurred("success");
+      this.showToast(this.tr("mini.note_added"));
+      if (this.detailID === id) await this.#loadDetail(id, true);
+      return true;
+    } catch (err) {
+      await this.#handleWriteError(id, err);
+      return false;
+    } finally {
+      this.writing = false;
+    }
+  };
+
+  toggleHold = async (
+    hold: boolean,
+    expectedRevision?: string,
+    beadID?: string,
+    allowUndo = true,
+  ) => {
+    const id = beadID || this.detail?.id;
+    const revision = expectedRevision || this.detail?.revision;
+    if (!id || !revision || this.writing) return;
+    this.writing = true;
+    try {
+      const res = await this.#post<{
+        ok: boolean;
+        hold?: boolean;
+        revision?: string;
+      }>(`/beads/${encodeURIComponent(id)}/hold`, { hold, revision });
+      haptic?.notificationOccurred("success");
+      const nextHold = res.hold ?? hold;
+      const nextRev = res.revision;
+      void this.loadHome();
+      if (this.detailID === id) await this.#loadDetail(id, true);
+      const undoRev =
+        nextRev || (this.detailID === id ? this.detail?.revision : undefined);
+      const message = this.tr(nextHold ? "mini.bead_held" : "mini.bead_unheld");
+      if (allowUndo && undoRev) {
+        this.showToast(
+          message,
+          {
+            label: this.tr("mini.undo"),
+            run: () => void this.toggleHold(!nextHold, undoRev, id, false),
+          },
+          5_000,
+        );
       } else {
-        this.showToast(this.tr("mini.action_failed"));
+        this.showToast(message);
       }
+    } catch (err) {
+      await this.#handleWriteError(id, err);
+    } finally {
+      this.writing = false;
+    }
+  };
+
+  cancelBead = async (reason: string, expectedRevision?: string) => {
+    const trimmed = reason.trim();
+    const revision = expectedRevision || this.detail?.revision;
+    if (!this.detail || !revision || !trimmed || this.writing) return;
+    const { id } = this.detail;
+    this.writing = true;
+    try {
+      await this.#post(`/beads/${encodeURIComponent(id)}/cancel`, {
+        revision,
+        reason: trimmed,
+      });
+      haptic?.notificationOccurred("success");
+      this.showToast(this.tr("mini.bead_cancelled"));
+      void this.loadHome();
+      if (this.detailID === id) await this.#loadDetail(id, true);
+    } catch (err) {
+      await this.#handleWriteError(id, err);
     } finally {
       this.writing = false;
     }

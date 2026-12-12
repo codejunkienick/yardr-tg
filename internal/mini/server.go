@@ -245,6 +245,15 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, expiresAt t
 			case "move", "release":
 				s.handleBeadAction(w, r, id, action)
 				return true
+			case "note":
+				s.handleBeadNote(w, r, id)
+				return true
+			case "hold":
+				s.handleBeadHold(w, r, id)
+				return true
+			case "cancel":
+				s.handleBeadCancel(w, r, id)
+				return true
 			}
 		}
 		if id, ok := strings.CutSuffix(rest, "/screen"); ok {

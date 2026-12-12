@@ -118,7 +118,10 @@ export interface Detail {
   title: string;
   depot?: string;
   stage?: string;
+  status?: string;
   revision?: string;
+  hold?: boolean;
+  held_by?: string;
   working?: boolean;
   state: Tone;
   eta?: string;

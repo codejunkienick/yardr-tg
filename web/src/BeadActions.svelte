@@ -1,13 +1,27 @@
 <script lang="ts">
   import type { Move, Translate } from "./api";
 
-  let { stage = "", revision, moves, canRelease, busy, submit, tr }: {
+  let {
+    stage = "",
+    revision,
+    hold = false,
+    moves,
+    canRelease,
+    busy,
+    submit,
+    toggleHold,
+    cancelBead,
+    tr,
+  }: {
     stage?: string;
     revision: string;
+    hold?: boolean;
     moves: Move[];
     canRelease: boolean;
     busy: boolean;
     submit: (move?: Move, note?: string, revision?: string) => void;
+    toggleHold: (hold: boolean, revision?: string) => void;
+    cancelBead: (reason: string, revision?: string) => void;
     tr: Translate;
   } = $props();
 
@@ -15,11 +29,13 @@
   let selected = $state<Move>();
   let moreOpen = $state(false);
   let confirmingRelease = $state(false);
+  let confirmingCancel = $state(false);
   let note = $state("");
+  let cancelReason = $state("");
 
   // A refresh that changes the revision or offered actions invalidates any open review panel.
   const stateKey = $derived(
-    `${revision}|${canRelease ? 1 : 0}|${moves.map((m) => `${m.kind}:${m.outcome ?? ""}:${m.to}:${m.terminal ? 1 : 0}`).join("|")}`,
+    `${revision}|${hold ? 1 : 0}|${canRelease ? 1 : 0}|${moves.map((m) => `${m.kind}:${m.outcome ?? ""}:${m.to}:${m.terminal ? 1 : 0}`).join("|")}`,
   );
   $effect(() => {
     stateKey;
@@ -27,7 +43,9 @@
     selected = undefined;
     moreOpen = false;
     confirmingRelease = false;
+    confirmingCancel = false;
     note = "";
+    cancelReason = "";
   });
 
   const shortRev = $derived(revision.slice(0, 6));
@@ -35,6 +53,8 @@
   function toggleMoves() {
     moreOpen = false;
     confirmingRelease = false;
+    confirmingCancel = false;
+    cancelReason = "";
     picking = !picking;
     selected = picking && moves.length === 1 ? moves[0] : undefined;
     note = "";
@@ -52,6 +72,8 @@
     if (moreOpen) {
       moreOpen = false;
       confirmingRelease = false;
+      confirmingCancel = false;
+      cancelReason = "";
     } else {
       moreOpen = true;
     }
@@ -67,6 +89,12 @@
     confirmingRelease = false;
     moreOpen = false;
   }
+
+  function cancelCancelPanel() {
+    confirmingCancel = false;
+    cancelReason = "";
+    moreOpen = false;
+  }
 </script>
 
 <div class="actions">
@@ -74,10 +102,10 @@
     <button type="button" disabled={busy} aria-expanded={picking}
       onclick={toggleMoves}>{tr("mini.move_tag")}{moves.length > 1 ? " ▾" : ""}</button>
   {/if}
-  {#if canRelease}
-    <button type="button" class="secondary-btn" disabled={busy} aria-expanded={moreOpen}
-      onclick={toggleMore}>{tr("mini.more_actions")} ▾</button>
-  {/if}
+  <button type="button" class="secondary-btn" class:hold-active={hold} disabled={busy}
+    onclick={() => toggleHold(!hold, revision)}>{tr(hold ? "mini.unhold" : "mini.hold")}</button>
+  <button type="button" class="secondary-btn" disabled={busy} aria-expanded={moreOpen}
+    onclick={toggleMore}>{tr("mini.more_actions")} ▾</button>
 </div>
 
 {#if picking && !selected}
@@ -118,10 +146,13 @@
       </button>
     </div>
   </form>
-{:else if moreOpen && !confirmingRelease}
+{:else if moreOpen && !confirmingRelease && !confirmingCancel}
   <div class="picker">
-    <div class="review-note">{tr("mini.release_explain")}</div>
-    <button type="button" disabled={busy} onclick={() => { confirmingRelease = true; }}>{tr("mini.release")}</button>
+    {#if canRelease}
+      <div class="review-note">{tr("mini.release_explain")}</div>
+      <button type="button" disabled={busy} onclick={() => { confirmingRelease = true; }}>{tr("mini.release")}</button>
+    {/if}
+    <button type="button" class="danger-btn" disabled={busy} onclick={() => { confirmingCancel = true; }}>{tr("mini.cancel_bead")}</button>
   </div>
 {:else if confirmingRelease}
   <div class="picker review-panel">
@@ -137,6 +168,29 @@
       </button>
     </div>
   </div>
+{:else if confirmingCancel}
+  <form class="picker review-panel terminal-panel" onsubmit={(event) => {
+    event.preventDefault();
+    if (busy || !cancelReason.trim()) return;
+    cancelBead(cancelReason.trim(), revision);
+  }}>
+    <div class="review-head">
+      <strong>{tr("mini.cancel_bead_title")}</strong>
+      <span class="rev-pill">{tr("mini.revision", { value: shortRev })}</span>
+    </div>
+    <p class="review-warn terminal-warn">{tr("mini.cancel_bead_warn")}</p>
+    <label>
+      {tr("mini.cancel_reason")}
+      <textarea rows="2" maxlength="300" required disabled={busy}
+        placeholder={tr("mini.cancel_reason_placeholder")} bind:value={cancelReason}></textarea>
+    </label>
+    <div class="actions">
+      <button type="button" disabled={busy} onclick={cancelCancelPanel}>{tr("mini.cancel_action")}</button>
+      <button type="submit" class="confirm-btn terminal-btn" disabled={busy || !cancelReason.trim()}>
+        {tr("mini.confirm_cancel_bead")}
+      </button>
+    </div>
+  </form>
 {/if}
 
 <style>
@@ -214,6 +268,16 @@
   .secondary-btn {
     background: transparent;
     color: var(--text-2);
+  }
+
+  .hold-active {
+    border-color: rgba(211, 96, 47, 0.5);
+    color: var(--wait-text);
+  }
+
+  .danger-btn {
+    border-color: rgba(229, 103, 90, 0.45);
+    color: var(--fault-text);
   }
 
   .confirm-btn {

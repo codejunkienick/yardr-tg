@@ -6,7 +6,25 @@
   import TimelineStop from "./TimelineStop.svelte";
   import { webApp } from "./telegram";
 
-  let { detail, tr, reduceMotion, onToggle, loadMedia, loadScreen, now, lang, writeBead, writing, openAsk, openingAsk, openingCardID = "", mediaIndex = $bindable() }: {
+  let {
+    detail,
+    tr,
+    reduceMotion,
+    onToggle,
+    loadMedia,
+    loadScreen,
+    now,
+    lang,
+    writeBead,
+    addNote,
+    toggleHold,
+    cancelBead,
+    writing,
+    openAsk,
+    openingAsk,
+    openingCardID = "",
+    mediaIndex = $bindable(),
+  }: {
     detail: Detail; tr: Translate; reduceMotion: boolean; onToggle: () => void;
     loadMedia: (bead: string, hash: string, signal: AbortSignal) => Promise<Blob>;
     loadScreen: (bead: string, signal: AbortSignal) => Promise<Screen>;
@@ -14,11 +32,32 @@
     now: number;
     lang: string;
     writeBead: (move?: Move, note?: string, revision?: string) => void;
+    addNote: (text: string) => Promise<boolean>;
+    toggleHold: (hold: boolean, revision?: string) => void;
+    cancelBead: (reason: string, revision?: string) => void;
     writing: boolean;
     openAsk: (cardID: string) => void;
     openingAsk: boolean;
     openingCardID?: string;
   } = $props();
+
+  let composingNote = $state(false);
+  let noteText = $state("");
+
+  $effect(() => {
+    detail.id;
+    composingNote = false;
+    noteText = "";
+  });
+
+  async function submitNote(event: SubmitEvent) {
+    event.preventDefault();
+    if (writing || !noteText.trim()) return;
+    if (await addNote(noteText)) {
+      noteText = "";
+      composingNote = false;
+    }
+  }
   const openAsks = $derived(detail.asks?.filter((item) => !item.default_at && !item.answered_at) ?? []);
   const defaults = $derived(detail.asks?.filter((item) => item.default_at ||
     (item.answered_at && now - Date.parse(item.answered_at) <= 72 * 60 * 60 * 1000)) ?? []);
@@ -80,9 +119,29 @@
   {/each}
 </div>
 
-{#if detail.revision && (detail.moves?.length || detail.can_release)}
-  <BeadActions stage={detail.stage} revision={detail.revision} moves={detail.moves ?? []} canRelease={!!detail.can_release} busy={writing} submit={writeBead} {tr} />
+{#if detail.revision && detail.status !== "closed"}
+  <BeadActions stage={detail.stage} revision={detail.revision} hold={!!detail.hold} moves={detail.moves ?? []}
+    canRelease={!!detail.can_release} busy={writing} submit={writeBead} {toggleHold} {cancelBead} {tr} />
 {/if}
+
+<div class="note-box">
+  {#if !composingNote}
+    <button type="button" class="outline-action note-trigger" disabled={writing}
+      onclick={() => { composingNote = true; }}>+ {tr("mini.add_note")}</button>
+  {:else}
+    <form class="note-form" onsubmit={submitNote}>
+      <textarea rows="2" maxlength="1200" required disabled={writing}
+        placeholder={tr("mini.note_placeholder")} bind:value={noteText}></textarea>
+      <div class="note-actions">
+        <button type="button" class="outline-action" disabled={writing}
+          onclick={() => { composingNote = false; noteText = ""; }}>{tr("mini.cancel_action")}</button>
+        <button type="submit" class="outline-action note-send" disabled={writing || !noteText.trim()}>
+          {tr("mini.send_note")}
+        </button>
+      </div>
+    </form>
+  {/if}
+</div>
 
 {#each defaults as item (item.card_id)}
   {@const countdown = item.default_at ? defaultCountdown(item.default_at, now, lang) : ""}
@@ -342,6 +401,51 @@
     text-decoration: none;
     cursor: pointer;
     flex-shrink: 0;
+  }
+
+  .outline-action:disabled { opacity: 0.6; cursor: default; }
+
+  .note-box {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .note-trigger {
+    align-self: flex-start;
+    color: var(--text-2);
+  }
+
+  .note-form {
+    display: grid;
+    gap: 8px;
+    padding: 10px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+  }
+
+  .note-form textarea {
+    width: 100%;
+    min-height: 54px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface-2);
+    color: var(--text);
+    font: 500 13px var(--sans);
+    resize: vertical;
+  }
+
+  .note-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  .note-send {
+    border-color: rgba(211, 96, 47, 0.55);
+    background: rgba(211, 96, 47, 0.16);
+    color: var(--wait-text);
   }
 
   .change-card h3 { margin: 0; font-size: 13px; font-weight: 600; }

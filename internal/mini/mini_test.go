@@ -718,36 +718,80 @@ func TestMiniRevisionActions(t *testing.T) {
 	hdr := signInitData(now, 0, `{"id":7}`, "")
 	s := &Server{base: config.DefaultMiniBasePath, yard: y.Client(t, "nick"), now: func() time.Time { return now },
 		key: deriveKey(testToken), userID: 7, maxAge: time.Hour, log: slog.New(slog.DiscardHandler)}
-	for _, tc := range []struct{ path, rpc, body, args string }{
-		{"move", "MoveBead", `"outcome":"ship","note":"ready","revision":"r2"`,
-			`{"actor":"nick","bead":"yt-one","note":"ready","outcome":"ship","revision":"r2","to":""}`},
-		{"release", "Release", `"revision":"r2"`, `["yt-one","Released from Telegram Mini App",{"revision":"r2"},"nick"]`},
+	post := func(path, auth, body string) *httptest.ResponseRecorder {
+		w, r := httptest.NewRecorder(), httptest.NewRequest("POST", path, strings.NewReader(body))
+		r.Header.Set(initDataHeader, auth)
+		s.ServeHTTP(w, r)
+		return w
+	}
+	for _, tc := range []struct {
+		name, path, rpc, body, bad, args, resp string
+	}{
+		{"move", "move", "MoveBead", `"outcome":"ship","note":"ready","revision":"r2"`, `{"outcome":"ship","revision":" "}`,
+			`{"actor":"nick","bead":"yt-one","note":"ready","outcome":"ship","revision":"r2","to":""}`, `{"id":"yt-one","stage":"review"}`},
+		{"release", "release", "Release", `"revision":"r2"`, `{"revision":" "}`,
+			`["yt-one","Released from Telegram Mini App",{"revision":"r2"},"nick"]`, `{"id":"yt-one","stage":"review"}`},
+		{"hold", "hold", "SetHold", `"hold":true,"revision":"r2"`, `{"revision":"r2"}`,
+			`["yt-one",true,{"revision":"r2"},"nick"]`, `{"id":"yt-one","hold":true,"revision":"r3"}`},
+		{"unhold", "hold", "SetHold", `"hold":false,"revision":"r3"`, `{"hold":false,"revision":" "}`,
+			`["yt-one",false,{"revision":"r3"},"nick"]`, `{"id":"yt-one","hold":false,"revision":"r4"}`},
+		{"cancel", "cancel", "CloseBead", `"revision":"r2","reason":" dup "`, `{"revision":"r2","reason":"   "}`,
+			`["yt-one","dup",{"revision":"r2"},"nick"]`, `{"id":"yt-one","status":"closed"}`},
 	} {
-		t.Run(tc.path, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
+			before := len(y.Called(tc.rpc))
 			for _, status := range []int{403, 400, 409, 200} {
 				body, auth := "{"+tc.body+"}", hdr
 				switch status {
 				case 403:
 					auth = ""
 				case 400:
-					body = `{"outcome":"ship","revision":" "}`
+					body = tc.bad
 				case 409:
 					y.Refuse(tc.rpc, "conflict")
 				case 200:
-					y.Result(tc.rpc, `{"id":"yt-one","stage":"review"}`)
+					y.Result(tc.rpc, tc.resp)
 				}
-				w, r := httptest.NewRecorder(), httptest.NewRequest("POST", "/mini/api/beads/yt-one/"+tc.path, strings.NewReader(body))
-				r.Header.Set(initDataHeader, auth)
-				s.ServeHTTP(w, r)
-				if w.Code != status {
+				if w := post("/mini/api/beads/yt-one/"+tc.path, auth, body); w.Code != status ||
+					(status == 200 && tc.name == "hold" && !strings.Contains(w.Body.String(), `"revision":"r3"`)) {
 					t.Fatalf("status=%d want %d: %s", w.Code, status, w.Body)
 				}
 			}
-			got := y.Called(tc.rpc)
+			got := y.Called(tc.rpc)[before:]
 			if len(got) != 2 || got[0].Raw != tc.args || got[1].Raw != tc.args {
 				t.Fatalf("calls=%+v", got)
 			}
 		})
+	}
+	// Note endpoint + security/validation bounds (no raw payload echoes).
+	for _, tc := range []struct {
+		name, path, auth, body string
+		status                 int
+	}{
+		{"note_unauth", "/mini/api/beads/yt-one/note", "", `{"text":"hi"}`, 403},
+		{"note_bad_id", "/mini/api/beads/-bad/note", hdr, `{"text":"hi"}`, 400},
+		{"hold_bad_id", "/mini/api/beads/a%2Fb/hold", hdr, `{"hold":true,"revision":"r1"}`, 400},
+		{"cancel_bad_id", "/mini/api/beads/-bad/cancel", hdr, `{"revision":"r1","reason":"x"}`, 400},
+		{"note_empty", "/mini/api/beads/yt-one/note", hdr, `{"text":"  "}`, 400},
+		{"note_too_long", "/mini/api/beads/yt-one/note", hdr, `{"text":"` + strings.Repeat("a", maxNoteRunes+1) + `"}`, 400},
+		{"cancel_too_long", "/mini/api/beads/yt-one/cancel", hdr, `{"revision":"r1","reason":"` + strings.Repeat("b", maxCancelReasonRunes+1) + `"}`, 400},
+		{"oversize_body", "/mini/api/beads/yt-one/note", hdr, `{"text":"` + strings.Repeat("z", maxActionBody+1) + `"}`, 400},
+		{"bad_json_no_echo", "/mini/api/beads/yt-one/note", hdr, `{"text":secret-raw-token`, 400},
+	} {
+		if w := post(tc.path, tc.auth, tc.body); w.Code != tc.status || strings.Contains(w.Body.String(), "secret-raw-token") {
+			t.Fatalf("%s: status=%d want %d body=%s", tc.name, w.Code, tc.status, w.Body)
+		}
+	}
+	y.Refuse("AddNotedAs", "not-found")
+	if w := post("/mini/api/beads/yt-one/note", hdr, `{"text":"check"}`); w.Code != 404 {
+		t.Fatalf("note 404: %d %s", w.Code, w.Body)
+	}
+	y.Result("AddNotedAs", `{"seq":9,"text":"hello"}`)
+	if w := post("/mini/api/beads/yt-one/note", hdr, `{"text":" hello "}`); w.Code != 200 || !strings.Contains(w.Body.String(), `"seq":9`) {
+		t.Fatalf("note 200: %d %s", w.Code, w.Body)
+	}
+	if got := y.Called("AddNotedAs"); len(got) != 2 || got[1].Raw != `["yt-one","hello","nick","",null]` {
+		t.Fatalf("AddNotedAs calls=%+v", got)
 	}
 }
 

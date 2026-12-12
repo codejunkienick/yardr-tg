@@ -83,7 +83,8 @@
       <main class="content" in:fade={viewFade}>
         {#if s.detail}
           <ParcelDetail detail={s.detail} {tr} loadMedia={s.api.media} loadScreen={s.api.screen} now={s.now} lang={s.lang}
-            writeBead={s.writeBead} writing={s.writing} openAsk={s.openAsk} openingAsk={s.openingAsk} openingCardID={s.openingCardID}
+            writeBead={s.writeBead} addNote={s.addNote} toggleHold={s.toggleHold} cancelBead={s.cancelBead}
+            writing={s.writing} openAsk={s.openAsk} openingAsk={s.openingAsk} openingCardID={s.openingCardID}
             bind:mediaIndex={s.mediaIndex} reduceMotion={reduceMotion.matches} onToggle={() => haptic?.selectionChanged()} />
         {:else if !s.detailIssue}
           <div class="empty-card" role="status">{tr("mini.loading")}</div>
@@ -98,7 +99,14 @@
     {/if}
 
     {#if s.toast}
-      <div class="toast" role="status">{s.toast}</div>
+      <div class="toast" class:toast-with-action={!!s.toastAction} role="status">
+        <span>{s.toast}</span>
+        {#if s.toastAction}
+          <button type="button" class="toast-action" onclick={s.runToastAction}>
+            {s.toastAction.label}
+          </button>
+        {/if}
+      </div>
     {/if}
 
     {#if s.detailID}
@@ -241,6 +249,26 @@
     color: var(--text);
     font-size: 12px;
     text-align: center;
+    flex-shrink: 0;
+  }
+
+  .toast-with-action {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    text-align: left;
+  }
+
+  .toast-action {
+    min-height: 32px;
+    padding: 4px 10px;
+    border: 1px solid rgba(211, 96, 47, 0.55);
+    border-radius: 6px;
+    background: rgba(211, 96, 47, 0.16);
+    color: var(--wait-text);
+    font: 600 12px var(--sans);
+    cursor: pointer;
     flex-shrink: 0;
   }
 
