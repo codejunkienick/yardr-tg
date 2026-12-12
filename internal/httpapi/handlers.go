@@ -677,14 +677,46 @@ func randomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
+// pinThread is the forum thread a pin call names: an explicit
+// message_thread_id, else the thread topic/conversation resolves to.
+// Conflicting selectors are refused; none means General.
+func (s *Server) pinThread(ctx context.Context, req request) (int64, error) {
+	thread, err := req.positive("message_thread_id")
+	if err != nil {
+		return 0, err
+	}
+	topic, err := req.str("topic")
+	if err != nil {
+		return 0, err
+	}
+	conv, err := req.str("conversation")
+	if err != nil {
+		return 0, err
+	}
+	if topic == "" && conv == "" {
+		return thread, nil
+	}
+	rt, err := s.route(ctx, req)
+	if err != nil {
+		return 0, err
+	}
+	if conv != "" && rt.Conversation != conv {
+		return 0, refuse("topic and conversation do not match")
+	}
+	if thread > 0 && rt.Thread != thread {
+		return 0, refuse("message_thread_id does not match topic or conversation")
+	}
+	return rt.Thread, nil
+}
+
 // apiPin is /v1/pin: keep slot pinned with text, or unpin it; the optional
-// message_thread_id gives the slot of a forum topic.
+// message_thread_id, topic or conversation gives the slot of a forum topic.
 func (s *Server) apiPin(ctx context.Context, req request, _ string) (any, error) {
 	slot, _ := req.str("slot")
 	if !pinSlotRE.MatchString(slot) {
 		return nil, refuse("slot must be 1-32 lowercase letters, digits, _ or -")
 	}
-	thread, err := req.positive("message_thread_id")
+	thread, err := s.pinThread(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -712,7 +744,7 @@ func (s *Server) apiUnpin(ctx context.Context, req request, _ string) (any, erro
 	if !pinSlotRE.MatchString(slot) {
 		return nil, refuse("slot must be 1-32 lowercase letters, digits, _ or -")
 	}
-	thread, err := req.positive("message_thread_id")
+	thread, err := s.pinThread(ctx, req)
 	if err != nil {
 		return nil, err
 	}

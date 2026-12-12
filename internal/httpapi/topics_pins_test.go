@@ -1,6 +1,7 @@
 package httpapi_test
 
 import (
+	"maps"
 	"net/http"
 	"reflect"
 	"strings"
@@ -40,19 +41,21 @@ func TestPinSlot(t *testing.T) {
 }
 
 // A topic's pin is its own slot: sent into the thread silently, edited in
-// place, and apart from the chat root's pin of the same name.
+// place, and apart from the chat root's pin of the same name. Named
+// selectors resolve to the thread; conflicting ones are refused.
 func TestTopicPin(t *testing.T) {
 	b := start(t)
-	pin := func(thread any, text string) map[string]any {
+	if err := b.relay.Topics().EnsureConfigured(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	pin := func(sel map[string]any, text string) map[string]any {
 		body := map[string]any{"slot": "status", "text": text}
-		if thread != nil {
-			body["message_thread_id"] = thread
-		}
+		maps.Copy(body, sel)
 		_, ans := b.post(t, "/v1/pin", secret, body)
 		return ans
 	}
-	a, root := pin(77, "topic v1"), pin(nil, "root")
-	pin(77, "topic v2")
+	a, root := pin(map[string]any{"topic": "ops"}, "topic v1"), pin(nil, "root")
+	pin(map[string]any{"conversation": "1001:topic:77"}, "topic v2")
 	sent := b.called("sendMessage")
 	if len(sent) != 2 || sent[0].Body["message_thread_id"] != float64(77) || sent[0].Body["disable_notification"] != true ||
 		sent[1].Body["message_thread_id"] != nil || a["message_id"] == root["message_id"] {
@@ -60,6 +63,23 @@ func TestTopicPin(t *testing.T) {
 	}
 	if e := b.called("editMessageText"); len(e) != 1 || e[0].Body["message_id"] != float64(1) || e[0].Body["text"] != "topic v2" {
 		t.Fatalf("edit %v", e)
+	}
+	// A named General shares the root slot; conflicts and bad selectors fail.
+	if g := pin(map[string]any{"topic": "general"}, "root v2"); g["message_id"] != root["message_id"] || len(b.called("sendMessage")) != 2 {
+		t.Fatalf("general pin %v", g)
+	}
+	for name, sel := range map[string]map[string]any{
+		"thread vs topic": {"message_thread_id": 99, "topic": "ops"},
+		"topic vs conv":   {"topic": "ops", "conversation": "1001"},
+		"unknown topic":   {"topic": "nope"},
+	} {
+		sel["slot"], sel["text"] = "status", "x"
+		if c, _ := b.post(t, "/v1/pin", secret, sel); c != 400 {
+			t.Fatalf("%s: %d", name, c)
+		}
+	}
+	if _, u := b.post(t, "/v1/unpin", secret, map[string]any{"slot": "status", "topic": "ops"}); u["delivered"] != true || u["message_id"] != a["message_id"] {
+		t.Fatalf("unpin by topic %v", u)
 	}
 	if c, _ := b.post(t, "/v1/unpin", secret, map[string]any{"slot": "status", "message_thread_id": "x"}); c != 400 {
 		t.Fatalf("bad thread: %d", c)
