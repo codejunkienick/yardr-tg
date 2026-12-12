@@ -281,6 +281,8 @@
  "mini.title": "Трекер посылок",
  "mini.unavailable": "Не удалось подключиться. Откройте приложение заново в Telegram.",
  "mini.upcoming": "далее",
+ "mini.updated_ago": "Обновлено {age} назад",
+ "mini.updated_now": "Обновлено только что",
  "mini.waiting": "ожидает",
  "mini.your_turn_partial_empty": "Открытых вопросов нет, но готовые к переносу посылки не удалось загрузить.",
  "nudge.button.cancel": "Отмена",

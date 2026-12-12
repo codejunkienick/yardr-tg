@@ -281,6 +281,8 @@
  "mini.title": "Bead Parcel Tracker",
  "mini.unavailable": "Unable to connect. Reopen the app in Telegram.",
  "mini.upcoming": "upcoming",
+ "mini.updated_ago": "Updated {age} ago",
+ "mini.updated_now": "Updated just now",
  "mini.waiting": "waiting",
  "mini.your_turn_partial_empty": "No open asks, but ready-to-move parcels could not be loaded.",
  "nudge.button.cancel": "Cancel",

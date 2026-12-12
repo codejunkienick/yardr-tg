@@ -182,19 +182,19 @@
   }
 
   .badge-wait {
-    color: #F4B39A;
+    color: var(--wait-text);
     border-color: rgba(211, 96, 47, 0.55);
     background: rgba(211, 96, 47, 0.14);
   }
 
   .badge-fault {
-    color: #F6B8B1;
+    color: var(--fault-text);
     border-color: rgba(229, 103, 90, 0.55);
     background: rgba(229, 103, 90, 0.14);
   }
 
   .stage {
-    border-left: 2px solid #3D4248;
+    border-left: 2px solid var(--border-strong);
     padding-left: 9px;
     display: flex;
     flex-direction: column;
@@ -223,20 +223,21 @@
 
   .bead-row {
     width: 100%;
+    min-height: 44px;
     display: flex;
     align-items: center;
     gap: 7px;
     text-align: left;
-    background: #191C1E;
+    background: var(--surface-inset);
     border: 1px solid var(--border-dim);
     border-radius: 8px;
-    padding: 7px 9px;
+    padding: 10px 10px;
     color: inherit;
     font: inherit;
     cursor: pointer;
   }
 
-  .bead-row:active { background: #212427; }
+  .bead-row:active { background: var(--surface-press); }
 
   .bead-id {
     font-family: var(--mono);
@@ -265,13 +266,14 @@
 
   .backlog-fold {
     width: 100%;
+    min-height: 42px;
     font-family: var(--mono);
     font-size: 12px;
     color: var(--text-2);
-    background: #202326;
-    border: 1px dashed #383D43;
+    background: var(--surface-2);
+    border: 1px dashed var(--border-strong);
     border-radius: 8px;
-    padding: 7px 9px;
+    padding: 9px 10px;
     cursor: pointer;
   }
 

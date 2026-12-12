@@ -71,19 +71,24 @@
 <style>
   .peek-toggle {
     width: 100%;
+    min-height: 42px;
     padding: 0;
     border: 0;
+    border-radius: 6px;
     background: transparent;
     color: inherit;
     font: inherit;
     text-align: left;
     cursor: pointer;
+    display: flex;
+    align-items: center;
   }
 
   .stop-line {
+    width: 100%;
     display: flex;
     justify-content: space-between;
-    align-items: baseline;
+    align-items: center;
     gap: 8px;
     font-size: 12.5px;
     color: var(--text-2);
@@ -105,7 +110,7 @@
 
   .peek-card {
     margin-top: 6px;
-    background: #17191B;
+    background: var(--surface-inset);
     border: 1px solid var(--border);
     border-radius: 8px;
     padding: 8px 9px;
@@ -136,8 +141,9 @@
     background: var(--surface-2);
     color: var(--text-2);
     border-radius: 6px;
-    font: 500 11px var(--sans);
-    padding: 3px 9px;
+    font: 500 12px var(--sans);
+    min-height: 40px;
+    padding: 6px 12px;
     cursor: pointer;
     flex-shrink: 0;
   }

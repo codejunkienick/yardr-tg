@@ -1,24 +1,77 @@
 :root {
   color-scheme: dark;
-  --bg: #161718;
-  --surface: #1d1f21;
-  --surface-2: #24272a;
-  --border: #2c3034;
+  --bg: var(--tg-theme-bg-color, #161718);
+  --surface: var(--tg-theme-secondary-bg-color, #1d1f21);
+  --surface-2: var(--tg-theme-section-bg-color, #24272a);
+  --surface-inset: #17191b;
+  --surface-active: #282b2f;
+  --surface-press: #212427;
+  --bar-bg: var(
+    --tg-theme-bottom-bar-bg-color,
+    var(--tg-theme-secondary-bg-color, #181a1b)
+  );
+  --border: var(--tg-theme-section-separator-color, #2c3034);
   --border-dim: #222528;
-  --text: #f1f3f5;
-  --text-2: #9ba1a8;
-  --muted: #676d74;
+  --border-strong: #3d4248;
+  --text: var(--tg-theme-text-color, #f1f3f5);
+  --text-2: var(
+    --tg-theme-subtitle-text-color,
+    var(--tg-theme-hint-color, #9ba1a8)
+  );
+  --muted: var(--tg-theme-hint-color, #676d74);
   --run: #4cc38a; /* running dot ONLY */
   --wait: #d3602f; /* waiting-on-you ONLY */
+  --wait-text: #f4b39a;
   --fault: #e5675a; /* fault / held ONLY */
+  --fault-text: #f6b8b1;
+  --dot-idle: #30343a;
+  --dot-past: #6d737b;
+  --dot-now-idle: #aeb4bc;
+  --rail: #35393e;
+  --focus-ring: var(--tg-theme-accent-text-color, #7ab8ff);
   --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
   --sans:
     -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, system-ui,
     sans-serif;
 }
 
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: var(--tg-theme-bg-color, #ffffff);
+  --surface: var(--tg-theme-secondary-bg-color, #f4f5f7);
+  --surface-2: var(--tg-theme-section-bg-color, #eaedf0);
+  --surface-inset: #eff1f4;
+  --surface-active: #e2e6eb;
+  --surface-press: #dfe4ea;
+  --bar-bg: var(
+    --tg-theme-bottom-bar-bg-color,
+    var(--tg-theme-secondary-bg-color, #f4f5f7)
+  );
+  --border: var(--tg-theme-section-separator-color, #d5dae0);
+  --border-dim: #e2e6ec;
+  --border-strong: #bcc3cc;
+  --text: var(--tg-theme-text-color, #161718);
+  --text-2: var(
+    --tg-theme-subtitle-text-color,
+    var(--tg-theme-hint-color, #525962)
+  );
+  --muted: var(--tg-theme-hint-color, #6f7782);
+  --wait-text: #a2431a;
+  --fault-text: #b83b2f;
+  --dot-idle: #cfd5dc;
+  --dot-past: #8c95a0;
+  --dot-now-idle: #5c646e;
+  --rail: #cbd1d8;
+  --focus-ring: var(--tg-theme-accent-text-color, #1d6fe2);
+}
+
 * {
   box-sizing: border-box;
+}
+
+:where(button, a, textarea, input, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 html,
@@ -35,7 +88,7 @@ body {
 #app {
   display: flex;
   flex-direction: column;
-  min-height: 100dvh;
+  min-height: var(--tg-viewport-stable-height, 100dvh);
 }
 
 #launch-message {

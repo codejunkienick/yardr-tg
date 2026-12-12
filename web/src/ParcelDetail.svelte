@@ -145,12 +145,12 @@
   .ask-open-btn {
     display: inline-flex;
     align-items: center;
-    min-height: 36px;
-    padding: 6px 9px;
+    min-height: 42px;
+    padding: 8px 11px;
     border: 1px solid rgba(211, 96, 47, 0.55);
     border-radius: 8px;
     background: rgba(211, 96, 47, 0.18);
-    color: #F4B39A;
+    color: var(--wait-text);
     font: 600 12px var(--sans);
     cursor: pointer;
     flex-shrink: 0;
@@ -187,8 +187,8 @@
   .outline-action {
     display: inline-flex;
     align-items: center;
-    min-height: 36px;
-    padding: 6px 9px;
+    min-height: 42px;
+    padding: 8px 11px;
     border: 1px solid var(--border);
     border-radius: 8px;
     background: transparent;

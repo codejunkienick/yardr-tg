@@ -191,8 +191,8 @@
   }
 
   button, textarea {
-    min-height: 40px;
-    padding: 7px 10px;
+    min-height: 42px;
+    padding: 8px 11px;
     border: 1px solid var(--border);
     border-radius: 8px;
     background: var(--surface-2);
@@ -219,13 +219,13 @@
   .confirm-btn {
     border-color: rgba(211, 96, 47, 0.55);
     background: rgba(211, 96, 47, 0.18);
-    color: #F4B39A;
+    color: var(--wait-text);
   }
 
   .terminal-btn {
     border-color: var(--fault);
     background: rgba(220, 76, 76, 0.18);
-    color: #F7B4B4;
+    color: var(--fault-text);
   }
 
   label { display: grid; gap: 6px; color: var(--text-2); font-size: 12px; }

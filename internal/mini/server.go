@@ -7,15 +7,19 @@ import (
 	"context"
 	"crypto/sha256"
 	_ "embed"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/net/html"
 
 	"yardr-tg/internal/cards"
 	"yardr-tg/internal/config"
@@ -26,7 +30,10 @@ import (
 //go:embed assets/index.html
 var indexHTML []byte
 
-const contentPolicy = "default-src 'none'; script-src 'self' 'unsafe-inline' https://telegram.org; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'"
+const (
+	contentPolicyStatic   = "default-src 'none'; script-src 'self' https://telegram.org; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; base-uri 'none'; frame-ancestors https://web.telegram.org"
+	contentPolicyTemplate = "default-src 'none'; script-src 'self' %s https://telegram.org; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; base-uri 'none'; frame-ancestors https://web.telegram.org"
+)
 
 // CardResurfacer resurfaces an open native card in Telegram chat.
 type CardResurfacer interface {
@@ -69,6 +76,7 @@ type Server struct {
 	log          *slog.Logger
 	now          func() time.Time
 	bootstrap    []byte
+	csp          string
 	indexGzip    []byte
 	indexETag    string
 	openAskMu    sync.Mutex
@@ -111,6 +119,10 @@ func New(o Options) (*Server, error) {
 	if base == "" {
 		base = config.DefaultMiniBasePath
 	}
+	csp, err := buildContentPolicy(indexHTML)
+	if err != nil {
+		return nil, err
+	}
 	indexGzip, err := gzipBytes(indexHTML)
 	if err != nil {
 		return nil, err
@@ -136,6 +148,7 @@ func New(o Options) (*Server, error) {
 		log:         log,
 		now:         now,
 		bootstrap:   payload,
+		csp:         csp,
 		indexGzip:   indexGzip,
 		indexETag:   weakETag(indexHTML),
 		openAskLast: make(map[string]openAskEntry),
@@ -149,7 +162,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Cache-Control", "no-store")
-	h.Set("Content-Security-Policy", contentPolicy)
+	csp := contentPolicyStatic
+	if s != nil && s.csp != "" {
+		csp = s.csp
+	}
+	h.Set("Content-Security-Policy", csp)
 
 	h.Set("Content-Type", "application/json")
 	p := r.URL.Path
@@ -318,6 +335,35 @@ func gzipBytes(data []byte) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+func buildContentPolicy(raw []byte) (string, error) {
+	doc, err := html.Parse(bytes.NewReader(raw))
+	if err != nil {
+		return "", fmt.Errorf("mini: parse embedded shell: %w", err)
+	}
+	var hashes []string
+	for node := range doc.Descendants() {
+		if node.Type != html.ElementNode || node.Data != "script" {
+			continue
+		}
+		hasSrc := false
+		for _, attr := range node.Attr {
+			if attr.Key == "src" && attr.Val != "" {
+				hasSrc = true
+				break
+			}
+		}
+		if hasSrc || node.FirstChild == nil || node.FirstChild.Type != html.TextNode {
+			continue
+		}
+		sum := sha256.Sum256([]byte(node.FirstChild.Data))
+		hashes = append(hashes, "'sha256-"+base64.StdEncoding.EncodeToString(sum[:])+"'")
+	}
+	if len(hashes) == 0 {
+		return "", errors.New("mini: embedded shell has no inline script")
+	}
+	return fmt.Sprintf(contentPolicyTemplate, strings.Join(hashes, " ")), nil
 }
 
 func writeError(w http.ResponseWriter, status int, msg string) {

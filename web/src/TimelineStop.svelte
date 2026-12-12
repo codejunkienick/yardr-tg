@@ -81,12 +81,12 @@
     width: 9px;
     height: 9px;
     border-radius: 50%;
-    margin-top: 4px;
-    background: #676D74;
+    margin-top: 16px;
+    background: var(--muted);
     flex-shrink: 0;
   }
 
-  .rail-node.done { background: #7D848C; }
+  .rail-node.done { background: var(--dot-past); }
   .rail-node.now-run {
     background: var(--run);
     animation: pulse-run 2s ease-in-out infinite;
@@ -100,51 +100,57 @@
     box-shadow: 0 0 0 4px rgba(229, 103, 90, 0.22);
   }
   .rail-node.now-idle {
-    background: #AEB4BC;
+    background: var(--dot-now-idle);
     box-shadow: 0 0 0 3px rgba(174, 180, 188, 0.16);
   }
   .rail-node.fault { background: var(--fault); }
   .rail-node.upcoming {
     background: transparent;
-    border: 1.5px solid #454A50;
+    border: 1.5px solid var(--border-strong);
   }
 
   .rail-line {
     width: 1.5px;
     flex: 1;
     min-height: 12px;
-    background: #35393E;
+    background: var(--rail);
     margin: 2px 0;
   }
 
   .rail-line.dotted {
     background: none;
-    border-left: 1.5px dotted #3E4349;
+    border-left: 1.5px dotted var(--border-strong);
     width: 0;
   }
 
   .stop-body {
-    padding-bottom: 10px;
+    padding-bottom: 4px;
     min-width: 0;
   }
 
-  .stop.last .stop-body { padding-bottom: 2px; }
+  .stop.last .stop-body { padding-bottom: 0; }
 
   .stop-toggle {
     width: 100%;
+    min-height: 42px;
     padding: 0;
     border: 0;
+    border-radius: 6px;
     background: transparent;
     color: inherit;
     font: inherit;
     text-align: left;
     cursor: pointer;
+    display: flex;
+    align-items: center;
   }
 
   .stop-line {
+    width: 100%;
+    min-height: 40px;
     display: flex;
     justify-content: space-between;
-    align-items: baseline;
+    align-items: center;
     gap: 8px;
     font-size: 12.5px;
     color: var(--text-2);
@@ -172,8 +178,8 @@
   }
 
   .stop-card {
-    margin-top: 6px;
-    background: #17191B;
+    margin-top: 4px;
+    background: var(--surface-inset);
     border: 1px solid var(--border);
     border-radius: 8px;
     padding: 8px 9px;

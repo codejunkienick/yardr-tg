@@ -141,9 +141,10 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 5px 10px;
+    min-height: 40px;
+    padding: 8px 12px;
     border-radius: 999px;
-    font: 500 12px var(--sans);
+    font: 500 12.5px var(--sans);
     background: var(--surface);
     color: var(--text-2);
     border: 1px solid var(--border);
@@ -152,9 +153,9 @@
   }
 
   .chip[aria-selected="true"] {
-    background: #282B2F;
+    background: var(--surface-active);
     color: var(--text);
-    border-color: #3D4248;
+    border-color: var(--border-strong);
   }
 
   .chip-count {
@@ -175,7 +176,7 @@
 
   .sortbar {
     display: flex;
-    gap: 2px;
+    gap: 6px;
     padding: 7px 14px;
     border-bottom: 1px solid var(--border-dim);
     flex-shrink: 0;
@@ -183,19 +184,21 @@
 
   .sort-btn {
     flex: 1;
+    min-height: 40px;
     border: 1px solid var(--border);
     border-radius: 8px;
     background: var(--surface);
     color: var(--text-2);
-    font: 500 12px var(--sans);
-    padding: 5px 10px;
+    font: 500 12.5px var(--sans);
+    padding: 8px 10px;
     white-space: nowrap;
     cursor: pointer;
   }
 
   .sort-btn.active {
-    background: #282B2F;
+    background: var(--surface-active);
     color: var(--text);
+    border-color: var(--border-strong);
   }
 
   .parcel {
@@ -213,7 +216,7 @@
     cursor: pointer;
   }
 
-  .parcel:active { background: #212427; }
+  .parcel:active { background: var(--surface-press); }
   .parcel.attention-wait { border-left: 2px solid var(--wait); }
   .parcel.attention-fault { border-left: 2px solid var(--fault); }
 
@@ -248,14 +251,14 @@
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: #30343A;
+    background: var(--dot-idle);
   }
 
-  .sdot.past { background: #6D737B; }
+  .sdot.past { background: var(--dot-past); }
   .sdot.now-run { background: var(--run); width: 7px; height: 7px; }
   .sdot.now-wait { background: var(--wait); width: 7px; height: 7px; }
   .sdot.now-fault { background: var(--fault); width: 7px; height: 7px; }
-  .sdot.now-idle { background: #AEB4BC; width: 7px; height: 7px; }
+  .sdot.now-idle { background: var(--dot-now-idle); width: 7px; height: 7px; }
 
   .parcel-title {
     font-size: 13.5px;
@@ -290,7 +293,7 @@
     border-radius: 9px;
     background: rgba(211, 96, 47, 0.12);
     border: 1px solid rgba(211, 96, 47, 0.4);
-    color: #F4B39A;
+    color: var(--wait-text);
     font-size: 12px;
     line-height: 1.35;
   }
@@ -299,7 +302,7 @@
     font-family: var(--mono);
     font-size: 10.5px;
     font-weight: 700;
-    color: #F4B39A;
+    color: var(--wait-text);
     background: rgba(211, 96, 47, 0.18);
     border: 1px solid rgba(211, 96, 47, 0.55);
     padding: 1px 6px;
@@ -312,8 +315,8 @@
     font-family: var(--mono);
     font-size: 10.5px;
     color: var(--text-2);
-    background: #202326;
-    border: 1px dashed #383D43;
+    background: var(--surface-2);
+    border: 1px dashed var(--border-strong);
     padding: 1px 6px;
     border-radius: 5px;
     white-space: nowrap;

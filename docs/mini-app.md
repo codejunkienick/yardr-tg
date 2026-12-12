@@ -50,8 +50,10 @@ Defense in depth, outside in:
    or RU catalog from `/mini/api/bootstrap`. Every response carries
    `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
    `Cache-Control: no-store` and a strict `Content-Security-Policy`
-   (`default-src 'none'`, scripts only from `'self'`, inline and
-   `https://telegram.org`, `connect-src 'self'`, `frame-ancestors 'none'`).
+   (`default-src 'none'`, scripts only from `'self'`, the startup SHA-256 hash
+   of the embedded inline module script and `https://telegram.org`,
+   `connect-src 'self'`, `frame-ancestors https://web.telegram.org` so Telegram
+   Web A/K clients can embed the Mini App).
 3. **Cryptographic auth gate.** Every `/mini/api/*` request must carry the
    raw Telegram WebApp `initData` in the `X-Telegram-Init-Data` header
    (never query params or cookies). The bridge verifies it before touching
@@ -166,9 +168,10 @@ See [`configuration.md`](configuration.md) for the full settings reference.
   last 24 hours; history beyond that stays in chat and the yard.
 - **Inline `diff --stat` only.** Change previews are stat summaries, never
   full diffs or file contents.
-- **Dark graphite shell.** `#161718` background; `#4CC38A` marks running,
-  `#D3602F` marks waiting-on-you, `#E5675A` marks fault/held — no other
-  status colours.
+- **Graphite default + Telegram theme.** Follows Telegram's Light/Dark
+  `themeParams` with dark graphite (`#161718`) as the default fallback;
+  `#4CC38A` marks running, `#D3602F` marks waiting-on-you, `#E5675A` marks
+  fault/held — no other status colours.
 
 ## Frontend development
 

@@ -2,6 +2,7 @@ import {
   type Bootstrap,
   type Detail,
   type Filter,
+  formatDuration,
   type Home,
   type Move,
   miniAPI,
@@ -9,7 +10,7 @@ import {
   type SortMode,
   type Translate,
 } from "./api";
-import { haptic, webApp } from "./telegram";
+import { haptic, parseStartBead, webApp } from "./telegram";
 
 export type Tab = "parcels" | "lines";
 // expired: initData was refused (403), reopening the Mini App is the only fix.
@@ -29,9 +30,13 @@ export class MiniState {
   filter = $state<Filter>("in_transit");
   sort = $state<SortMode>("attention");
   home = $state<Home>();
+  homeLoading = $state(false);
+  homeUpdatedAt = $state<number>();
   homeIssue = $state<Issue>();
   detail = $state<Detail>();
   detailID = $state("");
+  detailLoading = $state(false);
+  detailUpdatedAt = $state<number>();
   detailIssue = $state<Issue>();
   mediaIndex = $state<number>();
   openingCardID = $state("");
@@ -83,6 +88,14 @@ export class MiniState {
   );
   issue = $derived(this.detailID ? this.detailIssue : this.homeIssue);
   hasContent = $derived(Boolean(this.detailID ? this.detail : this.home));
+  loading = $derived(this.detailID ? this.detailLoading : this.homeLoading);
+  updatedLabel = $derived.by(() => {
+    const at = this.detailID ? this.detailUpdatedAt : this.homeUpdatedAt;
+    if (!at) return "";
+    const seconds = Math.max(0, Math.floor((this.now - at) / 1000));
+    if (seconds < 5) return this.tr("mini.updated_now");
+    return this.tr("mini.updated_ago", { age: formatDuration(seconds) });
+  });
 
   // Starts the clock and the bootstrap; returns the teardown.
   run(): () => void {
@@ -109,7 +122,13 @@ export class MiniState {
       if (result.lang) document.documentElement.lang = result.lang;
       if (result.strings?.["mini.title"])
         document.title = result.strings["mini.title"];
-      await this.loadHome();
+      const startBead = parseStartBead();
+      if (startBead) {
+        void this.loadHome();
+        await this.#loadDetail(startBead, false);
+      } else {
+        await this.loadHome();
+      }
     } catch {
       if (!signal.aborted) this.launchError = true;
     }
@@ -122,6 +141,8 @@ export class MiniState {
       this.#detailRequest?.abort();
       this.detailID = "";
       this.detail = undefined;
+      this.detailLoading = false;
+      this.detailUpdatedAt = undefined;
       this.detailIssue = undefined;
     } else {
       this.tab = "parcels";
@@ -150,6 +171,7 @@ export class MiniState {
     this.#homeRequest?.abort();
     const request = new AbortController();
     this.#homeRequest = request;
+    this.homeLoading = true;
     this.homeIssue = undefined;
     try {
       const result = await this.api.json<Home>("/home", {
@@ -166,9 +188,12 @@ export class MiniState {
         throw new Error("Invalid Mini App home response");
       }
       this.home = result;
+      this.homeUpdatedAt = Date.now();
       this.homeIssue = undefined;
     } catch (err) {
       if (!request.signal.aborted) this.homeIssue = issueOf(err);
+    } finally {
+      if (!request.signal.aborted) this.homeLoading = false;
     }
   };
 
@@ -180,7 +205,11 @@ export class MiniState {
     this.#detailRequest = request;
     this.mediaIndex = refresh ? this.mediaIndex : undefined;
     this.detailID = id;
-    if (!refresh) this.detail = undefined;
+    this.detailLoading = true;
+    if (!refresh) {
+      this.detail = undefined;
+      this.detailUpdatedAt = undefined;
+    }
     this.detailIssue = undefined;
     try {
       const result = await this.api.json<Detail>(
@@ -191,8 +220,11 @@ export class MiniState {
       if (result?.id !== id)
         throw new Error("Invalid Mini App detail response");
       this.detail = result;
+      this.detailUpdatedAt = Date.now();
     } catch (err) {
       if (!request.signal.aborted) this.detailIssue = issueOf(err);
+    } finally {
+      if (!request.signal.aborted) this.detailLoading = false;
     }
   }
 

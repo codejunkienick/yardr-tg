@@ -36,12 +36,14 @@
   }
 
   button {
+    min-height: 40px;
     border: 1px solid var(--border);
     border-radius: 7px;
     background: var(--surface-2);
     color: var(--text);
     font: 600 12px var(--sans);
-    padding: 4px 10px;
+    padding: 6px 12px;
     cursor: pointer;
+    flex-shrink: 0;
   }
 </style>
