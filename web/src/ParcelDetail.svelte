@@ -118,6 +118,68 @@
     }
     return { kind: "pass" as const, glyph: "✓", label: tr("mini.gate_pass", { sha }), line: gate.line };
   });
+  const expertState = $derived.by(() => {
+    const rev = detail.expert_review;
+    if (!rev) return undefined;
+    const sha = rev.sha ? rev.sha.slice(0, 7) : "";
+    const verdict =
+      rev.verdict === "accepted"
+        ? tr("mini.expert_verdict_accepted")
+        : rev.verdict === "findings"
+          ? tr("mini.expert_verdict_findings")
+          : "";
+    if (rev.status === "match" && sha) {
+      return {
+        kind: "match" as const,
+        glyph: "✓",
+        label: verdict
+          ? tr("mini.expert_match", { verdict, sha })
+          : tr("mini.expert_match_sha", { sha }),
+        title: rev.author ? `${rev.author} · ${rev.sha}` : rev.sha,
+      };
+    }
+    if (rev.status === "stale" && sha) {
+      return {
+        kind: "stale" as const,
+        glyph: "!",
+        label: tr("mini.expert_stale", { sha }),
+        title: rev.author ? `${rev.author} · ${rev.sha}` : rev.sha,
+      };
+    }
+    return {
+      kind: "unknown" as const,
+      glyph: "?",
+      label: tr("mini.expert_unknown"),
+      title: rev.author ?? "",
+    };
+  });
+  const landingState = $derived.by(() => {
+    const lt = detail.landing_test;
+    if (!lt) return undefined;
+    const sha = lt.sha ? lt.sha.slice(0, 7) : "";
+    if (lt.status === "pass") {
+      return {
+        kind: "pass" as const,
+        glyph: "✓",
+        label: sha ? tr("mini.landing_pass", { sha }) : tr("mini.landing_pass_nosha"),
+        line: lt.line ?? "",
+      };
+    }
+    if (lt.status === "fail") {
+      return {
+        kind: "fail" as const,
+        glyph: "✕",
+        label: sha ? tr("mini.landing_fail", { sha }) : tr("mini.landing_fail_nosha"),
+        line: lt.line ?? "",
+      };
+    }
+    return {
+      kind: "unknown" as const,
+      glyph: "?",
+      label: tr("mini.landing_unknown"),
+      line: lt.line ?? "",
+    };
+  });
   const outboundLinks = $derived.by(() => {
     const items: { url: string; label: string }[] = [];
     const seen = new Set<string>();
@@ -127,13 +189,10 @@
       const text = [link.kind, link.source].filter(Boolean).join(" · ") || hostOf(link.url);
       items.push({ url: link.url, label: `${text} ↗` });
     }
-    if (detail.forge_url && isSafeHTTP(detail.forge_url) && !seen.has(detail.forge_url)) {
-      items.push({ url: detail.forge_url, label: tr("mini.forge_link") });
-    }
     return items;
   });
   const hasChangeCard = $derived(Boolean(
-    gateState || detail.commits?.length || detail.diff_stat || outboundLinks.length,
+    gateState || expertState || landingState || detail.head_sha || detail.commits?.length || detail.diff_stat || outboundLinks.length,
   ));
   const children = $derived(detail.children ?? []);
   const childDone = $derived(
@@ -268,8 +327,20 @@
 
 {#if hasChangeCard}
   <section class="change-card" aria-label={tr("mini.diff_summary")}>
-    {#if gateState || detail.head_sha}
+    {#if expertState || landingState || gateState || detail.head_sha}
       <div class="change-meta">
+        {#if expertState}
+          <span class={["expert-pill", `expert-${expertState.kind}`]} title={expertState.title || undefined}>
+            <span aria-hidden="true">{expertState.glyph}</span>
+            {expertState.label}
+          </span>
+        {/if}
+        {#if landingState}
+          <span class={["landing-pill", `landing-${landingState.kind}`]} title={landingState.line || undefined}>
+            <span aria-hidden="true">{landingState.glyph}</span>
+            {landingState.label}
+          </span>
+        {/if}
         {#if gateState}
           <span class={["gate-pill", `gate-${gateState.kind}`]} title={gateState.line}>
             <span aria-hidden="true">{gateState.glyph}</span>
@@ -713,7 +784,7 @@
     gap: 6px;
   }
 
-  .gate-pill {
+  .gate-pill, .expert-pill, .landing-pill {
     display: inline-flex;
     align-items: center;
     gap: 5px;
@@ -724,22 +795,32 @@
     line-height: 1.25;
   }
 
-  .gate-pass {
+  .landing-pill {
+    border-radius: 6px;
+  }
+
+  .gate-pass, .expert-match, .landing-pass {
     border-color: rgba(76, 195, 138, 0.5);
     background: rgba(76, 195, 138, 0.14);
     color: var(--text);
   }
 
-  .gate-stale {
+  .gate-stale, .expert-stale {
     border-color: rgba(211, 96, 47, 0.5);
     background: rgba(211, 96, 47, 0.16);
     color: var(--wait-text);
   }
 
-  .gate-fail {
+  .gate-fail, .landing-fail {
     border-color: rgba(229, 103, 90, 0.55);
     background: rgba(229, 103, 90, 0.16);
     color: var(--fault-text);
+  }
+
+  .expert-unknown, .landing-unknown {
+    border-color: var(--border);
+    background: var(--surface-2);
+    color: var(--text-2);
   }
 
   .head-sha {

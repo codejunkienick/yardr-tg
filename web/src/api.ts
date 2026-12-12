@@ -146,6 +146,19 @@ export interface BeadGate {
   exact_head: boolean;
 }
 
+export interface ExpertReview {
+  status: "match" | "stale" | "unknown";
+  verdict?: "accepted" | "findings";
+  sha?: string;
+  author?: string;
+}
+
+export interface LandingTest {
+  status: "pass" | "fail" | "unknown";
+  sha?: string;
+  line?: string;
+}
+
 export interface RelatedBead {
   id: string;
   title: string;
@@ -181,6 +194,8 @@ export interface Detail {
   commits?: BeadCommit[];
   links?: BeadLink[];
   gate?: BeadGate;
+  expert_review?: ExpertReview;
+  landing_test?: LandingTest;
   stops: Stop[] | null;
   media?: MediaItem[];
   children?: RelatedBead[];

@@ -52,29 +52,95 @@ func TestMiniDiffStat(t *testing.T) {
 		{Seq: 2, Kind: "note", Text: "test: go test ./... @ " + headSHA[:7] + ": fail, 1 failed"}}
 	got := s.beadChangesResolved(t.Context(), "yt-one", nil, notes, &depot, nil)
 	if len(got.DiffStat) != maxDiffStat || !strings.HasSuffix(got.DiffStat, "…") || strings.Contains(got.DiffStat, "payload line") ||
-		got.ForgeURL != "https://forge.example/project/repo/compare/main...yard/yt-one" ||
+		got.ForgeURL != "" || len(got.Links) != 0 ||
 		got.HeadSHA != headSHA || len(got.Commits) != 2 || got.Commits[0].Subject != "second change" ||
-		got.Commits[1].Subject != "first change" || got.Gate == nil || !got.Gate.ExactHead || got.Gate.Status != "fail" {
+		got.Commits[1].Subject != "first change" || got.Gate == nil || !got.Gate.ExactHead || got.Gate.Status != "fail" ||
+		got.ExpertReview == nil || got.ExpertReview.Status != "unknown" {
 		t.Fatalf("changes=%+v", got)
+	}
+	// Speculative /compare/ URL must not be synthesized even with ForgeBaseURL set.
+	s.cfg.Mini.ForgeBaseURL = "https://forge.example"
+	if got := s.beadChangesResolved(t.Context(), "yt-one", nil, nil, &depot, nil); got.ForgeURL != "" || len(got.Links) != 0 {
+		t.Fatalf("speculative forge url=%+v", got)
 	}
 	links := []yard.Link{
 		{Kind: "bad", URL: "javascript:alert(1)"},
 		{Kind: "userinfo", URL: "https://u:p@forge.example/repo"},
 		{Kind: "ctrl", URL: "https://forge.example/a\nb"},
-		{Kind: "pr", Source: "forgejo", URL: "https://forge.example/project/repo/pulls/1"},
+		{Kind: "loop", Source: "local", URL: "http://localhost:8080/app"},
+		{Kind: "pr", Source: "forgejo", URL: "http://127.0.0.1:3301/odyssey/odyssey/pulls/12"},
 		{Kind: "preview", Source: "staging", URL: "http://preview.example/app"},
 	}
 	wantLinks := []beadLink{
-		{Kind: "pr", Source: "forgejo", URL: "https://forge.example/project/repo/pulls/1"},
+		{Kind: "pr", Source: "forgejo", URL: "https://forge.example/odyssey/odyssey/pulls/12"},
 		{Kind: "preview", Source: "staging", URL: "http://preview.example/app"},
 	}
 	if got := s.beadChangesResolved(t.Context(), "yt-missing", links, nil, &depot, nil); got.DiffStat != "" ||
 		got.ForgeURL != wantLinks[0].URL || !slices.Equal(got.Links, wantLinks) {
-		t.Fatalf("missing branch: %+v", got)
+		t.Fatalf("rewritten links: %+v", got)
+	}
+	for _, base := range []string{"", "http://127.0.0.1:3301", "http://[::1]:3301"} {
+		s.cfg.Mini.ForgeBaseURL = base
+		got := s.beadChangesResolved(t.Context(), "yt-missing", links[:5], nil, &depot, nil)
+		if got.ForgeURL != "" || len(got.Links) != 0 {
+			t.Fatalf("base=%q leaked loopback link: %+v", base, got)
+		}
 	}
 	s.cfg.Path = dir
 	if got := s.beadChangesResolved(t.Context(), "yt-one", nil, notes, &depot, nil); got.DiffStat != "" || got.HeadSHA != "" || len(got.Commits) != 0 {
 		t.Fatalf("protected repo leaked git data: %+v", got)
+	}
+}
+
+func TestMiniExpertReviewAndLandingTest(t *testing.T) {
+	dir, headSHA := beadGitRepo(t, "yt-exp")
+	otherSHA := strings.Repeat("a", 40)
+	s := Server{cfg: &config.Config{}}
+	depot := yard.Depot{Path: dir, Base: "main"}
+	note := func(seq uint64, author, text string) yard.BeadNote {
+		return yard.BeadNote{Seq: seq, Author: author, Text: text}
+	}
+
+	for _, tc := range []struct {
+		name, id, wantStatus, wantVerdict, wantLand, wantGate string
+		notes                                                 []yard.BeadNote
+	}{
+		{"match_and_landing_pass_separate_from_gate", "yt-exp", "match", "accepted", "pass", "fail", []yard.BeadNote{
+			note(1, "yt-exp-new", "test: go test ./... @ "+headSHA[:7]+": fail, 1 failed"),
+			note(2, "yt-exp-review-expert", "Head: "+headSHA+"\nVERDICT: ACCEPTED "+headSHA[:7]),
+			note(3, "odyssey-assembly", "merged "+headSHA[:10]+" onto main, tested with sh .yardr/test"),
+		}},
+		{"stale_head", "yt-exp", "stale", "findings", "", "", []yard.BeadNote{
+			note(1, "yt-exp-review-expert", "Head: "+otherSHA+"\nVERDICT: FINDINGS "+otherSHA[:7]),
+		}},
+		{"spoofed_builder_ignored", "yt-exp", "unknown", "", "", "", []yard.BeadNote{
+			note(1, "yt-exp-new", "Head: "+headSHA+"\nVERDICT: ACCEPTED "+headSHA[:7]),
+			note(2, "other-review-expert", "Head: "+headSHA+"\nVERDICT: ACCEPTED "+headSHA[:7]),
+		}},
+		{"pruned_branch_resolves_assembly_merged_sha", "yt-pruned", "match", "accepted", "unknown", "", []yard.BeadNote{
+			note(1, "yt-pruned-review-expert", "Head: "+headSHA+"\nVERDICT: ACCEPTED "+headSHA[:7]),
+			note(2, "yard-assembly", "merged "+headSHA[:10]+" onto main"),
+		}},
+		{"assembly_test_fail", "yt-exp", "unknown", "", "fail", "", []yard.BeadNote{
+			note(1, "yard-assembly", "test: go test -race ./... @ "+headSHA[:7]+": fail, 1 failed"),
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := s.beadChangesResolved(t.Context(), tc.id, nil, tc.notes, &depot, nil)
+			if got.ExpertReview == nil || got.ExpertReview.Status != tc.wantStatus || got.ExpertReview.Verdict != tc.wantVerdict {
+				t.Fatalf("expert=%+v want status=%s verdict=%s", got.ExpertReview, tc.wantStatus, tc.wantVerdict)
+			}
+			gotLand, gotGate := "", ""
+			if got.LandingTest != nil {
+				gotLand = got.LandingTest.Status
+			}
+			if got.Gate != nil {
+				gotGate = got.Gate.Status
+			}
+			if gotLand != tc.wantLand || gotGate != tc.wantGate {
+				t.Fatalf("landing=%+v gate=%+v want %q/%q", got.LandingTest, got.Gate, tc.wantLand, tc.wantGate)
+			}
+		})
 	}
 }
 

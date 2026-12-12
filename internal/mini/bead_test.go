@@ -168,7 +168,7 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 			if !got.CanRelease || got.Revision != bead.Revision || len(got.Moves) != 1 || !got.Moves[0].NoteRequired {
 				t.Fatalf("actions=%+v revision=%s", got.beadActions, got.Revision)
 			}
-			if got.HeadSHA != head || got.DiffStat == "" || got.ForgeURL != "https://forge.example/project/repo/compare/main...yard/yt-loop" {
+			if got.HeadSHA != head || got.DiffStat == "" || got.ForgeURL != "" || got.ExpertReview == nil || got.ExpertReview.Status != "unknown" {
 				t.Fatalf("live changes=%+v", got.beadChanges)
 			}
 			wantOpts := []askOptionItem{{Number: 1, Label: "SQLite", Consequence: "one file", Recommended: true}, {Number: 2, Label: "Postgres", Consequence: "a server"}}
