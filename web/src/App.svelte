@@ -7,7 +7,7 @@
   import ParcelList from "./ParcelList.svelte";
   import StatusBanner from "./StatusBanner.svelte";
   import { MiniState } from "./state.svelte";
-  import { backButton, haptic, watchTelegramTheme, webApp } from "./telegram";
+  import { backButton, expandForPlatform, haptic, watchTelegramTheme, webApp } from "./telegram";
 
   let { openTelegram, unavailable }: { openTelegram: string; unavailable: string } = $props();
   const s = new MiniState();
@@ -39,7 +39,7 @@
     const stopTheme = watchTelegramTheme();
     backButton?.onClick(s.goBack);
     webApp?.ready();
-    webApp?.expand();
+    expandForPlatform(webApp);
     return () => {
       stop();
       stopTheme();
@@ -215,7 +215,7 @@
   }
 
   .topbar {
-    padding: calc(env(safe-area-inset-top) + 8px) 14px 8px;
+    padding: calc(var(--sa-t) + 8px) 14px 8px;
     border-bottom: 1px solid var(--border-dim);
     display: flex;
     align-items: center;
@@ -377,7 +377,7 @@
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
-    padding: 6px 12px calc(env(safe-area-inset-bottom) + 8px);
+    padding: 6px 12px calc(var(--sa-b) + 8px);
     border-top: 1px solid var(--border);
     background: var(--bar-bg);
     flex-shrink: 0;
@@ -407,7 +407,7 @@
   .actionbar {
     border-top: 1px solid var(--border);
     background: var(--bar-bg);
-    padding: 8px 12px calc(env(safe-area-inset-bottom) + 10px);
+    padding: 8px 12px calc(var(--sa-b) + 10px);
     display: flex;
     gap: 8px;
     flex-shrink: 0;
@@ -432,6 +432,23 @@
     border-color: rgba(211, 96, 47, 0.55);
     color: var(--wait-text);
     background: rgba(211, 96, 47, 0.14);
+  }
+
+  @media (min-width: 821px) {
+    .topbar {
+      padding-left: max(calc(14px + var(--sa-l)), calc((100% - 880px) / 2 + 14px + var(--sa-l)));
+      padding-right: max(calc(14px + var(--sa-r)), calc((100% - 880px) / 2 + 14px + var(--sa-r)));
+    }
+
+    .tabbar, .actionbar {
+      padding-left: max(calc(12px + var(--sa-l)), calc((100% - 880px) / 2 + 12px + var(--sa-l)));
+      padding-right: max(calc(12px + var(--sa-r)), calc((100% - 880px) / 2 + 12px + var(--sa-r)));
+    }
+
+    .toast {
+      width: min(856px, calc(100% - 24px));
+      margin-inline: auto;
+    }
   }
 
   @media (prefers-reduced-motion: reduce) {

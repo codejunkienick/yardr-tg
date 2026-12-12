@@ -11,8 +11,10 @@ interface TelegramWebApp {
   };
   colorScheme?: "light" | "dark";
   themeParams?: TelegramThemeParams;
+  platform?: string;
   ready(): void;
   expand(): void;
+  requestFullscreen?(): void;
   close(): void;
   isVersionAtLeast?(version: string): boolean;
   setHeaderColor?(color: string): void;
@@ -86,4 +88,38 @@ export function watchTelegramTheme(): () => void {
   return () => {
     webApp?.offEvent?.("themeChanged", matchTelegramChrome);
   };
+}
+
+export function isDesktopTelegramPlatform(platform: unknown): boolean {
+  return platform === "tdesktop" || platform === "macos";
+}
+
+interface ViewportWebApp {
+  platform?: unknown;
+  expand?: unknown;
+  requestFullscreen?: unknown;
+}
+
+export function expandForPlatform(
+  app: ViewportWebApp | null | undefined,
+): void {
+  if (!app) return;
+  if (
+    isDesktopTelegramPlatform(app.platform) &&
+    typeof app.requestFullscreen === "function"
+  ) {
+    try {
+      app.requestFullscreen();
+      return;
+    } catch {
+      // Fall through to expand() below.
+    }
+  }
+  if (typeof app.expand === "function") {
+    try {
+      app.expand();
+    } catch {
+      // Best-effort viewport chrome; ignore client failures.
+    }
+  }
 }

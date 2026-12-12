@@ -324,4 +324,11 @@
     white-space: nowrap;
     flex-shrink: 0;
   }
+
+  @media (min-width: 821px) {
+    .chips, .sortbar {
+      padding-left: max(calc(14px + var(--sa-l)), calc((100% - 880px) / 2 + 14px + var(--sa-l)));
+      padding-right: max(calc(14px + var(--sa-r)), calc((100% - 880px) / 2 + 14px + var(--sa-r)));
+    }
+  }
 </style>

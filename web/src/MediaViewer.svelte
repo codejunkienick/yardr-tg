@@ -614,8 +614,7 @@
     max-width: none;
     max-height: none;
     margin: 0;
-    padding: env(safe-area-inset-top) env(safe-area-inset-right)
-      env(safe-area-inset-bottom) env(safe-area-inset-left);
+    padding: var(--sa-t) var(--sa-r) var(--sa-b) var(--sa-l);
     border: 0;
     background: #0c0d10;
     color: #f0f1f4;
@@ -729,7 +728,7 @@
     position: absolute;
     left: 12px;
     right: 12px;
-    bottom: calc(70px + env(safe-area-inset-bottom));
+    bottom: calc(70px + var(--sa-b));
     z-index: 3;
     pointer-events: none;
     padding: 8px 12px;
@@ -748,7 +747,7 @@
     z-index: 2;
     display: grid;
     gap: 8px;
-    padding: 12px 12px calc(12px + env(safe-area-inset-bottom));
+    padding: 12px 12px calc(12px + var(--sa-b));
     border-top: 1px solid #3b3f49;
     border-radius: 14px 14px 0 0;
     background: #16181d;

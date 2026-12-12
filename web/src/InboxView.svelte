@@ -608,7 +608,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: calc(env(safe-area-inset-top) + 8px) 10px 8px 6px;
+    padding: calc(var(--sa-t) + 8px) 10px 8px 6px;
     min-height: 60px;
     border-bottom: 1px solid var(--border-dim);
     flex-shrink: 0;
@@ -753,7 +753,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+    padding: 10px 14px calc(10px + var(--sa-b));
     border: 0;
     border-top: 1px solid var(--border);
     background: var(--bg);

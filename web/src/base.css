@@ -36,6 +36,26 @@
   --sans:
     -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, system-ui,
     sans-serif;
+  /* Fullscreen clearance: browser notch vs Telegram overlay chrome. */
+  --sa-t: calc(
+    max(env(safe-area-inset-top, 0px), var(--tg-safe-area-inset-top, 0px)) +
+    var(--tg-content-safe-area-inset-top, 0px)
+  );
+  --sa-r: calc(
+    max(env(safe-area-inset-right, 0px), var(--tg-safe-area-inset-right, 0px)) +
+    var(--tg-content-safe-area-inset-right, 0px)
+  );
+  --sa-b: calc(
+    max(
+      env(safe-area-inset-bottom, 0px),
+      var(--tg-safe-area-inset-bottom, 0px)
+    ) +
+    var(--tg-content-safe-area-inset-bottom, 0px)
+  );
+  --sa-l: calc(
+    max(env(safe-area-inset-left, 0px), var(--tg-safe-area-inset-left, 0px)) +
+    var(--tg-content-safe-area-inset-left, 0px)
+  );
 }
 
 :root[data-theme="light"] {
@@ -111,6 +131,15 @@ body {
   flex-direction: column;
   gap: 7px;
   min-height: 0;
+}
+
+@media (min-width: 821px) {
+  .content {
+    width: 100%;
+    max-width: 880px;
+    margin-inline: auto;
+    padding: 12px 20px 18px;
+  }
 }
 
 .empty-card {

@@ -242,7 +242,7 @@
     color: var(--text);
     border-top: 1px solid var(--border);
     border-radius: 18px 18px 0 0;
-    padding: 16px 18px calc(16px + env(safe-area-inset-bottom));
+    padding: 16px 18px calc(16px + var(--sa-b));
     box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.32);
   }
 

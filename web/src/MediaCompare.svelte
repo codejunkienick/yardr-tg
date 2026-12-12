@@ -222,8 +222,7 @@
     max-width: none;
     max-height: none;
     margin: 0;
-    padding: env(safe-area-inset-top) env(safe-area-inset-right)
-      env(safe-area-inset-bottom) env(safe-area-inset-left);
+    padding: var(--sa-t) var(--sa-r) var(--sa-b) var(--sa-l);
     border: 0;
     background: #0c0d10;
     color: #f0f1f4;

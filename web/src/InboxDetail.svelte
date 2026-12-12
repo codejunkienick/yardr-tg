@@ -526,7 +526,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: calc(env(safe-area-inset-top) + 8px) 14px 8px;
+    padding: calc(var(--sa-t) + 8px) 14px 8px;
     min-height: 60px;
     border-bottom: 1px solid var(--border-dim);
     flex-shrink: 0;
@@ -575,7 +575,7 @@
   .article {
     max-width: 720px;
     margin: 0 auto;
-    padding: 20px 18px calc(24px + env(safe-area-inset-bottom));
+    padding: 20px 18px calc(24px + var(--sa-b));
     overflow-wrap: anywhere;
   }
 
@@ -1044,7 +1044,7 @@
 
   .disclose {
     border-top: 1px solid var(--border);
-    padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
+    padding: 10px 16px calc(10px + var(--sa-b));
     background: var(--bg);
     flex-shrink: 0;
   }
