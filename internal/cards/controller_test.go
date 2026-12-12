@@ -188,6 +188,29 @@ func TestConflictRedrawsTheCardInPlace(t *testing.T) {
 	if m := h.tgf.Message(msg); !strings.Contains(m.Text, "Which database, again?") || len(m.Keyboard) == 0 {
 		t.Fatalf("not refreshed: %s", m.Text)
 	}
+	// Same turn: a 409 retry and a manual Refresh mint fresh keys and
+	// kill the old token while the card stays open at its guard.
+	retry := h.button(msg, "1. SQLite")
+	h.y.conflict.Store(1)
+	h.wantTapData(opUser, opChat, msg, retry, "Ask changed; answer the newer card")
+	if a := h.y.acts(); len(a) != 2 || *a[1].Turn != 2 || a[1].IdempotencyKey == a[0].IdempotencyKey ||
+		a[1].IdempotencyKey != "tg:"+strings.TrimPrefix(retry, callbackPrefix) {
+		t.Fatalf("retry acts %+v", a)
+	}
+	beforeRefresh := h.button(msg, "1. SQLite")
+	h.y.edit("ask:yt-1:3", func(c *yard.Card) { c.Why = "simpler backups" })
+	if got := h.tap(msg, "Refresh"); got != "" {
+		t.Fatalf("refresh %q", got)
+	}
+	if m := h.tgf.Message(msg); !strings.Contains(m.Text, "Why: simpler backups") || h.button(msg, "1. SQLite") == beforeRefresh {
+		t.Fatalf("not refreshed: %s", m.Text)
+	}
+	if r := h.row(msg); r.State != store.CardOpen || r.Guard != "open/t2" {
+		t.Fatalf("row %+v", r)
+	}
+	if got := h.tapAs(opUser, opChat, msg, beforeRefresh); !strings.Contains(got, "out of date") {
+		t.Fatalf("old token %q", got)
+	}
 	// A turn moved before the tap is caught before any write.
 	h.y.edit("ask:yt-1:3", func(c *yard.Card) { c.Turn = 9 })
 	before := len(h.y.acts())
@@ -204,7 +227,7 @@ func TestConflictRedrawsTheCardInPlace(t *testing.T) {
 		t.Fatalf("fresh tap %q", got)
 	}
 	// Each redraw mints new buttons, and the key of each is its own token.
-	if a := h.y.acts(); len(a) != 2 || *a[1].Turn != 9 || a[0].IdempotencyKey == a[1].IdempotencyKey ||
+	if a := h.y.acts(); len(a) != 3 || *a[2].Turn != 9 || a[0].IdempotencyKey == a[2].IdempotencyKey ||
 		a[0].IdempotencyKey != "tg:"+strings.TrimPrefix(first, callbackPrefix) {
 		t.Fatalf("acts %+v", a)
 	}
@@ -231,13 +254,24 @@ func TestWeightyActionsTakeASecondStep(t *testing.T) {
 	if a := h.y.acts(); len(a) != 1 || a[0].Action != "approve" || !a[0].Weighed || *a[0].Turn != 4 {
 		t.Fatalf("acts %+v", a)
 	}
-	// Confirming by reply, and a card whose action is not weighed still
-	// confirms but never claims weighed.
+	// The ask number confirms by reply too, weighed as ever.
 	h.y.put(depotPushCard())
 	msg = h.publish("ask:yt-6:1")
-	h.tap(msg, "Later")
+	h.tap(msg, "Approve")
 	h.wantReply(msg, "1", "")
-	if a := h.y.acts(); len(a) != 2 || a[1].Action != "defer" || a[1].Weighed {
+	if a := h.y.acts(); len(a) != 2 || a[1].Action != "approve" || !a[1].Weighed || *a[1].Turn != 1 {
+		t.Fatalf("acts %+v", a)
+	}
+	// A card whose action is not weighed still confirms but never claims
+	// weighed, and Later alone writes nothing.
+	h.y.put(pairingCard())
+	msg = h.publish("ask:yt-7:1")
+	h.tap(msg, "Later")
+	if len(h.y.acts()) != 2 {
+		t.Fatal("Later wrote on one tap")
+	}
+	h.wantReply(msg, "1", "")
+	if a := h.y.acts(); len(a) != 3 || a[2].Action != "defer" || a[2].Weighed {
 		t.Fatalf("defer must not claim weighed: %+v", a)
 	}
 }
@@ -341,7 +375,7 @@ func TestReplyAbsorbedSilently(t *testing.T) {
 		t.Fatalf("acts %+v", a)
 	}
 	h.y.Refuse("Cards", "unavailable")
-	if err := h.s.HandleDecide(h.ctx(), operatorMessage(0)); err != nil || !strings.HasPrefix(h.tgf.Last().Text, "\u2699\ufe0f Yard:") {
+	if err := h.s.HandleDecide(h.ctx(), operatorMessage(0)); err != nil || !strings.HasPrefix(h.tgf.Last().Text, "\u2699\ufe0f Yard: "+h.s.cat.T("cards.notice.unavailable", nil)) {
 		t.Fatalf("/decide unavailable %v %q", err, h.tgf.Last().Text)
 	}
 }

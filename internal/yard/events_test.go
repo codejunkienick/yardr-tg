@@ -364,7 +364,6 @@ func TestStreamCloseSubscription(t *testing.T) {
 	s := newStream(t, y, st, 0)
 	var kept, gone recorder
 	block := make(chan struct{})
-	s.Subscribe("kept", kept.take)
 	var subs []*Subscription
 	for range 8 { // closed with an event queued, each had an even chance to take it
 		subs = append(subs, s.Subscribe("gone", func(cx context.Context, e Event) {
@@ -377,6 +376,7 @@ func TestStreamCloseSubscription(t *testing.T) {
 			}
 		}))
 	}
+	s.Subscribe("kept", kept.take) // last: events enqueue in subscription order
 	runStream(t, s)
 	feed <- ev(1)
 	feed <- ev(2)
@@ -385,8 +385,7 @@ func TestStreamCloseSubscription(t *testing.T) {
 		t.Fatalf("cursor %d while a subscriber is on 2", v)
 	}
 	feed <- ev(3)
-	testutil.Wait(t, "3 dispatched", func() bool { return len(kept.got()) == 3 })
-	time.Sleep(20 * time.Millisecond) // let it reach every queue
+	testutil.Wait(t, "3 reached every queue", func() bool { return len(kept.got()) == 3 })
 	for _, sub := range subs {
 		sub.Close()
 	}

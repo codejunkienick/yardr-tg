@@ -42,6 +42,7 @@ func TestLastLine(t *testing.T) {
 		{"codex idle", "• Explored draft.go\n• Editing draft.go…\n› Ask Codex to do anything\n← for agents · ? for shortcuts", ""},
 		{"codex new verb", "• Writing notes.md\n• Working (4s • esc to interrupt)\n› ask", "Writing notes.md"},
 		{"codex completed prose", "• Done with tests\n• Working (3s • esc to interrupt)\n› ask", "Working"},
+		{"codex testing passed prose", "• Testing passed.\n• Working (4s • esc to interrupt)\n› ask", "Working"},
 		{"interrupted boundary", "• Reading old.go\n■ Conversation interrupted\n• Working (4s • esc to interrupt)\n› Ask Codex to do anything", "Working"},
 		{"muse tool", "❯ Run the tests\n└ ◆ Run depot test gate in worktree  running    27m 03s\n◇ Thinking (3s · esc to interrupt)\n◆ Queued input · ↑ to edit\n└ Continue\n❯", "Run depot test gate in worktree"},
 		{"muse action", "❯ Check the relay\n◆ Double checking (24s · esc to interrupt)\n❯", "Double checking"},

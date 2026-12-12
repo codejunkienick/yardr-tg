@@ -105,6 +105,17 @@ func TestPutAsideCardShowsItsReturn(t *testing.T) {
 	}
 }
 
+func TestRendersRussian(t *testing.T) {
+	h := newHarness(t, func(o *Options) { o.Lang = "ru" })
+	vis, buttons, _ := shown(t, h, askCard())
+	joined := vis + "|" + strings.Join(buttons, "|")
+	for _, s := range []string{"Решение · yt-1 · вопрос #3", "Ответьте на эту карточку: <n> [слова] · отклонить <причина>", "⏳ Позже"} {
+		if !strings.Contains(joined, s) {
+			t.Errorf("lacks %q:\n%s", s, joined)
+		}
+	}
+}
+
 func TestLocalOnlyCardsAnswerElsewhere(t *testing.T) {
 	h := newHarness(t)
 	// The yard's word, whatever actions the card carries.

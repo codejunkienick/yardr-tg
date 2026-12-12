@@ -206,6 +206,9 @@ func TestTypedCalls(t *testing.T) {
 			if len(calls) != 1 || calls[0].Method != tc.method {
 				t.Fatalf("calls %+v, want one %s", calls, tc.method)
 			}
+			if y.Len() != 1 {
+				t.Fatalf("%d calls, want only %s", y.Len(), tc.method)
+			}
 			SameJSON(t, "request", calls[0].Raw, tc.body)
 			if tc.ok != nil && !tc.ok(got) {
 				t.Fatalf("%s: got %+v", tc.name, got)
