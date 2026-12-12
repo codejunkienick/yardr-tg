@@ -64,7 +64,8 @@ func (s *Service) draw(c *yard.Card, p *pending) drawing {
 		k = k.halved()
 	}
 	// Nothing but the heading and a cut title fits: the rest is a report.
-	text := "<b>" + tg.EscapeHTML(clamp(s.heading(c), 200)) + "</b>\n<b>" + tg.EscapeHTML(clamp(c.Title, 1000)) + "</b>"
+	loc := LocalizeCard(s.cat, c)
+	text := "<b>" + tg.EscapeHTML(clamp(s.heading(c), 200)) + "</b>\n<b>" + tg.EscapeHTML(clamp(loc.Title, 1000)) + "</b>"
 	return drawing{text: text, rows: s.buttons(c, p, false)}
 }
 
@@ -101,24 +102,29 @@ func (s *Service) stateLabel(state string) string {
 // inline.
 func (s *Service) text(c *yard.Card, p *pending, k caps) (string, bool) {
 	esc, t := tg.EscapeHTML, s.cat.T
+	loc := LocalizeCard(s.cat, c)
 	var blocks []string
 	add := func(lines ...string) {
 		if len(lines) > 0 {
 			blocks = append(blocks, strings.Join(lines, "\n"))
 		}
 	}
-	head := []string{"<b>" + esc(clamp(s.heading(c), k.title)) + "</b>"}
-	if c.Title != "" {
-		head = append(head, "<b>"+esc(clamp(c.Title, k.title))+"</b>")
+	summary := c.Summary
+	if summary != "" && len(c.Context) > 0 && c.Context[0] == summary && (len(loc.Context) == 0 || loc.Context[0] != summary) {
+		summary = "" // localized context replaces the yard's English summary line
 	}
-	if c.Summary != "" && c.Summary != c.Title {
-		head = append(head, esc(clamp(c.Summary, k.line)))
+	head := []string{"<b>" + esc(clamp(s.heading(c), k.title)) + "</b>"}
+	if loc.Title != "" {
+		head = append(head, "<b>"+esc(clamp(loc.Title, k.title))+"</b>")
+	}
+	if summary != "" && summary != c.Title && summary != loc.Title {
+		head = append(head, esc(clamp(summary, k.line)))
 	}
 	add(head...)
 
 	var context []string
-	lines := c.Context
-	if len(lines) > 0 && lines[0] == c.Summary {
+	lines := loc.Context
+	if summary != "" && len(lines) > 0 && lines[0] == summary {
 		lines = lines[1:] // the yard's summary is its first line already
 	}
 	for i, line := range lines {
@@ -142,9 +148,10 @@ func (s *Service) text(c *yard.Card, p *pending, k caps) (string, bool) {
 
 	var choices []string
 	for i, o := range c.Options {
-		line := strconv.Itoa(i+1) + ". " + clamp(o.Label, k.option)
-		if o.Consequence != "" {
-			line += " — " + clamp(o.Consequence, k.option)
+		label, cons := LocalizeOption(s.cat, o.AskI18n, o.Kind, c.Asker, o.Label, o.Consequence)
+		line := strconv.Itoa(i+1) + ". " + clamp(label, k.option)
+		if cons != "" {
+			line += " — " + clamp(cons, k.option)
 		}
 		if c.Recommend == i+1 {
 			line += " ★"
@@ -158,10 +165,12 @@ func (s *Service) text(c *yard.Card, p *pending, k caps) (string, bool) {
 
 	var why []string
 	if c.Recommend >= 1 && c.Recommend <= len(c.Options) {
-		why = append(why, esc(t("decide.card.recommended", map[string]any{"n": c.Recommend, "label": clamp(c.Options[c.Recommend-1].Label, k.option)})))
+		o := c.Options[c.Recommend-1]
+		recLabel, _ := LocalizeOption(s.cat, o.AskI18n, o.Kind, c.Asker, o.Label, o.Consequence)
+		why = append(why, esc(t("decide.card.recommended", map[string]any{"n": c.Recommend, "label": clamp(recLabel, k.option)})))
 	}
-	if c.Why != "" {
-		why = append(why, esc(t("decide.card.why", map[string]any{"why": clamp(c.Why, k.line)})))
+	if loc.Why != "" {
+		why = append(why, esc(t("decide.card.why", map[string]any{"why": clamp(loc.Why, k.line)})))
 	}
 	add(why...)
 
@@ -262,7 +271,12 @@ func (s *Service) outcome(c *yard.Card) []string {
 		return out
 	}
 	if d.OptionLabel != "" {
-		out = append(out, esc(t("cards.decided_option", map[string]any{"n": d.Option, "label": clamp(d.OptionLabel, 300)})))
+		optLabel := d.OptionLabel
+		if d.Option >= 1 && d.Option <= len(c.Options) {
+			o := c.Options[d.Option-1]
+			optLabel, _ = LocalizeOption(s.cat, o.AskI18n, o.Kind, c.Asker, d.OptionLabel, o.Consequence)
+		}
+		out = append(out, esc(t("cards.decided_option", map[string]any{"n": d.Option, "label": clamp(optLabel, 300)})))
 	}
 	if d.Words != "" && (c.State == stateDeclined || c.State == stateTaken) {
 		out = append(out, esc(t("cards.decided_words", map[string]any{"words": clamp(d.Words, 600)})))
@@ -303,7 +317,8 @@ func (s *Service) buttons(c *yard.Card, p *pending, inlined bool) [][]button {
 		switch {
 		case len(a.Options) > 0:
 			for _, o := range a.Options {
-				label := strconv.Itoa(o.Number) + ". " + o.Label
+				optLabel, _ := LocalizeOption(s.cat, o.AskI18n, o.Kind, c.Asker, o.Label, o.Consequence)
+				label := strconv.Itoa(o.Number) + ". " + optLabel
 				if o.Recommended {
 					label += " ★"
 				}

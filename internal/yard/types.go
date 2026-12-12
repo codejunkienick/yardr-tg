@@ -20,8 +20,16 @@ const (
 	CardKindPreview = "preview"
 )
 
+// AskI18n is the optional structured localization key and parameters carried on
+// a yard-authored ask or option alongside its English fallback text.
+type AskI18n struct {
+	I18nKey    string         `json:"i18n_key,omitempty"`
+	I18nParams map[string]any `json:"i18n_params,omitempty"`
+}
+
 // Card is one thing waiting on a person: an ask, a parked bead, a preview.
 type Card struct {
+	AskI18n
 	Default    []int      `json:"default,omitempty"`
 	DefaultAt  *time.Time `json:"default_at,omitempty"`
 	ByDefault  bool       `json:"by_default,omitempty"`
@@ -99,6 +107,7 @@ type CardOption struct {
 	Consequence string `json:"consequence"`
 	Kind        string `json:"kind,omitempty"`
 	Recommended bool   `json:"recommended,omitempty"`
+	AskI18n
 }
 
 // CardActionSpec is one thing the caller may do with a card.
@@ -184,6 +193,7 @@ type AskOption struct {
 	Label       string `json:"label"`
 	Consequence string `json:"consequence"`
 	Kind        string `json:"kind,omitempty"`
+	AskI18n
 }
 
 // AboutBead is a bead an ask is about.

@@ -66,12 +66,13 @@ func (s *Service) decideList(ctx context.Context, page int) (string, [][]button,
 	var rows [][]button
 	for i, c := range open[page*decidePageSize : min((page+1)*decidePageSize, len(open))] {
 		n := strconv.Itoa(i + 1)
-		entry := n + ". " + s.kindLabel(c.Kind) + ": " + clamp(c.Title, 100)
+		title := LocalizeCard(s.cat, &c).Title
+		entry := n + ". " + s.kindLabel(c.Kind) + ": " + clamp(title, 100)
 		if c.Bead != "" {
 			entry += " · " + c.Bead
 		}
 		lines = append(lines, esc(entry))
-		rows = append(rows, []button{{text: clamp(n+". "+c.Title, buttonUnits), verb: verbOpen, cardID: c.ID}})
+		rows = append(rows, []button{{text: clamp(n+". "+title, buttonUnits), verb: verbOpen, cardID: c.ID}})
 	}
 	var nav []button
 	if page > 0 {

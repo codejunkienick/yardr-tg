@@ -204,7 +204,7 @@ func (s *Service) OpenAskTitles(ctx context.Context, limit int) ([]string, error
 	var titles []string
 	for _, c := range cs {
 		if c.Matches(s.opts.Filter) {
-			titles = append(titles, c.Title)
+			titles = append(titles, LocalizeCard(s.cat, &c).Title)
 			if len(titles) == limit {
 				break
 			}
