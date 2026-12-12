@@ -9,10 +9,14 @@
     type InboxMode,
     type InboxResponse,
     type InboxSection,
+    inboxHookEventSummary,
+    inboxSourceDisplayName,
     isExternalInboxItem,
+    summarizeHookSources,
     type Translate,
   } from "./api";
   import InboxDetail from "./InboxDetail.svelte";
+  import InboxSources from "./InboxSources.svelte";
   import type { Issue } from "./state.svelte";
 
   interface Props {
@@ -23,6 +27,7 @@
     mode: InboxMode;
     selectedKey: string;
     selectedItem?: InboxItem;
+    sourcesOpen: boolean;
     wide: boolean;
     loading: boolean;
     issue?: Issue;
@@ -34,15 +39,19 @@
     openingCardID: string;
     scrollTop: number;
     focusKey: string;
+    returnFocusSourcesBtn: boolean;
     fadeDuration: number;
     tr: Translate;
     onWideChange: (wide: boolean) => void;
     onScrollChange: (top: number) => void;
     onFocusRestored: () => void;
+    onSourcesFocusRestored: () => void;
     selectFilter: (filter: InboxFilter) => void;
     selectMode: (mode: InboxMode) => void;
     selectItem: (key: string) => void;
     closeItem: () => void;
+    openSources: () => void;
+    closeSources: () => void;
     onBack: () => void;
     onRefresh: () => void;
     openAskFor: (beadID: string, cardID: string) => void;
@@ -56,6 +65,7 @@
     mode,
     selectedKey,
     selectedItem,
+    sourcesOpen,
     wide,
     loading,
     issue,
@@ -67,15 +77,19 @@
     openingCardID,
     scrollTop,
     focusKey,
+    returnFocusSourcesBtn,
     fadeDuration,
     tr,
     onWideChange,
     onScrollChange,
     onFocusRestored,
+    onSourcesFocusRestored,
     selectFilter,
     selectMode,
     selectItem,
     closeItem,
+    openSources,
+    closeSources,
     onBack,
     onRefresh,
     openAskFor,
@@ -83,6 +97,7 @@
 
   const filters: InboxFilter[] = ["all", "internal", "external"];
   let feedEl = $state<HTMLDivElement>();
+  let sourcesBtnEl = $state<HTMLButtonElement>();
 
   onMount(() => {
     const mq = window.matchMedia("(min-width: 821px)");
@@ -112,10 +127,59 @@
     }
   });
 
+  $effect(() => {
+    if (!sourcesOpen && returnFocusSourcesBtn && sourcesBtnEl) {
+      onSourcesFocusRestored();
+      void tick().then(() => sourcesBtnEl?.focus({ preventScroll: true }));
+    }
+  });
+
   const expired = $derived(issue === "expired");
   const stale = $derived(issue === "offline");
   const showSide = $derived(wide || !selectedItem || expired);
   const showPanel = $derived(!expired && (wide || Boolean(selectedItem)));
+  const sourceSummary = $derived(
+    summarizeHookSources(
+      inbox?.sources,
+      inbox?.unavailable,
+      inbox?.limited,
+      stale || !inbox,
+    ),
+  );
+  const sourceBarStatus = $derived.by(() => {
+    const s = sourceSummary;
+    if (s.blocked > 0 && s.refused > 0) {
+      return {
+        text: tr("mini.inbox_sources_blocked_refused", {
+          blocked: s.blocked,
+          refused: s.refused,
+        }),
+        fault: true,
+      };
+    }
+    if (s.blocked > 0) {
+      return {
+        text: tr("mini.inbox_sources_blocked_count", { count: s.blocked }),
+        fault: true,
+      };
+    }
+    if (s.refused > 0) {
+      return {
+        text: tr("mini.inbox_sources_refused_count", { count: s.refused }),
+        fault: true,
+      };
+    }
+    if (s.partial) {
+      return { text: tr("mini.inbox_sources_partial"), fault: false };
+    }
+    if (s.unknown > 0) {
+      return { text: tr("mini.inbox_sources_unknown"), fault: false };
+    }
+    if (s.count === 0) {
+      return { text: tr("mini.inbox_sources_empty_bar"), fault: false };
+    }
+    return { text: tr("mini.inbox_sources_accepted_bar"), fault: false };
+  });
   const blockingAsks = $derived(
     filtered.filter((it) => it.kind === "ask" && !it.default_at),
   );
@@ -144,7 +208,7 @@
   }
 
   function displayName(it: InboxItem): string {
-    if (it.kind === "hook") return it.source || tr("mini.inbox_kind_hook");
+    if (it.kind === "hook") return inboxSourceDisplayName(it.source ?? "", tr);
     if (it.kind === "mention") return tr("mini.inbox_kind_mention");
     if (it.kind === "note") return tr("mini.inbox_kind_note");
     if (it.kind === "timer") return tr("mini.inbox_kind_timer");
@@ -158,7 +222,17 @@
       return it.title || it.excerpt || (it.hidden ? tr("mini.inbox_hidden_content") : it.bead || "");
     }
     if (it.kind === "hook") {
-      return it.title || it.excerpt || tr("mini.inbox_hook_summary");
+      const title = it.thread?.title || it.title || "";
+      const summary = inboxHookEventSummary(it, tr);
+      if (
+        title &&
+        summary &&
+        title.toLowerCase() !== summary.toLowerCase() &&
+        !summary.toLowerCase().includes(title.toLowerCase())
+      ) {
+        return `${title} · ${summary}`;
+      }
+      return title || summary;
     }
     return it.excerpt || it.title || (it.hidden ? tr("mini.inbox_hidden_content") : "");
   }
@@ -189,7 +263,13 @@
       it.source ||
       it.bead ||
       (it.reply_to ? tr("mini.inbox_reply_to_seq", { seq: it.reply_to }) : "");
-    return [timeClock(it.at, lang), kindLabel(it.kind), provenance]
+    const count =
+      it.kind === "hook"
+        ? Math.max(it.thread?.count ?? 0, it.deliveries?.length ?? 0)
+        : 0;
+    const countPart =
+      count > 1 ? tr("mini.inbox_deliveries_count", { count }) : "";
+    return [timeClock(it.at, lang), kindLabel(it.kind), provenance, countPart]
       .filter(Boolean)
       .join(" · ");
   }
@@ -379,7 +459,13 @@
                     {:else if isPeer}
                       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.6" /><ellipse cx="12" cy="12" rx="4.5" ry="9.6" /><path d="M2.4 12h19.2M4 6.7q8 3 16 0M4 17.3q8-3 16 0" /></svg>
                     {:else if isHook}
-                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18V7a4 4 0 0 1 4-4h4m-4 10a4 4 0 0 1 4-4h3m-7 4a4 4 0 0 1-4 4" /><circle cx="17" cy="3.5" r="2.3" /><circle cx="19" cy="9" r="2.3" /><circle cx="6" cy="20" r="2.3" /></svg>
+                      {#if it.source === "gh-webhook"}
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.2" /><path d="m8.6 12.2 2.3 2.3 4.6-4.8" /></svg>
+                      {:else if it.source === "homelab-alerts"}
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6.5" rx="2" /><rect x="3" y="13.5" width="18" height="6.5" rx="2" /><path d="M7 7.25h.01M7 16.75h.01M11 7.25h6M11 16.75h6" /></svg>
+                      {:else}
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18V7a4 4 0 0 1 4-4h4m-4 10a4 4 0 0 1 4-4h3m-7 4a4 4 0 0 1-4 4" /><circle cx="17" cy="3.5" r="2.3" /><circle cx="19" cy="9" r="2.3" /><circle cx="6" cy="20" r="2.3" /></svg>
+                      {/if}
                     {:else if it.kind === "mention"}
                       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4.5 8.3" /></svg>
                     {:else if it.kind === "timer"}
@@ -438,6 +524,34 @@
             {/if}
           {/if}
         </div>
+
+        <button
+          type="button"
+          class="sources-bar"
+          bind:this={sourcesBtnEl}
+          aria-haspopup="dialog"
+          aria-expanded={sourcesOpen}
+          onclick={() => {
+            if (feedEl) onScrollChange(feedEl.scrollTop);
+            openSources();
+          }}
+        >
+          <span class="sources-label">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 12h4l2.5-6 4 12 2.5-6H21" />
+            </svg>
+            <span>{tr("mini.inbox_sources_title")}</span>
+          </span>
+          <span class="sources-status" class:fault={sourceBarStatus.fault}>
+            {#if sourceBarStatus.fault}
+              <i class="fault-dot" aria-hidden="true"></i>
+            {/if}
+            <span>{sourceBarStatus.text}</span>
+            <svg class="chev" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m9 6 6 6-6 6" />
+            </svg>
+          </span>
+        </button>
       {/if}
     </section>
   {/if}
@@ -445,6 +559,7 @@
   {#if showPanel}
     <InboxDetail
       item={selectedItem}
+      sources={inbox?.sources ?? []}
       {mode}
       {wide}
       {now}
@@ -457,6 +572,16 @@
       {selectMode}
       onBack={closeItem}
       {openAskFor}
+    />
+  {/if}
+
+  {#if sourcesOpen && !expired}
+    <InboxSources
+      sources={inbox?.sources ?? []}
+      partial={sourceSummary.partial}
+      {lang}
+      {tr}
+      onClose={closeSources}
     />
   {/if}
 </main>
@@ -618,7 +743,81 @@
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: 0 10px calc(16px + env(safe-area-inset-bottom));
+    padding: 0 10px 14px;
+  }
+
+  .sources-bar {
+    width: 100%;
+    min-height: 50px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+    border: 0;
+    border-top: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font: 620 14px var(--sans);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .sources-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+    white-space: nowrap;
+  }
+
+  .sources-label svg {
+    width: 18px;
+    height: 18px;
+    stroke: currentColor;
+    stroke-width: 1.9;
+    fill: none;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    flex-shrink: 0;
+  }
+
+  .sources-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    font-weight: 560;
+    color: var(--muted);
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .sources-status.fault {
+    color: var(--fault-text);
+  }
+
+  .fault-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--fault);
+    display: inline-block;
+    flex-shrink: 0;
+  }
+
+  .sources-status .chev {
+    width: 16px;
+    height: 16px;
+    stroke: currentColor;
+    stroke-width: 1.9;
+    fill: none;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    flex-shrink: 0;
+    color: var(--muted);
   }
 
   .partial-alert {
@@ -1008,6 +1207,16 @@
 
     .name {
       font-size: 14px;
+    }
+
+    .sources-bar {
+      padding-inline: 10px;
+      font-size: 13px;
+      gap: 6px;
+    }
+
+    .sources-status {
+      font-size: 12px;
     }
   }
 

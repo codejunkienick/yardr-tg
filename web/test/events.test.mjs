@@ -584,4 +584,112 @@ describe("MiniState SSE catch-up", () => {
       stop();
     }
   });
+
+  test("hook, hook_rejected, and hook_blocked coalesce in active Inbox with zero hidden fetches off-tab", async () => {
+    globalThis.document.hidden = false;
+    let homeCalls = 0;
+    let inboxCalls = 0;
+    let rev = 1;
+    let sseController;
+
+    globalThis.fetch = createMiniFetch({
+      onHome: () => {
+        homeCalls++;
+      },
+      onInbox: () => {
+        inboxCalls++;
+      },
+      inbox: () => ({
+        items: [
+          {
+            key: "hook-thread:abc123",
+            kind: "hook",
+            origin: "external",
+            at: "2026-12-12T10:25:00Z",
+            source: "forgejo",
+            title: `PR #184 rev ${rev}`,
+            thread: { title: `PR #184 rev ${rev}`, count: rev },
+            deliveries: [
+              {
+                key: `notice:${rev}`,
+                at: "2026-12-12T10:25:00Z",
+                kind: "pull_request_review",
+                author: "Mira",
+                state: "changes_requested",
+                excerpt: `rev ${rev}`,
+              },
+            ],
+            receiver_key: "hook-rx:forgejo1",
+          },
+        ],
+        sources: [
+          {
+            key: "hook-rx:forgejo1",
+            source: "forgejo",
+            status: rev === 1 ? "accepted" : "refused",
+            accepted_at: "2026-12-12T10:20:00Z",
+            refused_at: rev === 1 ? undefined : "2026-12-12T10:26:00Z",
+          },
+        ],
+        unavailable: [],
+        limited: [],
+      }),
+      onEvents: (init) =>
+        sseResponse(init.signal, (controller) => {
+          sseController = controller;
+        }),
+    });
+
+    const state = new MiniState();
+    const stop = state.run();
+    try {
+      await waitFor(() => homeCalls === 2 && Boolean(sseController));
+      const baselineHome = homeCalls;
+
+      // Off-tab (Parcels): hook, hook_rejected, hook_blocked trigger neither /inbox nor /home.
+      for (const [seq, kind] of [
+        [200, "hook"],
+        [201, "hook_rejected"],
+        [202, "hook_blocked"],
+      ]) {
+        sseController.enqueue(
+          encoder.encode(`data: {"seq":${seq},"kind":"${kind}"}\n\n`),
+        );
+      }
+      await sleep(450);
+      assert.equal(inboxCalls, 0);
+      assert.equal(homeCalls, baselineHome);
+
+      // Active Inbox: hook_rejected + hook_blocked + notification coalesce into one /inbox refresh.
+      await state.openInbox();
+      assert.equal(inboxCalls, 1);
+      assert.equal(state.inbox?.sources?.[0]?.status, "accepted");
+
+      rev = 2;
+      for (const [seq, kind] of [
+        [203, "hook"],
+        [204, "hook_rejected"],
+        [205, "hook_blocked"],
+        [206, "notification"],
+      ]) {
+        sseController.enqueue(
+          encoder.encode(`data: {"seq":${seq},"kind":"${kind}"}\n\n`),
+        );
+      }
+      await waitFor(() => state.inbox?.sources?.[0]?.status === "refused");
+      assert.equal(inboxCalls, 2);
+      assert.equal(homeCalls, baselineHome);
+
+      // Hidden tab does not fetch even when hook_rejected arrives.
+      rev = 3;
+      setHidden(true);
+      await sleep(30);
+      assert.equal(inboxCalls, 2);
+      setHidden(false);
+      await waitFor(() => state.inbox?.items?.[0]?.thread?.count === 3);
+      assert.equal(homeCalls, baselineHome);
+    } finally {
+      stop();
+    }
+  });
 });

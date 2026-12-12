@@ -248,9 +248,32 @@ export type InboxKind =
   | "note"
   | "hook";
 export type InboxOrigin = "internal" | "external";
-export type InboxSection = "mail" | "notifications" | "asks";
+export type InboxSection = "mail" | "notifications" | "asks" | "hooks";
 export type InboxFilter = "all" | "internal" | "external";
 export type InboxMode = "simple" | "detailed";
+export type InboxHookStatus = "accepted" | "refused" | "blocked" | "unknown";
+
+export interface InboxHookSource {
+  key: string;
+  source: string;
+  status: InboxHookStatus | string;
+  accepted_at?: string;
+  refused_at?: string;
+}
+
+export interface InboxThread {
+  title?: string;
+  count?: number;
+}
+
+export interface InboxDelivery {
+  key: string;
+  at: string;
+  kind: string;
+  author?: string;
+  state?: string;
+  excerpt?: string;
+}
 
 export interface InboxItem {
   key: string;
@@ -268,12 +291,206 @@ export interface InboxItem {
   card_id?: string;
   default_at?: string;
   hidden?: boolean;
+  thread?: InboxThread;
+  deliveries?: InboxDelivery[];
+  receiver_key?: string;
 }
 
 export interface InboxResponse {
   items: InboxItem[];
+  sources?: InboxHookSource[];
   unavailable: InboxSection[];
   limited: InboxSection[];
+}
+
+export function normalizeHookStatus(status?: string): InboxHookStatus {
+  switch (status) {
+    case "accepted":
+    case "refused":
+    case "blocked":
+      return status;
+    default:
+      return "unknown";
+  }
+}
+
+export interface InboxSourcesSummary {
+  count: number;
+  blocked: number;
+  refused: number;
+  accepted: number;
+  unknown: number;
+  partial: boolean;
+}
+
+export function summarizeHookSources(
+  sources?: InboxHookSource[],
+  unavailable?: string[],
+  limited?: string[],
+  offline = false,
+): InboxSourcesSummary {
+  const list = Array.isArray(sources) ? sources : [];
+  let blocked = 0;
+  let refused = 0;
+  let accepted = 0;
+  let unknown = 0;
+  for (const src of list) {
+    switch (normalizeHookStatus(src?.status)) {
+      case "blocked":
+        blocked++;
+        break;
+      case "refused":
+        refused++;
+        break;
+      case "accepted":
+        accepted++;
+        break;
+      default:
+        unknown++;
+        break;
+    }
+  }
+  const partial = Boolean(
+    offline ||
+      unavailable?.includes("hooks") ||
+      unavailable?.includes("notifications") ||
+      limited?.includes("hooks") ||
+      limited?.includes("notifications"),
+  );
+  return {
+    count: list.length,
+    blocked,
+    refused,
+    accepted,
+    unknown,
+    partial,
+  };
+}
+
+export function inboxSourceDisplayName(source: string, tr: Translate): string {
+  switch (source) {
+    case "forgejo":
+      return tr("mini.inbox_source_forgejo");
+    case "gh-webhook":
+      return tr("mini.inbox_source_gh_webhook");
+    case "homelab-alerts":
+      return tr("mini.inbox_source_homelab_alerts");
+    default:
+      return source || tr("mini.inbox_kind_hook");
+  }
+}
+
+export function inboxCheckStateLabel(
+  state: string | undefined,
+  tr: Translate,
+): string {
+  if (!state) return tr("mini.inbox_status_unknown");
+  const parts = state.split("/").filter(Boolean);
+  const keyFor = (token: string): string | undefined => {
+    switch (token) {
+      case "success":
+      case "failure":
+      case "neutral":
+      case "cancelled":
+      case "skipped":
+      case "timed_out":
+      case "action_required":
+      case "stale":
+      case "queued":
+      case "in_progress":
+      case "completed":
+      case "waiting":
+      case "requested":
+      case "pending":
+        return `mini.inbox_check_state_${token}`;
+      case "unknown":
+        return "mini.inbox_status_unknown";
+      default:
+        return undefined;
+    }
+  };
+  if (parts.length === 2 && parts[0] === "completed") {
+    const k = keyFor(parts[1]);
+    if (k) return tr(k);
+  }
+  const mapped = parts
+    .map((p) => {
+      const k = keyFor(p);
+      return k ? tr(k) : "";
+    })
+    .filter(Boolean);
+  return mapped.length > 0
+    ? mapped.join(" · ")
+    : tr("mini.inbox_status_unknown");
+}
+
+export function inboxAlertStateLabel(
+  state: string | undefined,
+  tr: Translate,
+): string {
+  if (!state) return tr("mini.inbox_status_unknown");
+  const match = /^([a-z_]+)(?:\s*\(([a-z_]+)\))?$/.exec(state.trim());
+  if (!match) return tr("mini.inbox_status_unknown");
+  const [, rawState, rawSeverity] = match;
+  const stateLabel =
+    rawState === "firing" || rawState === "resolved"
+      ? tr(`mini.inbox_alert_state_${rawState}`)
+      : tr("mini.inbox_status_unknown");
+  if (!rawSeverity) return stateLabel;
+  const sevLabel =
+    rawSeverity === "info" ||
+    rawSeverity === "warning" ||
+    rawSeverity === "critical"
+      ? tr(`mini.inbox_alert_severity_${rawSeverity}`)
+      : "";
+  return sevLabel ? `${stateLabel} · ${sevLabel}` : stateLabel;
+}
+
+export function inboxHookEventSummary(item: InboxItem, tr: Translate): string {
+  const deliveries = Array.isArray(item.deliveries) ? item.deliveries : [];
+  if (deliveries.length === 0) {
+    return item.excerpt || tr("mini.inbox_hook_summary");
+  }
+  const latest = deliveries[deliveries.length - 1];
+  if (item.source === "forgejo") {
+    let reviews = 0;
+    let comments = 0;
+    for (const d of deliveries) {
+      if (d.kind === "pull_request_review") reviews++;
+      else if (d.kind === "issue_comment") comments++;
+    }
+    const total = item.thread?.count ?? deliveries.length;
+    if (reviews > 0 && comments > 0) {
+      return tr("mini.inbox_summary_reviews_comments", { reviews, comments });
+    }
+    if (reviews > 0 && comments === 0 && total === reviews) {
+      return tr("mini.inbox_summary_reviews_only", { count: reviews });
+    }
+    if (comments > 0 && reviews === 0 && total === comments) {
+      return tr("mini.inbox_summary_comments_only", { count: comments });
+    }
+    if (total > 1) {
+      return tr("mini.inbox_deliveries_count", { count: total });
+    }
+  }
+  if (latest.kind === "check_run") {
+    const state = inboxCheckStateLabel(latest.state, tr);
+    return [tr("mini.inbox_event_check_label"), state]
+      .filter(Boolean)
+      .join(" · ");
+  }
+  if (latest.kind === "alert") {
+    const state = inboxAlertStateLabel(latest.state, tr);
+    return [tr("mini.inbox_event_alert_label"), state]
+      .filter(Boolean)
+      .join(" · ");
+  }
+  if ((item.thread?.count ?? deliveries.length) > 1) {
+    return tr("mini.inbox_deliveries_count", {
+      count: item.thread?.count ?? deliveries.length,
+    });
+  }
+  return latest.excerpt || item.excerpt || tr("mini.inbox_hook_summary");
 }
 
 export function isExternalInboxItem(item: InboxItem): boolean {

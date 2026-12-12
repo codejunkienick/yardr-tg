@@ -1,15 +1,22 @@
 <script lang="ts">
   import {
     defaultCountdown,
+    type InboxDelivery,
+    type InboxHookSource,
     type InboxItem,
     type InboxMode,
+    inboxAlertStateLabel,
+    inboxCheckStateLabel,
+    inboxSourceDisplayName,
     isEligibleLocalAsk,
     isExternalInboxItem,
+    normalizeHookStatus,
     type Translate,
   } from "./api";
 
   interface Props {
     item?: InboxItem;
+    sources?: InboxHookSource[];
     mode: InboxMode;
     wide: boolean;
     now: number;
@@ -26,6 +33,7 @@
 
   let {
     item,
+    sources = [],
     mode,
     wide,
     now,
@@ -66,13 +74,74 @@
   }
 
   function displayName(it: InboxItem): string {
-    if (it.kind === "hook") return it.source || tr("mini.inbox_kind_hook");
+    if (it.kind === "hook") return inboxSourceDisplayName(it.source ?? "", tr);
     if (it.kind === "mention") return tr("mini.inbox_kind_mention");
     if (it.kind === "note") return tr("mini.inbox_kind_note");
     if (it.kind === "timer") return tr("mini.inbox_kind_timer");
     if (it.sender) return it.sender;
     if (isExternalInboxItem(it)) return tr("mini.inbox_unknown_sender");
     return kindLabel(it.kind);
+  }
+
+  function timeClock(iso: string, locale: string): string {
+    const ms = Date.parse(iso);
+    if (Number.isNaN(ms)) return "";
+    try {
+      return new Intl.DateTimeFormat(locale || "en", {
+        hour: "2-digit",
+        minute: "2-digit",
+      }).format(new Date(ms));
+    } catch {
+      return "";
+    }
+  }
+
+  function reviewStateLabel(state?: string): string {
+    switch (state) {
+      case "approved":
+      case "changes_requested":
+      case "commented":
+      case "reviewed":
+        return tr(`mini.inbox_event_review_${state}`);
+      default:
+        return tr("mini.inbox_event_review_reviewed");
+    }
+  }
+
+  function commentStateLabel(state?: string): string {
+    switch (state) {
+      case "edited":
+      case "deleted":
+        return tr(`mini.inbox_event_comment_${state}`);
+      default:
+        return tr("mini.inbox_event_comment_created");
+    }
+  }
+
+  function threadHeading(it: InboxItem): string {
+    if (it.source === "forgejo") return tr("mini.inbox_thread_reviews");
+    if (it.source === "gh-webhook") return tr("mini.inbox_thread_checks");
+    if (it.source === "homelab-alerts") return tr("mini.inbox_thread_alerts");
+    return tr("mini.inbox_thread_deliveries");
+  }
+
+  function receiverReceiptLabel(src: InboxHookSource): string {
+    const status = normalizeHookStatus(src.status);
+    const label = tr(`mini.inbox_status_${status}`);
+    const ts =
+      status === "refused" || status === "blocked"
+        ? src.refused_at
+        : status === "accepted"
+          ? src.accepted_at
+          : undefined;
+    const at = ts ? formatTimestamp(ts, lang, true) : "";
+    return at ? `${label} · ${at}` : label;
+  }
+
+  function deliveryTimestamp(d: InboxDelivery): string {
+    return mode === "detailed"
+      ? formatTimestamp(d.at, lang, true)
+      : timeClock(d.at, lang);
   }
 
   function formatTimestamp(iso: string, locale: string, detailed: boolean): string {
@@ -92,6 +161,29 @@
   const external = $derived(item ? isExternalInboxItem(item) : false);
   const isPeer = $derived(Boolean(item && (item.kind === "peer" || (external && item.kind !== "hook"))));
   const isHook = $derived(item?.kind === "hook");
+  const deliveries = $derived(
+    item?.kind === "hook" && Array.isArray(item.deliveries)
+      ? item.deliveries
+      : [],
+  );
+  const totalDeliveries = $derived(
+    Math.max(deliveries.length, item?.thread?.count ?? 0),
+  );
+  const clippedDeliveries = $derived(
+    deliveries.length > 0 && totalDeliveries > deliveries.length,
+  );
+  const receiver = $derived(
+    item?.receiver_key
+      ? sources.find((src) => src.key === item.receiver_key)
+      : undefined,
+  );
+  const isCheckHook = $derived(
+    Boolean(
+      isHook &&
+        (item?.source === "gh-webhook" ||
+          deliveries.some((d) => d.kind === "check_run")),
+    ),
+  );
   const eligibleAsk = $derived(item ? isEligibleLocalAsk(item) : false);
   const blockingAsk = $derived(Boolean(item && item.kind === "ask" && !item.default_at));
   const countdown = $derived(
@@ -99,7 +191,9 @@
   );
   const detailTitle = $derived.by(() => {
     if (!item) return "";
-    if (item.kind === "hook") return item.title || tr("mini.inbox_hook_summary");
+    if (item.kind === "hook") {
+      return item.thread?.title || item.title || tr("mini.inbox_hook_summary");
+    }
     if (item.title) return item.title;
     if ((item.kind === "ask" || item.kind === "mention" || item.kind === "note") && item.hidden) {
       return tr("mini.inbox_hidden_content");
@@ -152,7 +246,13 @@
             {:else if isPeer}
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.6" /><ellipse cx="12" cy="12" rx="4.5" ry="9.6" /><path d="M2.4 12h19.2M4 6.7q8 3 16 0M4 17.3q8-3 16 0" /></svg>
             {:else if isHook}
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18V7a4 4 0 0 1 4-4h4m-4 10a4 4 0 0 1 4-4h3m-7 4a4 4 0 0 1-4 4" /><circle cx="17" cy="3.5" r="2.3" /><circle cx="19" cy="9" r="2.3" /><circle cx="6" cy="20" r="2.3" /></svg>
+              {#if item.source === "gh-webhook"}
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.2" /><path d="m8.6 12.2 2.3 2.3 4.6-4.8" /></svg>
+              {:else if item.source === "homelab-alerts"}
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6.5" rx="2" /><rect x="3" y="13.5" width="18" height="6.5" rx="2" /><path d="M7 7.25h.01M7 16.75h.01M11 7.25h6M11 16.75h6" /></svg>
+              {:else}
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18V7a4 4 0 0 1 4-4h4m-4 10a4 4 0 0 1 4-4h3m-7 4a4 4 0 0 1-4 4" /><circle cx="17" cy="3.5" r="2.3" /><circle cx="19" cy="9" r="2.3" /><circle cx="6" cy="20" r="2.3" /></svg>
+              {/if}
             {:else if item.kind === "mention"}
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4.5 8.3" /></svg>
             {:else if item.kind === "timer"}
@@ -225,7 +325,66 @@
           </div>
         {/if}
 
-        {#if item.excerpt}
+        {#if isHook && deliveries.length > 0}
+          <section class="thread-section" aria-label={threadHeading(item)}>
+            <div class="thread-head">
+              <h4>{threadHeading(item)}</h4>
+              <small>{tr("mini.inbox_deliveries_count", { count: totalDeliveries })}</small>
+            </div>
+            {#if clippedDeliveries}
+              <p class="clipped-note">
+                {tr("mini.inbox_deliveries_clipped", {
+                  shown: deliveries.length,
+                  total: totalDeliveries,
+                })}
+              </p>
+            {/if}
+            <ol class="timeline">
+              {#each deliveries as d (d.key)}
+                <li class="event-row">
+                  <span class="event-node" aria-hidden="true">
+                    {#if d.kind === "pull_request_review"}
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18V7a4 4 0 0 1 4-4h4m-4 10a4 4 0 0 1 4-4h3m-7 4a4 4 0 0 1-4 4" /><circle cx="17" cy="3.5" r="2.2" /><circle cx="19" cy="9" r="2.2" /><circle cx="6" cy="20" r="2.2" /></svg>
+                    {:else if d.kind === "issue_comment"}
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9l-4 3v-3H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z" /></svg>
+                    {:else if d.kind === "check_run"}
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="m8.6 12.2 2.3 2.3 4.6-4.8" /></svg>
+                    {:else if d.kind === "alert"}
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2.8 19.5h18.4L12 3Zm0 6v4.8m0 3.2v.1" /></svg>
+                    {:else}
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12 2.5-6H21" /></svg>
+                    {/if}
+                  </span>
+                  <div class="event-body">
+                    <div class="event-meta">
+                      <span class="event-title">
+                        {#if d.kind === "pull_request_review"}
+                          <bdi class="ev-author">{d.author || tr("mini.inbox_unknown_sender")}</bdi>
+                          <span class="ev-action">{reviewStateLabel(d.state)}</span>
+                        {:else if d.kind === "issue_comment"}
+                          <bdi class="ev-author">{d.author || tr("mini.inbox_unknown_sender")}</bdi>
+                          <span class="ev-action">{commentStateLabel(d.state)}</span>
+                        {:else if d.kind === "check_run"}
+                          <span class="ev-author">{tr("mini.inbox_event_check_label")}</span>
+                          <span class="ev-action">{inboxCheckStateLabel(d.state, tr)}</span>
+                        {:else if d.kind === "alert"}
+                          <span class="ev-author">{tr("mini.inbox_event_alert_label")}</span>
+                          <span class="ev-action">{inboxAlertStateLabel(d.state, tr)}</span>
+                        {:else}
+                          <span class="ev-author">{tr("mini.inbox_event_generic")}</span>
+                        {/if}
+                      </span>
+                      <time class="event-time">{deliveryTimestamp(d)}</time>
+                    </div>
+                    {#if d.excerpt}
+                      <p class="event-excerpt"><bdi>{d.excerpt}</bdi></p>
+                    {/if}
+                  </div>
+                </li>
+              {/each}
+            </ol>
+          </section>
+        {:else if item.excerpt}
           <p class="body"><bdi>{item.excerpt}</bdi></p>
         {:else if item.hidden && item.kind === "ask"}
           <div class="guard">
@@ -268,6 +427,18 @@
                 <dd><bdi>{item.source}</bdi></dd>
               </div>
             {/if}
+            {#if isHook && totalDeliveries > 0}
+              <div class="pair">
+                <dt>{tr("mini.inbox_meta_deliveries")}</dt>
+                <dd>{totalDeliveries}</dd>
+              </div>
+            {/if}
+            {#if isHook && receiver}
+              <div class="pair">
+                <dt>{tr("mini.inbox_meta_last_delivery")}</dt>
+                <dd>{receiverReceiptLabel(receiver)}</dd>
+              </div>
+            {/if}
             {#if item.bead}
               <div class="pair">
                 <dt>{tr("mini.inbox_meta_parcel")}</dt>
@@ -292,7 +463,15 @@
         {#if isHook}
           <div class="guard">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2" /><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2" /></svg>
-            <div>{tr("mini.inbox_hook_readonly")}</div>
+            <div>
+              {tr(
+                isCheckHook
+                  ? "mini.inbox_hook_check_note"
+                  : item.source === "forgejo"
+                    ? "mini.inbox_hook_forgejo_readonly"
+                    : "mini.inbox_hook_readonly",
+              )}
+            </div>
           </div>
         {/if}
 
@@ -567,6 +746,144 @@
 
   .body.muted {
     color: var(--muted);
+  }
+
+  .thread-section {
+    margin-top: 22px;
+    padding-top: 18px;
+    border-top: 1px solid var(--border-dim);
+  }
+
+  .thread-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+
+  .thread-head h4 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 660;
+    color: var(--text);
+  }
+
+  .thread-head small {
+    font-size: 12px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .clipped-note {
+    margin: 0 0 12px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    background: var(--surface);
+    border: 1px solid var(--border-dim);
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.4;
+  }
+
+  .timeline {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .event-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 11px;
+    position: relative;
+  }
+
+  .event-row:not(:last-child)::before {
+    content: "";
+    position: absolute;
+    left: 14px;
+    top: 32px;
+    bottom: -12px;
+    width: 1px;
+    background: var(--border);
+  }
+
+  .event-node {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text-2);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    position: relative;
+    z-index: 1;
+  }
+
+  .event-node svg {
+    width: 15px;
+    height: 15px;
+    stroke: currentColor;
+    stroke-width: 1.85;
+    fill: none;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .event-body {
+    flex: 1;
+    min-width: 0;
+    padding-top: 2px;
+  }
+
+  .event-meta {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px 10px;
+    flex-wrap: wrap;
+  }
+
+  .event-title {
+    display: inline-flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 5px;
+    font-size: 13.5px;
+    line-height: 1.4;
+  }
+
+  .ev-author {
+    font-weight: 650;
+    color: var(--text);
+    unicode-bidi: isolate;
+  }
+
+  .ev-action {
+    color: var(--muted);
+  }
+
+  .event-time {
+    font-size: 11.5px;
+    font-family: var(--mono);
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .event-excerpt {
+    margin: 5px 0 0;
+    font-size: 14.5px;
+    line-height: 1.52;
+    color: var(--text-2);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 
   .info {

@@ -41,6 +41,8 @@ const eventMaxWaitMs = 1_500;
 // Chat/crew/mail chatter that never alters Mini App parcel or line projections.
 const ignoredEventKinds = new Set([
   "hook",
+  "hook_rejected",
+  "hook_blocked",
   "inbox_read",
   "inbox_shown",
   "replied",
@@ -134,10 +136,12 @@ export class MiniState {
   inboxFilter = $state<InboxFilter>("all");
   inboxMode = $state<InboxMode>("simple");
   inboxSelectedKey = $state("");
+  inboxSourcesOpen = $state(false);
   inboxWide = $state(false);
   inboxScrollTop = 0;
   inboxFocusKey = "";
   returnFocusInboxBtn = false;
+  returnFocusSourcesBtn = false;
   mediaIndex = $state<number>();
   mediaCompare = $state<[number, number]>();
   mediaNoteOpen = $state(false);
@@ -354,6 +358,7 @@ export class MiniState {
     this.#inboxRequest = undefined;
     this.inbox = undefined;
     this.inboxSelectedKey = "";
+    this.inboxSourcesOpen = false;
     this.inboxUpdatedAt = undefined;
     this.inboxLoading = false;
     this.inboxStale = false;
@@ -572,6 +577,10 @@ export class MiniState {
         void this.loadHome();
       }
     } else if (this.inboxOpen) {
+      if (this.inboxSourcesOpen) {
+        this.closeInboxSources();
+        return;
+      }
       if (this.inboxSelectedKey && !this.inboxWide) {
         this.inboxFocusKey = this.inboxSelectedKey;
         this.inboxSelectedKey = "";
@@ -585,6 +594,7 @@ export class MiniState {
       this.#inboxRequest = undefined;
       this.inboxOpen = false;
       this.inboxSelectedKey = "";
+      this.inboxSourcesOpen = false;
       this.inboxLoading = false;
       this.returnFocusInboxBtn = true;
       if (this.#homeStale) {
@@ -751,6 +761,18 @@ export class MiniState {
     this.inboxSelectedKey = "";
   };
 
+  openInboxSources = () => {
+    if (!this.inboxOpen || this.inboxIssue === "expired") return;
+    this.inboxSourcesOpen = true;
+    haptic?.selectionChanged();
+  };
+
+  closeInboxSources = () => {
+    if (!this.inboxSourcesOpen) return;
+    this.inboxSourcesOpen = false;
+    this.returnFocusSourcesBtn = true;
+  };
+
   loadInbox = async () => {
     if (this.#eventsExpired) {
       this.inbox = undefined;
@@ -777,7 +799,8 @@ export class MiniState {
         !result ||
         !Array.isArray(result.items) ||
         !Array.isArray(result.unavailable) ||
-        !Array.isArray(result.limited)
+        !Array.isArray(result.limited) ||
+        (result.sources !== undefined && !Array.isArray(result.sources))
       ) {
         throw new Error("Invalid Mini App inbox response");
       }

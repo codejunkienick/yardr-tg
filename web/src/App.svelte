@@ -130,6 +130,7 @@
         mode={s.inboxMode}
         selectedKey={s.inboxSelectedKey}
         selectedItem={s.inboxSelectedItem}
+        sourcesOpen={s.inboxSourcesOpen}
         wide={s.inboxWide}
         loading={s.inboxLoading}
         issue={s.inboxIssue}
@@ -141,15 +142,19 @@
         openingCardID={s.openingCardID}
         scrollTop={s.inboxScrollTop}
         focusKey={s.inboxFocusKey}
+        returnFocusSourcesBtn={s.returnFocusSourcesBtn}
         fadeDuration={viewFade.duration}
         {tr}
         onWideChange={(next) => { s.inboxWide = next; }}
         onScrollChange={(top) => { s.inboxScrollTop = top; }}
         onFocusRestored={() => { s.inboxFocusKey = ""; }}
+        onSourcesFocusRestored={() => { s.returnFocusSourcesBtn = false; }}
         selectFilter={s.selectInboxFilter}
         selectMode={s.selectInboxMode}
         selectItem={s.selectInboxItem}
         closeItem={s.closeInboxItem}
+        openSources={s.openInboxSources}
+        closeSources={s.closeInboxSources}
         onBack={() => { haptic?.selectionChanged(); s.goBack(); }}
         onRefresh={s.retry}
         openAskFor={s.openAskFor}

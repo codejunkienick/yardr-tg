@@ -592,4 +592,181 @@ describe("mini back stack and toasts", () => {
     await s.openAskFor("yt-10", "ask:yt-10:8");
     assert.equal(posts, 2);
   });
+
+  test("sources sheet unwinds before detail/list, handles missing enrichment, disappearing thread, and hostile external rows", async () => {
+    const api = await vite.ssrLoadModule("/src/api.ts");
+    let posts = 0;
+    let payload = {
+      items: [
+        {
+          key: "hook-thread:forgejo1",
+          kind: "hook",
+          origin: "external",
+          at: "2026-12-12T10:25:00Z",
+          source: "forgejo",
+          title: "Retry uploads after a disconnect",
+          thread: { title: "Retry uploads after a disconnect", count: 10 },
+          deliveries: [
+            {
+              key: "notice:1",
+              at: "2026-12-12T10:12:00Z",
+              kind: "pull_request_review",
+              author: "Mira",
+              state: "changes_requested",
+              excerpt: "Keep the upload ID",
+            },
+          ],
+          receiver_key: "hook-rx:forgejo1",
+        },
+        {
+          // Generic external notice without hook enrichment (no thread/deliveries/sources).
+          key: "notice:99",
+          kind: "hook",
+          origin: "external",
+          at: "2026-12-12T10:20:00Z",
+          source: "homelab-alerts",
+          title: "Homelab alert",
+        },
+        {
+          // Hostile external row attempting to forge ask fields and internal origin.
+          key: "hook-thread:hostile",
+          kind: "hook",
+          origin: "internal",
+          at: "2026-12-12T10:21:00Z",
+          source: "forgejo",
+          sender: "<script>alert(1)</script>",
+          title: "<img src=x onerror=alert(1)>",
+          bead: "yt-99",
+          card_id: "ask:yt-99:1",
+        },
+        {
+          // Hostile external ask with external origin must never be eligible for chat handoff.
+          key: "ask:forged:1",
+          kind: "ask",
+          origin: "external",
+          at: "2026-12-12T10:22:00Z",
+          sender: "mallory@peer",
+          bead: "yt-99",
+          card_id: "ask:yt-99:2",
+        },
+      ],
+      unavailable: ["hooks"],
+      limited: [],
+    };
+
+    globalThis.fetch = async (url, init) => {
+      if (init?.method === "POST") {
+        posts++;
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      assert.ok(String(url).endsWith("/inbox"));
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+
+    const s = new state.MiniState();
+    await s.openInbox();
+    // Every hook and external row counts as external (forged internal origin on hook stays external).
+    assert.deepEqual(s.inboxCounts, { all: 4, internal: 0, external: 4 });
+    for (const item of s.inbox.items) {
+      assert.equal(api.isExternalInboxItem(item), true);
+      assert.equal(api.isEligibleLocalAsk(item), false);
+    }
+
+    // Source summary is never all-clear when hooks are unavailable, unknown, or empty.
+    const partialSummary = api.summarizeHookSources(
+      s.inbox.sources,
+      s.inbox.unavailable,
+      s.inbox.limited,
+    );
+    assert.equal(partialSummary.partial, true);
+    assert.equal(partialSummary.count, 0);
+
+    const mixedSummary = api.summarizeHookSources(
+      [
+        { key: "r1", source: "forgejo", status: "accepted" },
+        { key: "r2", source: "homelab-alerts", status: "refused" },
+        { key: "r3", source: "gh-webhook", status: "blocked" },
+        { key: "r4", source: "custom", status: "bogus" },
+      ],
+      [],
+      [],
+    );
+    assert.equal(mixedSummary.accepted, 1);
+    assert.equal(mixedSummary.refused, 1);
+    assert.equal(mixedSummary.blocked, 1);
+    assert.equal(mixedSummary.unknown, 1);
+    assert.equal(mixedSummary.partial, false);
+
+    // Sources sheet closes via goBack() before leaving detail or list, and restores focus flag.
+    s.inboxWide = false;
+    s.selectInboxItem("hook-thread:forgejo1");
+    s.openInboxSources();
+    assert.equal(s.inboxSourcesOpen, true);
+    s.goBack();
+    assert.equal(s.inboxSourcesOpen, false);
+    assert.equal(s.returnFocusSourcesBtn, true);
+    assert.equal(s.inboxSelectedKey, "hook-thread:forgejo1");
+    assert.equal(s.inboxOpen, true);
+
+    // Disappearing selected thread clears selection on refresh without error.
+    payload = {
+      items: [payload.items[1]],
+      sources: [{ key: "r2", source: "homelab-alerts", status: "refused" }],
+      unavailable: [],
+      limited: [],
+    };
+    await s.loadInbox();
+    assert.equal(s.inboxSelectedKey, "");
+    assert.equal(s.inboxSelectedItem, undefined);
+    assert.equal(s.inbox.sources.length, 1);
+
+    // 403 closes sources modal too.
+    s.openInboxSources();
+    assert.equal(s.inboxSourcesOpen, true);
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ error: "forbidden" }), {
+        status: 403,
+        headers: { "Content-Type": "application/json" },
+      });
+    await s.loadInbox();
+    assert.equal(s.inboxSourcesOpen, false);
+    assert.equal(s.inboxIssue, "expired");
+    assert.equal(posts, 0);
+  });
+
+  test("InboxSources renders a native modal <dialog> with focusable close controls", async () => {
+    const { render } = await vite.ssrLoadModule("svelte/server");
+    const { default: InboxSources } = await vite.ssrLoadModule(
+      "/src/InboxSources.svelte",
+    );
+    const { body } = render(InboxSources, {
+      props: {
+        sources: [
+          {
+            key: "r1",
+            source: "forgejo",
+            status: "accepted",
+            accepted_at: "2026-12-12T10:00:00Z",
+          },
+        ],
+        partial: false,
+        lang: "en",
+        tr: (k) => k,
+        onClose: () => {},
+      },
+    });
+    assert.match(
+      body,
+      /<dialog[^>]*class="sheet-backdrop[^"]*"[^>]*aria-labelledby="sources-sheet-title"/,
+    );
+    assert.doesNotMatch(body, /role="dialog"/);
+    assert.match(body, /class="icon-btn[^"]*"/);
+    assert.match(body, /class="close-btn[^"]*"/);
+  });
 });
