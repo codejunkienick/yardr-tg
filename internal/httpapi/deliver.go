@@ -82,13 +82,15 @@ type ledgerDelivery struct {
 	skipOutboundPosted bool // suppress default OutboundPosted (when afterSend calls TurnSent)
 	prepare            func(ctx context.Context) (cleanup func(), reason string)
 	send               func(ctx context.Context) (receiptID string, err error)
+	beforeCommit       func(save context.Context, receiptID string)
 	commit             func(save context.Context, receiptID string) error
 	afterSend          func(save context.Context, receiptID string)
 }
 
 // deliverThroughLedger runs the shared ledger-backed send lifecycle:
 // ReserveDeliveryIn -> optional prepare -> LockThreadPost -> send ->
-// WithoutCancel(5s) finalization -> OutboundPosted / afterSend.
+// WithoutCancel(5s) finalization -> OutboundPosted -> beforeCommit ->
+// commit / afterSend.
 // When lockBeforeReserve is set, LockThreadPost is acquired before
 // ReserveDeliveryIn and held through finalization.
 func (s *Server) deliverThroughLedger(ctx context.Context, ld ledgerDelivery) (receipt, bool, error) {
@@ -156,6 +158,10 @@ func (s *Server) deliverThroughLedger(ctx context.Context, ld ledgerDelivery) (r
 	}
 	if !ld.skipOutboundPosted {
 		s.relay.OutboundPosted(ld.route.Thread, conv)
+	}
+	// Writes a replay must already observe land before the receipt does.
+	if ld.beforeCommit != nil {
+		ld.beforeCommit(save, receiptID)
 	}
 	if ld.commit != nil {
 		if cerr := ld.commit(save, receiptID); cerr != nil {
@@ -315,7 +321,7 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 			}
 			return strings.Join(ids, ","), nil
 		},
-		afterSend: func(save context.Context, receiptID string) {
+		beforeCommit: func(save context.Context, receiptID string) {
 			firstID, _, _ := strings.Cut(receiptID, ",")
 			if o.replaceMessageID > 0 {
 				keep := make([]string, len(o.asks))
@@ -330,6 +336,9 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 					_ = s.st.BindAgentAsk(save, a.ID, mid, s.now())
 				}
 			}
+		},
+		afterSend: func(save context.Context, receiptID string) {
+			firstID, _, _ := strings.Cut(receiptID, ",")
 			if !o.notice && !o.mirror {
 				s.relay.TurnSent(conv, o.replyTo)
 			}

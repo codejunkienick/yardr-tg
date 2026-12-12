@@ -250,6 +250,10 @@ func TestAskTellSuppressedWithCards(t *testing.T) {
 		ans["delivered"] != true || lastText(b, "sendMessage") != "⚙️ Yard: yardmaster asks\nShip it?\nTap /decide to answer." {
 		t.Fatalf("push-off ask tell %d %v", code, ans)
 	}
+	if code, ans := b.post(t, "/v1/tell", secret, map[string]any{"title": "Build asks", "text": "Which?", "key": "  "}); code != 200 ||
+		ans["reason"] != "stable_idempotency_key_required" || ans["failure_kind"] != "permanent" {
+		t.Fatalf("whitespace-key ask tell %d %v", code, ans)
+	}
 	if code, ans := b.post(t, "/v1/tell", secret, map[string]any{"title": "note", "text": "world", "key": "t4"}); code != 200 ||
 		ans["delivered"] != true || lastText(b, "sendMessage") != "⚙️ Yard: note\nworld" {
 		t.Fatalf("non-ask tell %d %v", code, ans)
@@ -493,7 +497,10 @@ func TestSendReplaceMessageID(t *testing.T) {
 	type gate struct{ ent, rel chan struct{} }
 	var armed atomic.Pointer[gate]
 	armEdit := func() *gate { g := &gate{make(chan struct{}), make(chan struct{})}; armed.Store(g); return g }
+	state := t.TempDir()
+	dbPath := filepath.Join(state, "yardr-tg.sqlite3")
 	b := startWith(t, `read = "✍"`, func(f *fakes) {
+		f.stateDir = state
 		f.tg.Reply = func(_ http.ResponseWriter, c testutil.Call) bool {
 			if c.Method == "editMessageText" {
 				if g := armed.Swap(nil); g != nil {
@@ -537,9 +544,17 @@ func TestSendReplaceMessageID(t *testing.T) {
 		t.Fatalf("init/answer: %d %v %v", code, won, err)
 	}
 	repReq := map[string]any{"text": "v2", "key": "rep-txt", "replace_message_id": mid, "keyboard": kb("ask:" + id2 + ":b")}
+	// The sent receipt lands only after the old ask is superseded and the new one bound.
+	testutil.ExecSQL(t, dbPath, fmt.Sprintf(`CREATE TRIGGER rep_cleanup_first BEFORE UPDATE ON deliveries WHEN NEW.key='rep-txt' AND NEW.status='sent'
+	 AND (EXISTS(SELECT 1 FROM agent_asks WHERE id='ask:%s' AND message_id<>%d) OR EXISTS(SELECT 1 FROM agent_asks WHERE id='ask:%s' AND superseded=0))
+	 BEGIN SELECT RAISE(ABORT,'cleanup after sent'); END`, id2, midN, id1))
 	if code, ans = send(repReq); code != 200 || ans["delivered"] != true || ans["message_id"] != mid || ans["replaced"] != true || len(b.called("editMessageText")) != 1 {
 		t.Fatalf("replace text: %d %v", code, ans)
 	}
+	if d, _, _ := b.st.Delivery(t.Context(), "rep-txt"); d.Status != store.DeliverySent {
+		t.Fatalf("replace delivery status %q, want sent", d.Status)
+	}
+	testutil.ExecSQL(t, dbPath, `DROP TRIGGER rep_cleanup_first`)
 	b.tg.Updates <- tap(50, midN, "ask:"+id1+":a")
 	b.drained(t, 50)
 	if ask, ok, _ := b.st.AgentAskByID(t.Context(), "ask:"+id1); !ok || !ask.Superseded || !ask.Relayed || len(b.called("hook")) != 1 || len(b.called("editMessageText")) != 1 {

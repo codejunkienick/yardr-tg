@@ -128,8 +128,16 @@ func (s *Server) apiTell(ctx context.Context, req request, keyHeader string) (an
 	if body == "" {
 		return nil, refuse("title or text is required")
 	}
-	given, err := requestKey(req, keyHeader)
+	// A blank key stays blank here: an ask-worded tell answers it with the
+	// stable_idempotency_key_required receipt below, as before.
+	given, err := req.str("key")
 	if err != nil {
+		return nil, err
+	}
+	if given == "" {
+		given = keyHeader
+	}
+	if err := reservedKey(given); err != nil {
 		return nil, err
 	}
 	rt, err := s.route(ctx, req)
