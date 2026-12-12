@@ -147,11 +147,19 @@ export interface Stop {
   notes?: { author?: string; text: string }[];
 }
 
+// status is the HTTP status, or 0 when no response arrived (offline, timeout).
 export class RequestError extends Error {
   constructor(readonly status: number) {
     super("Mini App request failed");
   }
+
+  get expired() {
+    return this.status === 403;
+  }
 }
+
+const requestTimeoutMs = 10_000;
+const retryStatuses = new Set([0, 502, 503]);
 
 export function defaultCountdown(at: string, now: number, lang: string) {
   const seconds = Math.ceil((Date.parse(at) - now) / 1000);
@@ -179,13 +187,29 @@ export function miniAPI(initData: string) {
   ): Promise<Response> {
     const headers = new Headers(options.headers);
     headers.set("X-Telegram-Init-Data", initData);
-    const response = await fetch(`${apiBase()}${path}`, {
-      ...options,
-      headers,
-      redirect: "error",
-    });
-    if (!response.ok) throw new RequestError(response.status);
-    return response;
+    const retryable = (options.method ?? "GET") === "GET";
+    for (let attempt = 0; ; attempt++) {
+      const timeout = AbortSignal.timeout(requestTimeoutMs);
+      const signal = options.signal
+        ? AbortSignal.any([options.signal, timeout])
+        : timeout;
+      let error: RequestError;
+      try {
+        const response = await fetch(`${apiBase()}${path}`, {
+          ...options,
+          headers,
+          signal,
+          redirect: "error",
+        });
+        if (response.ok) return response;
+        error = new RequestError(response.status);
+      } catch (err) {
+        if (options.signal?.aborted) throw err;
+        error = new RequestError(0);
+      }
+      if (attempt > 0 || !retryable || !retryStatuses.has(error.status))
+        throw error;
+    }
   }
 
   return {

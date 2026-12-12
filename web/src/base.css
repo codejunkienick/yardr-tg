@@ -74,3 +74,74 @@ body {
   white-space: nowrap;
   flex-shrink: 0;
 }
+
+.status {
+  display: grid;
+  flex: 1;
+  place-content: center;
+  justify-items: center;
+  gap: 14px;
+  padding: 24px;
+  color: var(--text-2);
+  text-align: center;
+}
+
+.status p {
+  margin: 0;
+  font-size: 14px;
+}
+
+.status-mark {
+  display: grid;
+  width: 56px;
+  height: 56px;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+}
+
+/* Tab marks */
+.parcel-mark,
+.lines-mark {
+  display: inline-block;
+  position: relative;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.parcel-mark {
+  border: 1.5px solid currentColor;
+  border-radius: 3px;
+}
+
+.parcel-mark::after {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  height: 6px;
+  border-left: 1.5px solid currentColor;
+  content: "";
+}
+
+.lines-mark::before,
+.lines-mark::after {
+  position: absolute;
+  top: 3px;
+  left: 0;
+  width: 11px;
+  height: 1.8px;
+  border-radius: 1px;
+  background: currentColor;
+  box-shadow:
+    0 4px currentColor,
+    0 8px currentColor;
+  content: "";
+}
+
+.lines-mark::after {
+  right: 0;
+  left: auto;
+  width: 2px;
+}

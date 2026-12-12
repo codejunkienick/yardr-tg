@@ -31,7 +31,9 @@
     }
   }
 
-  onMount(() => {
+  // Re-observes whenever the item list changes so refreshed tiles still load.
+  $effect(() => {
+    void items;
     const observer = new IntersectionObserver((entries) => {
       for (const entry of entries) {
         if (!entry.isIntersecting) continue;
@@ -41,8 +43,11 @@
       }
     });
     for (const tile of grid.querySelectorAll("button")) observer.observe(tile);
+    return () => observer.disconnect();
+  });
+
+  onMount(() => {
     return () => {
-      observer.disconnect();
       request.abort();
       for (const asset of assets.values()) {
         if (typeof asset === "object") URL.revokeObjectURL(asset.url);

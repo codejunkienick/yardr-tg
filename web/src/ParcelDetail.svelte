@@ -79,7 +79,7 @@
 {/if}
 
 <ol class="timeline">
-  {#each stops as stop, index (index)}
+  {#each stops as stop, index (`${stop.stage}:${stop.attempt}${stop.status === "upcoming" ? ":up" : ""}`)}
     <TimelineStop {stop} {tr} {reduceMotion} {onToggle} {loadScreen}
       bead={detail.id} live={detail.working ?? false} last={index === stops.length - 1} />
   {/each}

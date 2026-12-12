@@ -7,12 +7,11 @@
     home?: Home;
     error: boolean;
     fadeDuration: number;
-    hidden: boolean;
     tr: Translate;
     openDetail: (id: string) => void;
   }
 
-  let { home, error, fadeDuration, hidden, tr, openDetail }: Props = $props();
+  let { home, error, fadeDuration, tr, openDetail }: Props = $props();
   let expanded = $state<Record<string, boolean>>({});
   const lines = $derived(home?.lines ?? []);
 
@@ -59,9 +58,13 @@
   {/each}
 {/snippet}
 
-<main class="content" {hidden} in:fade={{ duration: fadeDuration }}>
-  {#if error || !home || !lines.length}
-    <div class="empty-card" role="status">{tr(error ? "mini.unavailable" : !home ? "mini.loading" : "mini.lines_empty")}</div>
+<main class="content" in:fade={{ duration: fadeDuration }}>
+  {#if !home}
+    {#if !error}
+      <div class="empty-card" role="status">{tr("mini.loading")}</div>
+    {/if}
+  {:else if !lines.length}
+    <div class="empty-card" role="status">{tr("mini.lines_empty")}</div>
   {:else}
     {#each lines as line (line.depot)}
       <section class="depot">
@@ -118,8 +121,6 @@
 </main>
 
 <style>
-  .content[hidden] { display: none; }
-
   .depot {
     background: var(--surface);
     border: 1px solid var(--border-dim);

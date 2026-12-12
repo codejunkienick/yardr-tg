@@ -11,14 +11,13 @@
     sort: SortMode;
     error: boolean;
     fadeDuration: number;
-    hidden: boolean;
     tr: Translate;
     selectFilter: (filter: Filter) => void;
     selectSort: (sort: SortMode) => void;
     openDetail: (id: string) => void;
   }
 
-  let { home, now, lang, filter, sort, error, fadeDuration, hidden, tr, selectFilter, selectSort, openDetail }: Props = $props();
+  let { home, now, lang, filter, sort, error, fadeDuration, tr, selectFilter, selectSort, openDetail }: Props = $props();
   const filters: Filter[] = ["in_transit", "moving", "your_turn", "held"];
   const sorts: SortMode[] = ["attention", "eta"];
   const items = $derived.by(() => {
@@ -61,7 +60,7 @@
   }
 </script>
 
-<div class="chips" {hidden} role="tablist" aria-label={tr("mini.parcels")}>
+<div class="chips" role="tablist" aria-label={tr("mini.parcels")}>
   {#each filters as id (id)}
     {@const count = id === "your_turn" && blocking > 0 ? blocking : home?.counts?.[id] ?? 0}
     <button type="button" class="chip" role="tab" aria-selected={filter === id} onclick={() => selectFilter(id)}>
@@ -71,7 +70,7 @@
   {/each}
 </div>
 
-<div class="sortbar" {hidden}>
+<div class="sortbar">
   {#each sorts as id (id)}
     <button type="button" class="sort-btn" class:active={sort === id} aria-pressed={sort === id} onclick={() => selectSort(id)}>
       {tr(`mini.sort_${id}`)}
@@ -79,9 +78,13 @@
   {/each}
 </div>
 
-<main class="content" {hidden} in:fade={{ duration: fadeDuration }}>
-  {#if error || !home || !items.length}
-    <div class="empty-card" role="status">{tr(error ? "mini.unavailable" : !home ? "mini.loading" : "mini.empty")}</div>
+<main class="content" in:fade={{ duration: fadeDuration }}>
+  {#if !home}
+    {#if !error}
+      <div class="empty-card" role="status">{tr("mini.loading")}</div>
+    {/if}
+  {:else if !items.length}
+    <div class="empty-card" role="status">{tr("mini.empty")}</div>
   {:else}
     {#each items as parcel (parcel.id)}
       {@const st = status(parcel, now, lang)}
@@ -106,8 +109,6 @@
 </main>
 
 <style>
-  .chips[hidden], .content[hidden] { display: none; }
-
   .chips {
     display: flex;
     gap: 6px;
@@ -163,8 +164,6 @@
     border-bottom: 1px solid var(--border-dim);
     flex-shrink: 0;
   }
-
-  .sortbar[hidden] { display: none; }
 
   .sort-btn {
     flex: 1;

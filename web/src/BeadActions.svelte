@@ -13,6 +13,15 @@
   let selected = $state<Move>();
   let note = $state("");
 
+  // A refresh that changes the offered moves invalidates any open picker.
+  const movesKey = $derived(moves.map((m) => `${m.kind}:${m.outcome ?? ""}:${m.to}`).join("|"));
+  $effect(() => {
+    movesKey;
+    picking = false;
+    selected = undefined;
+    note = "";
+  });
+
   function choose(move: Move) {
     if (move.note_required) {
       selected = move;
