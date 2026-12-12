@@ -113,6 +113,24 @@ export interface BeadAsk {
   answered_at?: string;
 }
 
+export interface BeadCommit {
+  sha: string;
+  subject: string;
+}
+
+export interface BeadLink {
+  kind?: string;
+  source?: string;
+  url: string;
+}
+
+export interface BeadGate {
+  status: "pass" | "fail";
+  sha: string;
+  line: string;
+  exact_head: boolean;
+}
+
 export interface Detail {
   id: string;
   title: string;
@@ -131,6 +149,10 @@ export interface Detail {
   can_release?: boolean;
   diff_stat?: string;
   forge_url?: string;
+  head_sha?: string;
+  commits?: BeadCommit[];
+  links?: BeadLink[];
+  gate?: BeadGate;
   stops: Stop[] | null;
   media?: MediaItem[];
 }

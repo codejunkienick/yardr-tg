@@ -262,7 +262,7 @@ func (s *Server) handleBead(w http.ResponseWriter, r *http.Request, id string) {
 	revision := bead.Revision
 	if viewErr == nil && view != nil && view.ID == id && bead.ID == id {
 		actions, revision = beadActionsFromRow(bead, movesRow, movesErr)
-		changes = s.beadChangesWithLinks(ctx, id, depot, links)
+		changes = s.beadChangesWithLinks(ctx, id, depot, links, notes)
 	}
 	writeJSONWithETag(w, r, beadDetailResponse{
 		beadActions: actions,

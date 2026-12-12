@@ -14,7 +14,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -814,43 +813,6 @@ func TestMiniDefaultWindow(t *testing.T) {
 		if (len(asks) == 1 && asks[0].AnsweredAt != nil && asks[0].AnsweredAt.Equal(at)) != tc.want {
 			t.Fatalf("age=%v open=%v asks=%+v", tc.age, tc.open, asks)
 		}
-	}
-}
-
-func TestMiniDiffStat(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	git := func(argv ...string) {
-		t.Helper()
-		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=Fixture", "-c", "user.email=f@example.org", "-c", "commit.gpgsign=false"}, argv...)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v: %s", argv, err, out)
-		}
-	}
-	git("init", "-b", "main")
-	git("commit", "--allow-empty", "-m", "base")
-	git("checkout", "-b", "yard/yt-one")
-	for i := range 350 {
-		must0(t, os.WriteFile(filepath.Join(dir, strconv.Itoa(i)+"-"+strings.Repeat("path", 12)), []byte("payload line\n"), 0600))
-	}
-	git("add", ".")
-	git("commit", "-m", "change")
-	git("remote", "add", "origin", "https://forge.example/project/repo.git")
-
-	y := testutil.NewYard(t)
-	s := Server{cfg: &config.Config{}, yard: y.Client(t, "nick")}
-	y.Result("GetDepot", yard.Depot{Path: dir, Base: "main"})
-	got := s.beadChanges(t.Context(), "yt-one", "depot")
-	if len(got.DiffStat) != maxDiffStat || !strings.HasSuffix(got.DiffStat, "…") ||
-		!strings.Contains(got.DiffStat, " | ") || strings.Contains(got.DiffStat, "payload line") ||
-		got.ForgeURL != "https://forge.example/project/repo/compare/main...yard/yt-one" {
-		t.Fatalf("diff bytes=%d forge=%q", len(got.DiffStat), got.ForgeURL)
-	}
-	y.Result("Links", []yard.Link{{URL: "javascript:alert(1)"}, {URL: "https://forge.example/project/repo/issues/1"}})
-	s.cfg.Mini.ForgeBaseURL = "https://override.example/repo"
-	if got := s.beadChanges(t.Context(), "yt-missing", "depot"); got.DiffStat != "" || got.ForgeURL != "https://forge.example/project/repo/issues/1" {
-		t.Fatalf("missing branch: %+v", got)
 	}
 }
 

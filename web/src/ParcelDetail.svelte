@@ -23,6 +23,7 @@
     openAsk,
     openingAsk,
     openingCardID = "",
+    simple = false,
     mediaIndex = $bindable(),
   }: {
     detail: Detail; tr: Translate; reduceMotion: boolean; onToggle: () => void;
@@ -39,16 +40,47 @@
     openAsk: (cardID: string) => void;
     openingAsk: boolean;
     openingCardID?: string;
+    simple?: boolean;
   } = $props();
 
   let composingNote = $state(false);
   let noteText = $state("");
+  let commitsExpanded = $state<boolean | undefined>(undefined);
+  let lastDetailID = "";
 
   $effect(() => {
-    detail.id;
-    composingNote = false;
-    noteText = "";
+    const id = detail.id;
+    if (id !== lastDetailID) {
+      lastDetailID = id;
+      composingNote = false;
+      noteText = "";
+      commitsExpanded = undefined;
+    }
   });
+
+  function isSafeHTTP(raw: string): boolean {
+    try {
+      const u = new URL(raw);
+      return (u.protocol === "http:" || u.protocol === "https:") && !u.username && !u.password;
+    } catch {
+      return false;
+    }
+  }
+
+  function hostOf(raw: string): string {
+    try {
+      return new URL(raw).hostname;
+    } catch {
+      return raw;
+    }
+  }
+
+  function openExternal(event: MouseEvent, url: string) {
+    if (webApp?.openLink) {
+      event.preventDefault();
+      webApp.openLink(url);
+    }
+  }
 
   async function submitNote(event: SubmitEvent) {
     event.preventDefault();
@@ -65,6 +97,36 @@
   const meta = $derived([detail.id, detail.depot,
     detail.revision && tr("mini.revision", { value: detail.revision.slice(0, 6) }),
   ].filter(Boolean).join(" · "));
+  const commitsOpen = $derived(commitsExpanded ?? !simple);
+  const gateState = $derived.by(() => {
+    const gate = detail.gate;
+    if (!gate) return undefined;
+    const sha = gate.sha.slice(0, 7);
+    if (gate.status === "fail") {
+      return { kind: "fail" as const, glyph: "✕", label: tr("mini.gate_fail", { sha }), line: gate.line };
+    }
+    if (gate.exact_head) {
+      return { kind: "pass" as const, glyph: "✓", label: tr("mini.gate_pass", { sha }), line: gate.line };
+    }
+    return { kind: "stale" as const, glyph: "!", label: tr("mini.gate_stale", { sha }), line: gate.line };
+  });
+  const outboundLinks = $derived.by(() => {
+    const items: { url: string; label: string }[] = [];
+    const seen = new Set<string>();
+    for (const link of detail.links ?? []) {
+      if (!link.url || !isSafeHTTP(link.url) || seen.has(link.url)) continue;
+      seen.add(link.url);
+      const text = [link.kind, link.source].filter(Boolean).join(" · ") || hostOf(link.url);
+      items.push({ url: link.url, label: `${text} ↗` });
+    }
+    if (detail.forge_url && isSafeHTTP(detail.forge_url) && !seen.has(detail.forge_url)) {
+      items.push({ url: detail.forge_url, label: tr("mini.forge_link") });
+    }
+    return items;
+  });
+  const hasChangeCard = $derived(Boolean(
+    gateState || detail.commits?.length || detail.diff_stat || outboundLinks.length,
+  ));
 </script>
 
 <div class="detail-head" class:attention-wait={detail.state === "wait"} class:attention-fault={detail.state === "fault"}>
@@ -156,20 +218,57 @@
   </div>
 {/each}
 
-{#if detail.diff_stat || detail.forge_url}
+{#if hasChangeCard}
   <section class="change-card" aria-label={tr("mini.diff_summary")}>
+    {#if gateState || detail.head_sha}
+      <div class="change-meta">
+        {#if gateState}
+          <span class={["gate-pill", `gate-${gateState.kind}`]} title={gateState.line}>
+            <span aria-hidden="true">{gateState.glyph}</span>
+            {gateState.label}
+          </span>
+        {/if}
+        {#if detail.head_sha}
+          <code class="head-sha">@{detail.head_sha.slice(0, 7)}</code>
+        {/if}
+      </div>
+    {/if}
+    {#if detail.commits?.length}
+      <div class="commits-block">
+        <button type="button" class="commits-toggle" aria-expanded={commitsOpen} onclick={() => {
+          commitsExpanded = !commitsOpen;
+          onToggle();
+        }}>
+          <span>{tr("mini.commits")} · {detail.commits.length}</span>
+          <span class="commits-caret" aria-hidden="true">{commitsOpen ? "▾" : "▸"}</span>
+        </button>
+        {#if commitsOpen}
+          <ul class="commit-list">
+            {#each detail.commits as commit (commit.sha)}
+              <li>
+                <code class="commit-sha">{commit.sha}</code>
+                <span class="commit-subject">{commit.subject}</span>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </div>
+    {/if}
     {#if detail.diff_stat}
       <h3>{tr("mini.diff_summary")}</h3>
       <pre>{detail.diff_stat}</pre>
     {/if}
-    {#if detail.forge_url}
-      <a class="outline-action" href={detail.forge_url}
-        target="_blank" rel="noopener noreferrer" onclick={(event) => {
-          if (webApp?.openLink && detail.forge_url) {
-            event.preventDefault();
-            webApp.openLink(detail.forge_url);
-          }
-        }}>{tr("mini.forge_link")}</a>
+    {#if outboundLinks.length}
+      <div class="links-block">
+        <h3>{tr("mini.links")}</h3>
+        <div class="link-chips">
+          {#each outboundLinks as item (item.url)}
+            <a class="outline-action link-chip" href={item.url}
+              target="_blank" rel="noopener noreferrer"
+              onclick={(event) => openExternal(event, item.url)}>{item.label}</a>
+          {/each}
+        </div>
+      </div>
     {/if}
   </section>
 {/if}
@@ -448,10 +547,137 @@
     color: var(--wait-text);
   }
 
+  .change-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
   .change-card h3 { margin: 0; font-size: 13px; font-weight: 600; }
 
+  .change-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .gate-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    font: 600 11px var(--mono);
+    line-height: 1.25;
+  }
+
+  .gate-pass {
+    border-color: rgba(76, 195, 138, 0.5);
+    background: rgba(76, 195, 138, 0.14);
+    color: var(--text);
+  }
+
+  .gate-stale {
+    border-color: rgba(211, 96, 47, 0.5);
+    background: rgba(211, 96, 47, 0.16);
+    color: var(--wait-text);
+  }
+
+  .gate-fail {
+    border-color: rgba(229, 103, 90, 0.55);
+    background: rgba(229, 103, 90, 0.16);
+    color: var(--fault-text);
+  }
+
+  .head-sha {
+    font: 500 11px var(--mono);
+    color: var(--text-2);
+  }
+
+  .commits-block {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .commits-toggle {
+    width: 100%;
+    min-height: 36px;
+    padding: 4px 0;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    font: 600 12.5px var(--sans);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .commits-caret {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .commit-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .commit-list li {
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+    padding: 5px 7px;
+    border-radius: 7px;
+    background: var(--surface-2);
+    font-size: 11.5px;
+    line-height: 1.35;
+  }
+
+  .commit-sha {
+    font: 500 11px var(--mono);
+    color: var(--text-2);
+    flex-shrink: 0;
+  }
+
+  .commit-subject {
+    color: var(--text);
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .links-block {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .link-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .link-chip {
+    min-height: 36px;
+    padding: 6px 10px;
+    font-size: 11.5px;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
   pre {
-    margin: 8px 0 10px;
+    margin: 0;
     padding: 7px 8px;
     max-height: 10rem;
     overflow: auto;

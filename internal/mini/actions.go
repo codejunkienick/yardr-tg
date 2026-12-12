@@ -221,16 +221,45 @@ func beadActionsFromRow(b *yard.Bead, row *yard.WaitingBead, err error) (beadAct
 	return actions, revision
 }
 
-const maxDiffStat = 16 << 10
+const (
+	maxDiffStat      = 16 << 10
+	maxBeadCommits   = 10
+	maxGateLineRunes = 200
+)
 
-var gitBaseRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._/-]*$`)
+var (
+	gitBaseRE      = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._/-]*$`)
+	beadGateLineRE = regexp.MustCompile(`(?i)^test:\s+.+?\s+@\s+([0-9a-f]{7,40}):\s*(pass|fail)(?:\b|$)`)
+)
 
-type beadChanges struct {
-	DiffStat string `json:"diff_stat,omitempty"`
-	ForgeURL string `json:"forge_url,omitempty"`
+type beadCommit struct {
+	SHA     string `json:"sha"`
+	Subject string `json:"subject"`
 }
 
-func (s *Server) beadChanges(ctx context.Context, id, depotName string) beadChanges {
+type beadLink struct {
+	Kind   string `json:"kind,omitempty"`
+	Source string `json:"source,omitempty"`
+	URL    string `json:"url"`
+}
+
+type beadGate struct {
+	Status    string `json:"status"`
+	SHA       string `json:"sha"`
+	Line      string `json:"line"`
+	ExactHead bool   `json:"exact_head"`
+}
+
+type beadChanges struct {
+	DiffStat string       `json:"diff_stat,omitempty"`
+	ForgeURL string       `json:"forge_url,omitempty"`
+	HeadSHA  string       `json:"head_sha,omitempty"`
+	Commits  []beadCommit `json:"commits,omitempty"`
+	Links    []beadLink   `json:"links,omitempty"`
+	Gate     *beadGate    `json:"gate,omitempty"`
+}
+
+func (s *Server) beadChanges(ctx context.Context, id, depotName string, notes []yard.BeadNote) beadChanges {
 	var (
 		links []yard.Link
 		depot *yard.Depot
@@ -250,10 +279,10 @@ func (s *Server) beadChanges(ctx context.Context, id, depotName string) beadChan
 		}()
 	}
 	wg.Wait()
-	return s.beadChangesResolved(ctx, id, links, depot, err)
+	return s.beadChangesResolved(ctx, id, links, notes, depot, err)
 }
 
-func (s *Server) beadChangesWithLinks(ctx context.Context, id, depotName string, links []yard.Link) beadChanges {
+func (s *Server) beadChangesWithLinks(ctx context.Context, id, depotName string, links []yard.Link, notes []yard.BeadNote) beadChanges {
 	var (
 		depot *yard.Depot
 		err   error
@@ -261,16 +290,32 @@ func (s *Server) beadChangesWithLinks(ctx context.Context, id, depotName string,
 	if depotName != "" && beadIDRE.MatchString(id) {
 		depot, err = s.yard.GetDepot(ctx, depotName)
 	}
-	return s.beadChangesResolved(ctx, id, links, depot, err)
+	return s.beadChangesResolved(ctx, id, links, notes, depot, err)
 }
 
-func (s *Server) beadChangesResolved(ctx context.Context, id string, links []yard.Link, depot *yard.Depot, depotErr error) beadChanges {
-	var result beadChanges
+func (s *Server) beadChangesResolved(ctx context.Context, id string, links []yard.Link, notes []yard.BeadNote, depot *yard.Depot, depotErr error) (result beadChanges) {
+	defer func() {
+		result.Gate = parseBeadGate(notes, result.HeadSHA)
+	}()
+	seen := make(map[string]struct{}, len(links))
 	for _, link := range links {
-		if u := forgeURL(link.URL); u != nil {
-			result.ForgeURL = u.String()
-			break
+		u := forgeURL(link.URL)
+		if u == nil {
+			continue
 		}
+		raw := u.String()
+		if result.ForgeURL == "" {
+			result.ForgeURL = raw
+		}
+		if _, dup := seen[raw]; dup {
+			continue
+		}
+		seen[raw] = struct{}{}
+		result.Links = append(result.Links, beadLink{
+			Kind:   strings.TrimSpace(link.Kind),
+			Source: strings.TrimSpace(link.Source),
+			URL:    raw,
+		})
 	}
 	if depotErr != nil || depot == nil || depot.Kind == "dir" || !filepath.IsAbs(depot.Path) ||
 		s.cfg.IsProtectedPath(depot.Path) || !gitBaseRE.MatchString(depot.Base) || strings.Contains(depot.Base, "..") {
@@ -280,21 +325,30 @@ func (s *Server) beadChangesResolved(ctx context.Context, id string, links []yar
 	defer cancel()
 	branch := "yard/" + id
 	ref := "refs/heads/" + branch
-	if _, err := gitOutput(gitCtx, depot.Path, "rev-parse", "--verify", "--quiet", "--end-of-options", ref+"^{commit}"); err != nil {
+	headOut, err := gitOutput(gitCtx, depot.Path, "rev-parse", "--verify", "--quiet", "--end-of-options", ref+"^{commit}")
+	if err != nil {
 		return result
 	}
+	result.HeadSHA = strings.ToLower(strings.TrimSpace(headOut))
 	var (
 		stat    string
 		statErr error
+		logOut  string
+		logErr  error
 		origin  string
 		origErr error
 		wg      sync.WaitGroup
 	)
-	wg.Add(1)
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		stat, statErr = gitOutput(gitCtx, depot.Path, "diff", "--stat", "--no-color", "--no-ext-diff", "--no-textconv",
 			"--end-of-options", depot.Base+"..."+ref)
+	}()
+	go func() {
+		defer wg.Done()
+		logOut, logErr = gitOutput(gitCtx, depot.Path, "log", "--format=%h%x09%s", "-n", "10",
+			"--end-of-options", depot.Base+".."+ref)
 	}()
 	base := forgeURL(s.cfg.Mini.ForgeBaseURL)
 	needOrigin := result.ForgeURL == "" && base == nil
@@ -308,6 +362,9 @@ func (s *Server) beadChangesResolved(ctx context.Context, id string, links []yar
 	wg.Wait()
 	if statErr == nil {
 		result.DiffStat = strings.TrimRight(stat, "\n")
+	}
+	if logErr == nil {
+		result.Commits = parseGitLog(logOut)
 	}
 	if result.ForgeURL != "" {
 		return result
@@ -323,6 +380,79 @@ func (s *Server) beadChangesResolved(ctx context.Context, id string, links []yar
 		result.ForgeURL = base.String()
 	}
 	return result
+}
+
+func parseGitLog(raw string) []beadCommit {
+	var commits []beadCommit
+	for _, line := range strings.Split(raw, "\n") {
+		sha, subject, ok := strings.Cut(line, "\t")
+		sha = strings.TrimSpace(sha)
+		subject = strings.TrimSpace(subject)
+		if !ok || sha == "" || subject == "" {
+			continue
+		}
+		commits = append(commits, beadCommit{SHA: sha, Subject: subject})
+		if len(commits) >= maxBeadCommits {
+			break
+		}
+	}
+	return commits
+}
+
+func parseBeadGate(notes []yard.BeadNote, headSHA string) *beadGate {
+	var (
+		best    *beadGate
+		bestSeq uint64
+	)
+	for _, n := range notes {
+		if n.Kind != "" && n.Kind != "note" {
+			continue
+		}
+		if best != nil && n.Seq != 0 && bestSeq != 0 && n.Seq < bestSeq {
+			continue
+		}
+		lines := strings.Split(n.Text, "\n")
+		for i := len(lines) - 1; i >= 0; i-- {
+			line := strings.TrimSpace(lines[i])
+			m := beadGateLineRE.FindStringSubmatch(line)
+			if m == nil {
+				continue
+			}
+			sha := strings.ToLower(m[1])
+			best = &beadGate{
+				Status:    strings.ToLower(m[2]),
+				SHA:       sha,
+				Line:      truncateRunes(line, maxGateLineRunes),
+				ExactHead: shaMatches(headSHA, sha),
+			}
+			bestSeq = n.Seq
+			break
+		}
+	}
+	return best
+}
+
+func shaMatches(headSHA, gateSHA string) bool {
+	head := strings.ToLower(strings.TrimSpace(headSHA))
+	gate := strings.ToLower(strings.TrimSpace(gateSHA))
+	if len(head) < 7 || len(gate) < 7 {
+		return false
+	}
+	return strings.HasPrefix(head, gate) || strings.HasPrefix(gate, head)
+}
+
+func truncateRunes(s string, limit int) string {
+	if utf8.RuneCountInString(s) <= limit {
+		return s
+	}
+	i := 0
+	for n := range s {
+		if i == limit-1 {
+			return s[:n] + "…"
+		}
+		i++
+	}
+	return s
 }
 
 func forgeURL(raw string) *url.URL {
