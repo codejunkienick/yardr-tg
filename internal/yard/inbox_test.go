@@ -43,4 +43,34 @@ func TestInboxRPC(t *testing.T) {
 	if _, err := c.UserNotifications(yard.Ctx(t), "nick", 40); err == nil {
 		t.Fatal("expected decode error for malformed notifications")
 	}
+
+	y.Handle("Hooks", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"result":[` +
+			`{"name":"h-blk","source":"forgejo","secret_file":"/etc/s","blocked":"open perms","refused":"2026-12-12T10:05:00Z","refused_for":"bad sig","accepted":"2026-12-12T10:06:00Z","as":"nick","map":{"t:s":"done"},"says":[],"makes":[],"extra":1},` +
+			`{"name":"h-ref","source":"forgejo","accepted":"2026-12-12T10:00:00Z","refused":"2026-12-12T10:05:00Z"},` +
+			`{"name":"h-acc","source":"gh-webhook","refused":"2026-12-12T10:00:00Z","accepted":"2026-12-12T10:05:00Z"},` +
+			`{"name":"h-unk","source":"homelab-alerts"}` +
+			`]}`))
+	})
+	hooks, err := c.Hooks(yard.Ctx(t))
+	if err != nil || len(hooks) != 4 ||
+		hooks[0].Status != yard.HookStatusBlocked ||
+		hooks[1].Status != yard.HookStatusRefused ||
+		hooks[2].Status != yard.HookStatusAccepted ||
+		hooks[3].Status != yard.HookStatusUnknown ||
+		hooks[2].AcceptedAt == nil || hooks[2].RefusedAt == nil || hooks[3].AcceptedAt != nil {
+		t.Fatalf("Hooks=%+v err=%v", hooks, err)
+	}
+
+	y.Handle("EventsOfHook", func(w http.ResponseWriter, r *http.Request) {
+		var args []any
+		if err := json.NewDecoder(r.Body).Decode(&args); err != nil || len(args) != 3 || args[0] != "hook" || args[1] != "h-acc" || args[2] != float64(32) {
+			t.Errorf("EventsOfHook args=%v err=%v", args, err)
+		}
+		_, _ = w.Write([]byte(`{"result":{"complete":true,"events":[{"seq":7,"kind":"hook","actor":"hook:h-acc","at":"2026-12-12T10:05:00Z","data":{"hook":"h-acc","source":"gh-webhook"}}]}}`))
+	})
+	he, err := c.EventsOfHook(yard.Ctx(t), "hook", "h-acc", 32)
+	if err != nil || !he.Complete || len(he.Events) != 1 || he.Events[0].Seq != 7 || len(he.Events[0].Data) == 0 {
+		t.Fatalf("EventsOfHook=%+v err=%v", he, err)
+	}
 }

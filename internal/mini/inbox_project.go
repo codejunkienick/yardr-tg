@@ -57,10 +57,13 @@ func (s *Server) buildInbox(
 	box *yard.Mailbox, mailErr error,
 	notes *yard.NotificationPage, notesErr error,
 	rawCards []yard.Card, asksErr error,
+	hooks inboxHooksResult,
 ) (inboxResponse, bool) {
 	unavailable := []string{}
 	limited := []string{}
+	coreUnavailable := 0
 	var collected []inboxItem
+	var sources []inboxHookSource
 
 	hasSecret := s.hasSecret
 	if hasSecret == nil {
@@ -69,6 +72,7 @@ func (s *Server) buildInbox(
 
 	if mailErr != nil || !validMailbox(box) {
 		unavailable = append(unavailable, inboxSectionMail)
+		coreUnavailable++
 	} else {
 		letters := box.Mail
 		if len(letters) >= inboxSectionLimit || box.Unread > len(letters) {
@@ -86,6 +90,7 @@ func (s *Server) buildInbox(
 
 	if notesErr != nil || !validNotifications(notes) {
 		unavailable = append(unavailable, inboxSectionNotifications)
+		coreUnavailable++
 	} else {
 		list := notes.Notifications
 		if len(list) >= inboxSectionLimit || notes.Unread > len(list) {
@@ -94,13 +99,14 @@ func (s *Server) buildInbox(
 		if len(list) > inboxSectionLimit {
 			list = list[:inboxSectionLimit]
 		}
-		for _, n := range list {
-			collected = append(collected, projectNotification(n, hasSecret))
-		}
+		proj, hookSources := projectNotificationsWithHooks(list, hooks, hasSecret)
+		collected = append(collected, proj...)
+		sources = hookSources
 	}
 
 	if asksErr != nil || !validCards(rawCards) {
 		unavailable = append(unavailable, inboxSectionAsks)
+		coreUnavailable++
 	} else {
 		asksLimited := len(rawCards) > inboxSectionLimit
 		kept := 0
@@ -121,13 +127,21 @@ func (s *Server) buildInbox(
 		}
 	}
 
-	if len(unavailable) == 3 {
+	if coreUnavailable == 3 {
 		return inboxResponse{}, true
+	}
+
+	if hooks.unavailable {
+		unavailable = append(unavailable, inboxSectionHooks)
+	}
+	if hooks.limited {
+		limited = append(limited, inboxSectionHooks)
 	}
 
 	items := dedupAndSortInbox(collected)
 	return inboxResponse{
 		Items:       items,
+		Sources:     sources,
 		Unavailable: unavailable,
 		Limited:     limited,
 	}, false

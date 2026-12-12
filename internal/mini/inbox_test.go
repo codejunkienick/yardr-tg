@@ -86,6 +86,7 @@ func TestMiniInboxProjectionAndSecurity(t *testing.T) {
 			{Seq: 33, At: base.Add(16*time.Minute + 10*time.Second), Source: "yardr", Kind: "noted", Reason: "mentioned", Bead: "yt-3", Title: "Open https://alice:s3cr3t@example.com/n"},
 		},
 	})
+	y.Result("Hooks", []yard.HookSummary{})
 	y.Result("Cards", []yard.Card{
 		{ID: "ask:yt-1:20", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-1", Ask: 20, To: "nick", Asker: "yardmaster", Since: base.Add(1 * time.Minute),
 			Title: "Switch queues?", Topic: "yardr-tg"},

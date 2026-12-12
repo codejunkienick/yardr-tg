@@ -30,12 +30,6 @@ type SourceSummary struct {
 	Name string `json:"name"`
 }
 
-// HookSummary is a webhook entry returned by Hooks.
-type HookSummary struct {
-	Name   string `json:"name"`
-	Source string `json:"source"`
-}
-
 // Sources lists the yard's declared sources.
 func (c *Client) Sources(ctx context.Context) ([]SourceSummary, error) {
 	var out []SourceSummary

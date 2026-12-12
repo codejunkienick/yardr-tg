@@ -24,27 +24,31 @@ const (
 )
 
 type inboxResponse struct {
-	Items       []inboxItem `json:"items"`
-	Unavailable []string    `json:"unavailable"`
-	Limited     []string    `json:"limited"`
+	Items       []inboxItem       `json:"items"`
+	Sources     []inboxHookSource `json:"sources,omitempty"`
+	Unavailable []string          `json:"unavailable"`
+	Limited     []string          `json:"limited"`
 }
 
 type inboxItem struct {
-	Key             string     `json:"key"`
-	Kind            string     `json:"kind"`
-	Origin          string     `json:"origin"`
-	At              time.Time  `json:"at"`
-	Sender          string     `json:"sender,omitempty"`
-	Source          string     `json:"source,omitempty"`
-	Title           string     `json:"title,omitempty"`
-	Excerpt         string     `json:"excerpt,omitempty"`
-	ReplyTo         string     `json:"reply_to,omitempty"`
-	AnsweredPreview string     `json:"answered_preview,omitempty"`
-	As              string     `json:"as,omitempty"`
-	Bead            string     `json:"bead,omitempty"`
-	CardID          string     `json:"card_id,omitempty"`
-	DefaultAt       *time.Time `json:"default_at,omitempty"`
-	Hidden          bool       `json:"hidden,omitempty"`
+	Key             string          `json:"key"`
+	Kind            string          `json:"kind"`
+	Origin          string          `json:"origin"`
+	At              time.Time       `json:"at"`
+	Sender          string          `json:"sender,omitempty"`
+	Source          string          `json:"source,omitempty"`
+	Title           string          `json:"title,omitempty"`
+	Excerpt         string          `json:"excerpt,omitempty"`
+	ReplyTo         string          `json:"reply_to,omitempty"`
+	AnsweredPreview string          `json:"answered_preview,omitempty"`
+	As              string          `json:"as,omitempty"`
+	Bead            string          `json:"bead,omitempty"`
+	CardID          string          `json:"card_id,omitempty"`
+	DefaultAt       *time.Time      `json:"default_at,omitempty"`
+	Hidden          bool            `json:"hidden,omitempty"`
+	Thread          *inboxThread    `json:"thread,omitempty"`
+	Deliveries      []inboxDelivery `json:"deliveries,omitempty"`
+	ReceiverKey     string          `json:"receiver_key,omitempty"`
 
 	seq       uint64
 	blocking  bool
@@ -99,7 +103,12 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("mini: inbox asks read failed", "section", inboxSectionAsks)
 	}
 
-	resp, allFailed := s.buildInbox(actor, box, mailErr, notes, notesErr, rawCards, asksErr)
+	var hookRes inboxHooksResult
+	if notesErr == nil && validNotifications(notes) {
+		hookRes = s.fetchInboxHooks(ctx, actor, notes.Notifications)
+	}
+
+	resp, allFailed := s.buildInbox(actor, box, mailErr, notes, notesErr, rawCards, asksErr, hookRes)
 	if allFailed {
 		writeError(w, http.StatusServiceUnavailable, "yard unavailable")
 		return
