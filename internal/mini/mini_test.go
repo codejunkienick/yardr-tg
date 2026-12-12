@@ -531,6 +531,8 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 	y.Result("BeadMoves", yard.WaitingBead{Bead: "yt-loop", Stage: "review", Revision: bead.Revision, Actions: []yard.Move{{Kind: "advance", To: "repair", NoteRequired: true}}})
 	y.Result("ListSessions", sessions)
 	y.Result("NextStages", yard.NextStages{Bead: "yt-loop", Stage: "review", Stages: []string{"approved", "merged"}})
+	repo, head := beadGitRepo(t, "yt-loop")
+	y.Result("GetDepot", yard.Depot{Path: repo, Base: "main"})
 
 	var logBuf bytes.Buffer
 	resurf := &fakeResurfacer{}
@@ -588,6 +590,9 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 			}
 			if !got.CanRelease || got.Revision != bead.Revision || len(got.Moves) != 1 || !got.Moves[0].NoteRequired {
 				t.Fatalf("actions=%+v revision=%s", got.beadActions, got.Revision)
+			}
+			if got.HeadSHA != head || got.DiffStat == "" || got.ForgeURL != "https://forge.example/project/repo/compare/main...yard/yt-loop" {
+				t.Fatalf("live changes=%+v", got.beadChanges)
 			}
 			wantOpts := []askOptionItem{{Number: 1, Label: "SQLite", Consequence: "one file", Recommended: true}, {Number: 2, Label: "Postgres", Consequence: "a server"}}
 			wantWeights := []string{"lets the yard change something outside it", "brings a program the yard will run", "widens who the yard listens to", "gives a credential or an address to the yard"}

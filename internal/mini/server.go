@@ -88,6 +88,15 @@ type Server struct {
 	indexETag      string
 	openAskMu      sync.Mutex
 	openAskLast    map[string]openAskEntry
+	openAskFlight  map[string]*openAskCall
+}
+
+// openAskCall is one in-flight Resurface shared by overlapping open-ask
+// POSTs for a card; waiters read pub/err after done closes.
+type openAskCall struct {
+	done chan struct{}
+	pub  cards.Published
+	err  error
 }
 
 // New assembles the Mini App for a validated config. A disabled Mini App is
@@ -158,13 +167,14 @@ func New(o Options) (*Server, error) {
 				return errRedirectRefused
 			},
 		},
-		log:         log,
-		now:         now,
-		bootstrap:   payload,
-		csp:         csp,
-		indexGzip:   indexGzip,
-		indexETag:   weakETag(indexHTML),
-		openAskLast: make(map[string]openAskEntry),
+		log:           log,
+		now:           now,
+		bootstrap:     payload,
+		csp:           csp,
+		indexGzip:     indexGzip,
+		indexETag:     weakETag(indexHTML),
+		openAskLast:   make(map[string]openAskEntry),
+		openAskFlight: make(map[string]*openAskCall),
 	}, nil
 }
 

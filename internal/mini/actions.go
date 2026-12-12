@@ -259,40 +259,6 @@ type beadChanges struct {
 	Gate     *beadGate    `json:"gate,omitempty"`
 }
 
-func (s *Server) beadChanges(ctx context.Context, id, depotName string, notes []yard.BeadNote) beadChanges {
-	var (
-		links []yard.Link
-		depot *yard.Depot
-		err   error
-		wg    sync.WaitGroup
-	)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		links, _ = s.yard.Links(ctx, id)
-	}()
-	if depotName != "" && beadIDRE.MatchString(id) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			depot, err = s.yard.GetDepot(ctx, depotName)
-		}()
-	}
-	wg.Wait()
-	return s.beadChangesResolved(ctx, id, links, notes, depot, err)
-}
-
-func (s *Server) beadChangesWithLinks(ctx context.Context, id, depotName string, links []yard.Link, notes []yard.BeadNote) beadChanges {
-	var (
-		depot *yard.Depot
-		err   error
-	)
-	if depotName != "" && beadIDRE.MatchString(id) {
-		depot, err = s.yard.GetDepot(ctx, depotName)
-	}
-	return s.beadChangesResolved(ctx, id, links, notes, depot, err)
-}
-
 func (s *Server) beadChangesResolved(ctx context.Context, id string, links []yard.Link, notes []yard.BeadNote, depot *yard.Depot, depotErr error) (result beadChanges) {
 	defer func() {
 		result.Gate = parseBeadGate(notes, result.HeadSHA)

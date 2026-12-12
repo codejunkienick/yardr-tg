@@ -124,29 +124,37 @@ func (s *Server) handleBead(w http.ResponseWriter, r *http.Request, id string) {
 		links         []yard.Link
 		movesRow      *yard.WaitingBead
 		movesErr      error
-		wg            sync.WaitGroup
+		depot         *yard.Depot
+		depotErr      error
+		idWG          sync.WaitGroup
+		auxWG         sync.WaitGroup
 	)
-	wg.Add(4)
+	// Bead identity first: Links and BeadMoves fly alongside but join
+	// later, so the depot read starts once the bead is known instead of
+	// waiting them out.
+	idWG.Add(2)
 	go func() {
-		defer wg.Done()
+		defer idWG.Done()
 		view, viewErr = s.yard.Bead(p1Ctx, id)
 		if errors.Is(viewErr, yard.ErrNotFound) {
 			p1Cancel()
 		}
 	}()
 	go func() {
-		defer wg.Done()
+		defer idWG.Done()
 		local, localNotFound = s.fetchLocalBead(p1Ctx, id)
 	}()
+	auxWG.Add(2)
 	go func() {
-		defer wg.Done()
+		defer auxWG.Done()
 		links, _ = s.yard.Links(p1Ctx, id)
 	}()
 	go func() {
-		defer wg.Done()
+		defer auxWG.Done()
 		movesRow, movesErr = s.yard.BeadMoves(p1Ctx, id)
 	}()
-	wg.Wait()
+	defer auxWG.Wait()
+	idWG.Wait()
 
 	if errors.Is(viewErr, yard.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "not found")
@@ -231,6 +239,20 @@ func (s *Server) handleBead(w http.ResponseWriter, r *http.Request, id string) {
 		working = hasActiveSession(sessions)
 	}
 
+	depotName := ""
+	if bead.Depot != nil {
+		depotName = *bead.Depot
+	}
+	// The depot read overlaps the Links/BeadMoves tail and the timeline
+	// build below; auxWG joins it where the changes need it.
+	if depotName != "" {
+		auxWG.Add(1)
+		go func() {
+			defer auxWG.Done()
+			depot, depotErr = s.yard.GetDepot(p1Ctx, depotName)
+		}()
+	}
+
 	now := s.now()
 	asks := s.beadAsks(id, view, bead.Status == "open", now)
 	blocking := slices.ContainsFunc(asks, func(a beadAskItem) bool {
@@ -251,25 +273,22 @@ func (s *Server) handleBead(w http.ResponseWriter, r *http.Request, id string) {
 		}
 	}
 
-	depot := ""
-	if bead.Depot != nil {
-		depot = *bead.Depot
-	}
 	stops := buildTimeline(bead, route, terminal, moves, sessions, notes, history, blocking, working, now)
 	state := currentBeadState(bead, blocking, working, stops)
 	var actions beadActions
 	var changes beadChanges
 	revision := bead.Revision
 	if viewErr == nil && view != nil && view.ID == id && bead.ID == id {
+		auxWG.Wait()
 		actions, revision = beadActionsFromRow(bead, movesRow, movesErr)
-		changes = s.beadChangesWithLinks(ctx, id, depot, links, notes)
+		changes = s.beadChangesResolved(ctx, id, links, notes, depot, depotErr)
 	}
 	writeJSONWithETag(w, r, beadDetailResponse{
 		beadActions: actions,
 		beadChanges: changes,
 		ID:          bead.ID,
 		Title:       bead.Title,
-		Depot:       depot,
+		Depot:       depotName,
 		Stage:       bead.Stage,
 		Status:      bead.Status,
 		Revision:    revision,
@@ -484,45 +503,67 @@ func (s *Server) handleOpenAsk(w http.ResponseWriter, r *http.Request, id string
 		writeError(w, http.StatusNotFound, "no open ask")
 		return
 	}
-	if msgID, ok := s.recentOpenAsk(cardID, s.now()); ok {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "card_id": cardID, "message_id": msgID})
-		return
-	}
-	pub, err := s.cards.Resurface(r.Context(), cardID)
+	pub, err := s.resurfaceOpenAsk(r.Context(), cardID)
 	switch {
 	case err == nil:
-		s.recordOpenAsk(cardID, pub.MessageID, s.now())
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "card_id": cardID, "message_id": pub.MessageID})
 	case errors.Is(err, cards.ErrNoCard), errors.Is(err, cards.ErrNotOpen):
 		writeError(w, http.StatusNotFound, "no open ask")
 	case errors.Is(err, cards.ErrUnconfirmed):
 		writeError(w, http.StatusConflict, "card send unconfirmed")
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		writeError(w, http.StatusServiceUnavailable, "resurface cancelled")
 	default:
 		s.log.Warn("mini: resurface card failed", "bead", id, "card", cardID, "err", err)
 		writeError(w, http.StatusBadGateway, "resurface failed")
 	}
 }
 
-func (s *Server) recentOpenAsk(cardID string, now time.Time) (int64, bool) {
+// resurfaceOpenAsk resurfaces cardID, coalescing overlapping taps: the first
+// POST sends while the rest wait on its call and share the result, so two
+// concurrent POSTs send one chat card. A tap within openAskDebounce of a
+// recorded success returns the cached message ID without resurfacing.
+func (s *Server) resurfaceOpenAsk(ctx context.Context, cardID string) (cards.Published, error) {
+	now := s.now()
 	s.openAskMu.Lock()
-	defer s.openAskMu.Unlock()
-	entry, ok := s.openAskLast[cardID]
-	if !ok || now.Before(entry.at) || now.Sub(entry.at) >= openAskDebounce {
-		return 0, false
+	if entry, ok := s.openAskLast[cardID]; ok && !now.Before(entry.at) && now.Sub(entry.at) < openAskDebounce {
+		s.openAskMu.Unlock()
+		return cards.Published{MessageID: entry.messageID}, nil
 	}
-	return entry.messageID, true
-}
-
-func (s *Server) recordOpenAsk(cardID string, messageID int64, now time.Time) {
-	s.openAskMu.Lock()
-	defer s.openAskMu.Unlock()
-	if s.openAskLast == nil {
-		s.openAskLast = make(map[string]openAskEntry)
-	}
-	for id, entry := range s.openAskLast {
-		if now.Before(entry.at) || now.Sub(entry.at) >= openAskDebounce {
-			delete(s.openAskLast, id)
+	if call, ok := s.openAskFlight[cardID]; ok {
+		s.openAskMu.Unlock()
+		select {
+		case <-call.done:
+			return call.pub, call.err
+		case <-ctx.Done():
+			return cards.Published{}, ctx.Err()
 		}
 	}
-	s.openAskLast[cardID] = openAskEntry{at: now, messageID: messageID}
+	call := &openAskCall{done: make(chan struct{})}
+	if s.openAskFlight == nil {
+		s.openAskFlight = make(map[string]*openAskCall)
+	}
+	s.openAskFlight[cardID] = call
+	s.openAskMu.Unlock()
+
+	pub, err := s.cards.Resurface(ctx, cardID)
+
+	s.openAskMu.Lock()
+	delete(s.openAskFlight, cardID)
+	if err == nil {
+		stamp := s.now()
+		if s.openAskLast == nil {
+			s.openAskLast = make(map[string]openAskEntry)
+		}
+		for id, entry := range s.openAskLast {
+			if stamp.Before(entry.at) || stamp.Sub(entry.at) >= openAskDebounce {
+				delete(s.openAskLast, id)
+			}
+		}
+		s.openAskLast[cardID] = openAskEntry{at: stamp, messageID: pub.MessageID}
+	}
+	s.openAskMu.Unlock()
+	call.pub, call.err = pub, err
+	close(call.done)
+	return pub, err
 }
