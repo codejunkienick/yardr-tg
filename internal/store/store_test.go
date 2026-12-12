@@ -568,6 +568,21 @@ func TestRunGC(t *testing.T) {
 	}
 }
 
+func TestRunGCKeepsChecklistWithPendingBatch(t *testing.T) {
+	s, _ := open(t)
+	ctx := context.Background()
+	s.ReserveDelivery(ctx, "ck", "fp", t0)
+	s.AddChecklist(ctx, Checklist{MessageID: 30, ConversationID: "c", Title: "old"}, "ck", t0)
+	c := Checklist{MessageID: 30, Title: "old", LastTap: "b1", Tasks: []ChecklistTask{{ID: "a", Text: "A", Done: true}}}
+	s.EditChecklist(ctx, c, &c.Tasks[0], t0, time.Minute)
+	if r, _ := s.RunGC(ctx, t0.Add(31*24*time.Hour)); r.Checklists != 0 {
+		t.Fatalf("gc pruned a checklist with a pending batch: %+v", r)
+	}
+	if b, ok, _ := s.NextChecklistBatch(ctx); !ok || b.ID != "b1" {
+		t.Fatalf("pending batch after gc: %+v %v", b, ok)
+	}
+}
+
 func TestMigratesAV1DatabaseToCardButtons(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "v1.db")
