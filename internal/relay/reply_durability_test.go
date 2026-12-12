@@ -47,17 +47,34 @@ func newDurEnv(t *testing.T) *durEnv {
 	t.Cleanup(func() { _ = db.Close() })
 	fakeTG, bot := testutil.NewTelegram(t)
 	e := &durEnv{tg: fakeTG, yard: testutil.NewYard(t)}
-	e.yard.Result("GetCard", `{"id":"ask:yt-1:1","kind":"ask","state":"open","turn":1,"bead":"yt-1","ask":1,"to":"nick","title":"Ship?","options":[{"label":"Yes"},{"label":"No"}],"actions":[{"action":"pick","label":"Pick","options":[{"number":1,"label":"Yes"},{"number":2,"label":"No"}]}]}`)
 	e.yard.Result("Mail", `{}`)
-	seen := map[string]bool{}
-	e.yard.Handle("ActCard", func(w http.ResponseWriter, req *http.Request) {
-		var p struct{ Req yard.CardAction }
-		_ = json.NewDecoder(req.Body).Decode(&p)
-		rep := seen[p.Req.IdempotencyKey]
-		if !rep {
-			seen[p.Req.IdempotencyKey], e.acts = true, append(e.acts, p.Req)
+	turn, rev := 1, "r1"
+	e.yard.Handle("GetCard", func(w http.ResponseWriter, req *http.Request) {
+		var body struct{ ID string }
+		_ = json.NewDecoder(req.Body).Decode(&body)
+		card := `{"id":"ask:yt-1:1","kind":"ask","state":"open","turn":1,"bead":"yt-1","ask":1,"to":"nick","title":"Ship?","options":[{"label":"Yes"},{"label":"No"}],"actions":[{"action":"pick","label":"Pick","options":[{"number":1,"label":"Yes"},{"number":2,"label":"No"}]}]}`
+		if body.ID == "bead:b-1" {
+			card = `{"id":"bead:b-1","kind":"bead","state":"open","bead":"b-1","revision":"` + rev + `","to":"nick","title":"Ship","actions":[{"action":"move","label":"Move","moves":[{"number":1,"outcome":"done","label":"Done"}]}]}`
 		}
-		testutil.JSON(w, 200, map[string]any{"result": map[string]any{"replayed": rep}})
+		testutil.JSON(w, 200, map[string]any{"result": json.RawMessage(card)})
+	})
+	e.yard.Handle("ActCard", func(w http.ResponseWriter, req *http.Request) {
+		var body struct{ Req json.RawMessage }
+		var a yard.CardAction
+		var fields map[string]any
+		_ = json.NewDecoder(req.Body).Decode(&body)
+		_ = json.Unmarshal(body.Req, &a)
+		_ = json.Unmarshal(body.Req, &fields)
+		switch _, bad := fields["idempotency_key"]; {
+		case bad:
+			testutil.JSON(w, 200, testutil.Refusal("error", "unexpected idempotency_key"))
+		case a.ID == "bead:b-1" && a.Revision != rev, a.ID != "bead:b-1" && (a.Turn == nil || *a.Turn != turn):
+			testutil.JSON(w, 409, testutil.Refusal("conflict", "stale guard"))
+		default:
+			e.acts = append(e.acts, a)
+			rev, turn = map[string]string{"r1": "r2", "r2": "r3"}[rev], turn+1
+			testutil.JSON(w, 200, map[string]any{"result": map[string]any{"id": a.ID, "action": a.Action, "state": "answered", "turn": turn}})
+		}
 	})
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		var b yard.Inbound
@@ -84,7 +101,10 @@ func newDurEnv(t *testing.T) *durEnv {
 	e.seed = func(kind string, upd, mid int64, id, text string) tg.Update {
 		chat := tg.Chat{ID: 5, Type: "private"}
 		if kind == "card" {
-			pub, err := e.r.cards.Publish(ctx, cards.PublishRequest{CardID: "ask:yt-1:1"})
+			if id == "" {
+				id = "ask:yt-1:1"
+			}
+			pub, err := e.r.cards.Publish(ctx, cards.PublishRequest{CardID: id})
 			must(err)
 			mid = pub.MessageID
 		} else if kind == "nudge" {
@@ -156,18 +176,27 @@ func TestReplyAndTapLookupDurability(t *testing.T) {
 		})
 	}
 	// Interrupt between native action / hook delivery and offset commit, reopen SQLite and replay.
+	// Move card advances r1 -> r2 while staying open across consecutive manual stages.
 	e := newDurEnv(t)
-	cardU, msgU := e.seed("card", 30, 0, "", "1"), e.seed("plain", 31, 999, "", "hi")
+	cardU, msgU := e.seed("card", 30, 0, "bead:b-1", "1"), e.seed("plain", 31, 999, "", "hi")
 	e.sql(`CREATE TRIGGER fail_cur BEFORE INSERT ON cursor BEGIN SELECT RAISE(ABORT, 'fail'); END`)
 	for _, u := range []tg.Update{cardU, msgU} {
 		if off, err := e.r.drain(ctx, []tg.Update{u}, 0); err == nil || off != 0 || e.cur() != 0 {
 			t.Fatalf("interrupted %d: off=%d cur=%d err=%v", u.UpdateID, off, e.cur(), err)
 		}
 	}
+	if row, ok, err := e.r.st.CardByMessage(ctx, cardU.Message.ReplyToMessage.MessageID); err != nil || !ok || row.Guard != "open/t0/rr2" {
+		t.Fatalf("row after r1 redraw: %+v ok=%v err=%v", row, ok, err)
+	}
 	e.sql(`DROP TRIGGER fail_cur`)
 	_ = e.r.st.Close()
 	e.open()
-	if off, err := e.r.drain(ctx, []tg.Update{cardU, msgU}, 0); err != nil || off != 32 || e.cur() != 32 || len(e.yard.Called("ActCard")) != 2 || len(e.acts) != 1 || e.acts[0].IdempotencyKey != "tg:reply:5:530" || e.acts[0].Turn == nil || *e.acts[0].Turn != 1 || len(e.hooks) != 2 || e.hooks[0] != "42:5:531" || e.hooks[1] != "42:5:531" {
+	if off, err := e.r.drain(ctx, []tg.Update{cardU, msgU}, 0); err != nil || off != 32 || e.cur() != 32 || len(e.yard.Called("ActCard")) != 1 || len(e.acts) != 1 || e.acts[0].Revision != "r1" || len(e.hooks) != 2 || e.hooks[0] != "42:5:531" || e.hooks[1] != "42:5:531" {
 		t.Fatalf("reopen replay: off=%d cur=%d actCalls=%d acts=%+v hooks=%+v err=%v", off, e.cur(), len(e.yard.Called("ActCard")), e.acts, e.hooks, err)
+	}
+	// A distinct second operator reply still advances r2 -> r3.
+	nextU := e.seed("plain", 32, cardU.Message.ReplyToMessage.MessageID, "", "1")
+	if off, err := e.r.drain(ctx, []tg.Update{nextU}, 32); err != nil || off != 33 || len(e.acts) != 2 || e.acts[1].Revision != "r2" {
+		t.Fatalf("second decision: off=%d acts=%+v err=%v", off, e.acts, err)
 	}
 }

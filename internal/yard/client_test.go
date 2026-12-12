@@ -69,14 +69,14 @@ func TestTypedCalls(t *testing.T) {
 					c.Actions[0].RequiresWeighed && c.Actions[0].Options[0].Recommended && c.Actions[0].Moves[0].NoteRequired &&
 					c.Preview.Filename == "f.md"
 			}},
-		{"GetCard", "GetCard", func(c *Client) (any, error) { return c.GetCard(Ctx(t), "move:yd-2", true, "Asia/Tashkent") },
-			`{"id":"move:yd-2","include_preview":true,"tz":"Asia/Tashkent","actor":"nick","viewer":"nick"}`,
+		{"GetCard", "GetCard", func(c *Client) (any, error) { return c.GetCard(Ctx(t), "move:yd-2") },
+			`{"id":"move:yd-2","actor":"nick","viewer":"nick"}`,
 			Future(`{"id":"move:yd-2","kind":"move","state":"open","turn":0,"revision":"r9","since":"2026-12-02T10:00:00Z","title":"t","actions":[]}`),
 			func(g any) bool { c := g.(*Card); return c.Revision == "r9" && c.Kind == CardKindMove }},
 		{"ActCard", "ActCard", func(c *Client) (any, error) {
 			turn := 2
-			return c.ActCard(Ctx(t), CardAction{ID: "ask:yd-1:3", Action: "pick", Turn: &turn, Option: 1, Weighed: true, IdempotencyKey: "k1"})
-		}, `{"req":{"id":"ask:yd-1:3","action":"pick","turn":2,"option":1,"weighed":true,"idempotency_key":"k1"},"actor":"nick"}`,
+			return c.ActCard(Ctx(t), CardAction{ID: "ask:yd-1:3", Action: "pick", Turn: &turn, Option: 1, Weighed: true})
+		}, `{"req":{"id":"ask:yd-1:3","action":"pick","turn":2,"option":1,"weighed":true},"actor":"nick"}`,
 			Future(`{"id":"ask:yd-1:3","action":"pick","state":"decided","turn":3,"carry_pending":true,
 				"approved":{"bead":"yd-1","ask":3,"asker":"a","argv":["x"],"does":[],"result":"ok"},"keyed":{"k":1},
 				"moved":{"bead":"yd-1","stage":"review"},"replayed":true}`),
@@ -250,7 +250,7 @@ func TestCallErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			y := testutil.NewYard(t)
 			y.Queue("GetCard", tc.rep)
-			_, err := y.Client(t, "nick").GetCard(Ctx(t), "ask:yd-1:3", false, "")
+			_, err := y.Client(t, "nick").GetCard(Ctx(t), "ask:yd-1:3")
 			var ce *CallError
 			if !errors.As(err, &ce) || ce.Code != tc.code {
 				t.Fatalf("err %v, want code %s", err, tc.code)
@@ -274,7 +274,7 @@ func TestCallErrors(t *testing.T) {
 func TestResultDecodeErrorNamesFieldNotValue(t *testing.T) {
 	y := testutil.NewYard(t)
 	y.Result("GetCard", `{"id":"ask:yd-1:3","turn":"sekrit-value"}`)
-	_, err := y.Client(t, "nick").GetCard(Ctx(t), "ask:yd-1:3", false, "")
+	_, err := y.Client(t, "nick").GetCard(Ctx(t), "ask:yd-1:3")
 	if err == nil || !strings.Contains(err.Error(), "turn") || strings.Contains(err.Error(), "sekrit") {
 		t.Fatalf("err %v", err)
 	}
@@ -400,7 +400,7 @@ func TestNoContextLeakOnCancelledRetry(t *testing.T) {
 func TestDecodeErrorHidesNumber(t *testing.T) {
 	y := testutil.NewYard(t)
 	y.Result("GetCard", `{"id":"ask:yd-1:3","turn":98765432109876543210}`)
-	_, err := y.Client(t, "nick").GetCard(Ctx(t), "ask:yd-1:3", false, "")
+	_, err := y.Client(t, "nick").GetCard(Ctx(t), "ask:yd-1:3")
 	if err == nil || !strings.Contains(err.Error(), "turn") || strings.Contains(err.Error(), "98765") {
 		t.Fatalf("err %v", err)
 	}

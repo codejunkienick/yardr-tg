@@ -16,29 +16,15 @@ func TestTapPicksAndDrawsTheOutcome(t *testing.T) {
 	h.y.put(askCard())
 	msg := h.publish("ask:yt-1:3")
 	data := h.button(msg, "2. Postgres")
-	if got := h.tapAs(opUser, opChat, msg, data); got != "Canonical decision recorded" {
-		t.Fatalf("tap answered %q", got)
-	}
-	acts := h.y.acts()
-	if len(acts) != 1 {
+	h.wantTapData(opUser, opChat, msg, data, "Canonical decision recorded")
+	if acts := h.y.acts(); len(acts) != 1 || acts[0].ID != "ask:yt-1:3" || acts[0].Action != "pick" || acts[0].Option != 2 ||
+		acts[0].Turn == nil || *acts[0].Turn != 2 || acts[0].Held != nil || acts[0].Weighed {
 		t.Fatalf("acts %+v", acts)
 	}
-	a := acts[0]
-	if a.ID != "ask:yt-1:3" || a.Action != "pick" || a.Option != 2 || a.Turn == nil || *a.Turn != 2 || a.Held != nil ||
-		a.Weighed || a.IdempotencyKey != "tg:"+strings.TrimPrefix(data, callbackPrefix) {
-		t.Fatalf("act %+v", a)
+	if m := h.tgf.Message(msg); len(m.Keyboard) != 0 || !strings.Contains(m.Text, "✓ Answered") || !strings.Contains(m.Text, "Chosen: 2. Postgres") || h.row(msg).State != store.CardClosed {
+		t.Fatalf("outcome not drawn: %v %+v\n%s", testutil.Labels(m.Keyboard), h.row(msg), m.Text)
 	}
-	m := h.tgf.Message(msg)
-	if len(m.Keyboard) != 0 || !strings.Contains(m.Text, "✓ Answered") || !strings.Contains(m.Text, "Chosen: 2. Postgres") {
-		t.Fatalf("outcome not drawn: %v\n%s", testutil.Labels(m.Keyboard), m.Text)
-	}
-	if r := h.row(msg); r.State != store.CardClosed {
-		t.Fatalf("row %+v", r)
-	}
-	// The old button is dead: nothing is written again.
-	if got := h.tapAs(opUser, opChat, msg, data); got != "This button is out of date. Use the buttons on the current card." {
-		t.Fatalf("second tap %q", got)
-	}
+	h.wantTapData(opUser, opChat, msg, data, "This button is out of date. Use the buttons on the current card.")
 	if len(h.y.acts()) != 1 {
 		t.Fatal("second tap acted")
 	}
@@ -58,7 +44,10 @@ func TestTapSendsEachActionsGuard(t *testing.T) {
 			return a.Action == "move" && a.Revision == "r5" && a.Outcome == "done" && a.Turn == nil && a.To == ""
 		}},
 		{previewCard, "Approve preview", func(a yard.CardAction) bool {
-			return a.Action == "approve_preview" && a.Turn == nil && a.Revision == ""
+			return a.Action == "approve_preview" && a.Turn == nil && a.Revision == "rev-1"
+		}},
+		{func() yard.Card { c := previewCard(); c.ID = "preview:refuse"; return c }, "Refuse preview", func(a yard.CardAction) bool {
+			return a.Action == "refuse_preview" && a.Turn == nil && a.Revision == "rev-1"
 		}},
 		{askCard, "Later", func(a yard.CardAction) bool { return a.Action == "defer" && *a.Turn == 2 && a.Held == nil }},
 	} {
@@ -82,20 +71,14 @@ func TestMoveThatNeedsANoteTakesAReply(t *testing.T) {
 	h := newHarness(t)
 	h.y.put(moveCard())
 	msg := h.publish("move:yt-8")
-	if got := h.tap(msg, "2. Back to plan"); got != "Reply to this card with 2 and your words." {
-		t.Fatalf("tap answered %q", got)
-	}
+	h.wantTap(msg, "2. Back to plan", "Reply to this card with 2 and your words.")
 	if len(h.y.acts()) != 0 {
 		t.Fatal("acted without its note")
 	}
-	if got := h.reply(msg, "2 needs another look"); got != "" {
-		t.Fatalf("reply answered %q", got)
-	}
-	a := h.y.acts()[0]
-	if a.Action != "move" || a.To != "plan" || a.Note != "needs another look" || a.Revision != "r5" {
+	h.wantReply(msg, "2 needs another look", "")
+	if a := h.y.acts()[0]; a.Action != "move" || a.To != "plan" || a.Note != "needs another look" || a.Revision != "r5" {
 		t.Fatalf("act %+v", a)
 	}
-	// The bead moved on: its card is gone from the yard.
 	if m := h.tgf.Message(msg); len(m.Keyboard) != 0 || !strings.Contains(m.Text, "no longer in the yard") {
 		t.Fatalf("message %+v", m)
 	}
@@ -161,18 +144,9 @@ func TestUncertainWriteIsReadAgainNeverRepeated(t *testing.T) {
 		t.Fatalf("row %+v", r)
 	}
 	h.tgf.Down.Store(false)
-	// A tap of the same button reads the card again and writes nothing.
-	if got := h.tapAs(opUser, opChat, msg, data); got != "Ask changed; answer the newer card" {
-		t.Fatalf("again: %q", got)
-	}
-	if n := len(h.y.acts()); n != 1 {
-		t.Fatalf("%d writes", n)
-	}
-	if m := h.tgf.Message(msg); len(m.Keyboard) != 0 || !strings.Contains(m.Text, "✓ Answered") {
-		t.Fatalf("not redrawn: %+v", m)
-	}
-	if r := h.row(msg); r.State != store.CardClosed {
-		t.Fatalf("row %+v", r)
+	h.wantTapData(opUser, opChat, msg, data, "Ask changed; answer the newer card")
+	if len(h.y.acts()) != 1 || len(h.tgf.Message(msg).Keyboard) != 0 || !strings.Contains(h.tgf.Message(msg).Text, "✓ Answered") || h.row(msg).State != store.CardClosed {
+		t.Fatalf("not redrawn: acts=%d msg=%+v row=%+v", len(h.y.acts()), h.tgf.Message(msg), h.row(msg))
 	}
 }
 
@@ -188,47 +162,32 @@ func TestConflictRedrawsTheCardInPlace(t *testing.T) {
 	if m := h.tgf.Message(msg); !strings.Contains(m.Text, "Which database, again?") || len(m.Keyboard) == 0 {
 		t.Fatalf("not refreshed: %s", m.Text)
 	}
-	// Same turn: a 409 retry and a manual Refresh mint fresh keys and
-	// kill the old token while the card stays open at its guard.
+	// Same turn: a 409 retry and a manual Refresh mint fresh tokens while
+	// the card stays open at its guard.
 	retry := h.button(msg, "1. SQLite")
 	h.y.conflict.Store(1)
 	h.wantTapData(opUser, opChat, msg, retry, "Ask changed; answer the newer card")
-	if a := h.y.acts(); len(a) != 2 || *a[1].Turn != 2 || a[1].IdempotencyKey == a[0].IdempotencyKey ||
-		a[1].IdempotencyKey != "tg:"+strings.TrimPrefix(retry, callbackPrefix) {
+	if a := h.y.acts(); len(a) != 2 || *a[1].Turn != 2 || h.button(msg, "1. SQLite") == retry {
 		t.Fatalf("retry acts %+v", a)
 	}
 	beforeRefresh := h.button(msg, "1. SQLite")
 	h.y.edit("ask:yt-1:3", func(c *yard.Card) { c.Why = "simpler backups" })
-	if got := h.tap(msg, "Refresh"); got != "" {
-		t.Fatalf("refresh %q", got)
-	}
-	if m := h.tgf.Message(msg); !strings.Contains(m.Text, "Why: simpler backups") || h.button(msg, "1. SQLite") == beforeRefresh {
-		t.Fatalf("not refreshed: %s", m.Text)
-	}
-	if r := h.row(msg); r.State != store.CardOpen || r.Guard != "open/t2" {
-		t.Fatalf("row %+v", r)
+	h.wantTap(msg, "Refresh", "")
+	if m := h.tgf.Message(msg); !strings.Contains(m.Text, "Why: simpler backups") || h.button(msg, "1. SQLite") == beforeRefresh ||
+		h.row(msg).State != store.CardOpen || h.row(msg).Guard != "open/t2" {
+		t.Fatalf("not refreshed: %s %+v", m.Text, h.row(msg))
 	}
 	if got := h.tapAs(opUser, opChat, msg, beforeRefresh); !strings.Contains(got, "out of date") {
 		t.Fatalf("old token %q", got)
 	}
-	// A turn moved before the tap is caught before any write.
 	h.y.edit("ask:yt-1:3", func(c *yard.Card) { c.Turn = 9 })
 	before := len(h.y.acts())
-	if got := h.tap(msg, "1. SQLite"); got != "Ask changed; answer the newer card" {
-		t.Fatalf("stale tap %q", got)
+	h.wantTap(msg, "1. SQLite", "Ask changed; answer the newer card")
+	if len(h.y.acts()) != before || h.row(msg).Guard != "open/t9" {
+		t.Fatalf("stale tap: acts=%d guard=%q", len(h.y.acts()), h.row(msg).Guard)
 	}
-	if len(h.y.acts()) != before {
-		t.Fatal("a stale tap wrote")
-	}
-	if r := h.row(msg); r.Guard != "open/t9" {
-		t.Fatalf("guard %q", r.Guard)
-	}
-	if got := h.tap(msg, "1. SQLite"); got != "Canonical decision recorded" {
-		t.Fatalf("fresh tap %q", got)
-	}
-	// Each redraw mints new buttons, and the key of each is its own token.
-	if a := h.y.acts(); len(a) != 3 || *a[2].Turn != 9 || a[0].IdempotencyKey == a[2].IdempotencyKey ||
-		a[0].IdempotencyKey != "tg:"+strings.TrimPrefix(first, callbackPrefix) {
+	h.wantTap(msg, "1. SQLite", "Canonical decision recorded")
+	if a := h.y.acts(); len(a) != 3 || *a[2].Turn != 9 {
 		t.Fatalf("acts %+v", a)
 	}
 }
@@ -335,26 +294,49 @@ func TestRepliesAnswerTheCard(t *testing.T) {
 	h.y.put(askCard())
 	msg := h.publish("ask:yt-1:3")
 	h.wantReply(msg, "decline", "Reply to this card with your words.")
-	h.wantReply(msg, "Hello there", "Reply to this card with <n> [words] · decline <reason> · take back <reason>.")
-	h.wantReply(msg, "2) because it scales", "")
-	a := h.y.acts()
-	if len(a) != 1 || a[0].Action != "pick" || a[0].Option != 2 || a[0].Words != "because it scales" ||
-		!strings.HasPrefix(a[0].IdempotencyKey, "tg:reply:42:") {
+	h.wantReply(msg, "Hello there", "Reply to this card with decline <reason> · take back <reason>.")
+	h.wantReply(msg, "2) because it scales", "Reply to this card with decline <reason> · take back <reason>.")
+	if len(h.y.acts()) != 0 {
+		t.Fatal("pick with trailing words wrote")
+	}
+	h.wantReply(msg, "2)", "")
+	if a := h.y.acts(); len(a) != 1 || a[0].Action != "pick" || a[0].Option != 2 || a[0].Words != "" {
 		t.Fatalf("acts %+v", a)
 	}
 	h.wantReply(msg, "1", "This card is no longer open.")
 
+	for _, tc := range []struct {
+		id, reply string
+		opt       int
+	}{{"ask:yt-1:4", "1", 1}, {"ask:yt-1:5", "2.", 2}} {
+		c := askCard()
+		c.ID = tc.id
+		h.y.put(c)
+		h.wantReply(h.publish(c.ID), tc.reply, "")
+		if got := h.y.acts()[len(h.y.acts())-1]; got.Action != "pick" || got.Option != tc.opt || got.Words != "" {
+			t.Fatalf("%s: %+v", tc.reply, got)
+		}
+	}
+	held := 3
+	wc := pairingCard()
+	wc.ID, wc.Held, wc.Weighty, wc.Strong = "ask:yt-7:2", &held, false, false
+	h.y.put(wc)
+	h.wantReply(h.publish(wc.ID), "answer", "")
+	if got := h.y.acts()[len(h.y.acts())-1]; got.Action != "words" || got.Words != "answer" || got.Held != nil {
+		t.Fatalf("words with held: %+v", got)
+	}
+
 	h.y.put(stageAskCard())
 	h.wantReply(h.publish("ask:yt-2:1"), "Decline: not now", "")
-	if a := h.y.acts(); a[1].Action != "decline" || a[1].Words != "not now" {
-		t.Fatalf("decline %+v", a[1])
+	if got := h.y.acts()[len(h.y.acts())-1]; got.Action != "decline" || got.Words != "not now" {
+		t.Fatalf("decline %+v", got)
 	}
 
 	h.y.put(identityCard())
 	msg = h.publish("ask:yard:9")
 	h.wantReply(msg, "LATER", "")
-	if a := h.y.acts(); a[2].Action != "defer" || a[2].Held != nil {
-		t.Fatalf("defer %+v", a[2])
+	if got := h.y.acts()[len(h.y.acts())-1]; got.Action != "defer" || got.Held != nil {
+		t.Fatalf("defer %+v", got)
 	}
 	// Put aside, the card stays live, with no Later.
 	if got := h.labels(msg); got != "1. operator|2. nobody|↻ Refresh" {

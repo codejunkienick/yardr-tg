@@ -40,7 +40,16 @@ func (s *Service) HandleReply(ctx context.Context, m *tg.Message) (handled bool,
 		s.opts.Log.Warn("cards: reply refused: not the paired operator on the card's chat")
 		return true, nil
 	}
-	notice := s.reply(ctx, row, m)
+	key := replyKey(m)
+	if _, seen, err := s.st.Delivery(ctx, key); err != nil {
+		return false, fmt.Errorf("cards: lookup reply ledger: %w", err)
+	} else if seen {
+		if err := s.refresh(ctx, row.CardID, false); err != nil {
+			s.opts.Log.Warn("cards: refresh after replayed reply", "card", row.CardID, "err", err)
+		}
+		return true, nil
+	}
+	notice := s.reply(ctx, row, m, key)
 	if notice == "" || s.recorded(notice) {
 		// The card redraws itself above as the receipt: nothing sent.
 		return true, nil
@@ -59,7 +68,11 @@ func (s *Service) recorded(notice string) bool {
 // configured prefix.
 func (s *Service) notice(text string) string { return config.Notice(s.opts.SystemPrefix, text) }
 
-func (s *Service) reply(ctx context.Context, row store.Card, m *tg.Message) string {
+func replyKey(m *tg.Message) string {
+	return fmt.Sprintf("card-reply:%d:%d", m.Chat.ID, m.MessageID)
+}
+
+func (s *Service) reply(ctx context.Context, row store.Card, m *tg.Message, key string) string {
 	t := s.cat.T
 	if row.State != store.CardOpen {
 		return t("cards.notice.closed", nil)
@@ -70,7 +83,7 @@ func (s *Service) reply(ctx context.Context, row store.Card, m *tg.Message) stri
 	}
 	// The ask's number, exactly, is the second step armed on the card.
 	if p := s.pending[row.MessageID]; p != nil && p.ask > 0 && text == strconv.FormatUint(p.ask, 10) {
-		return s.confirm(ctx, row, p.token)
+		return s.confirm(ctx, row, p.token, key)
 	}
 	c, notice := s.fresh(ctx, row)
 	if c == nil {
@@ -85,14 +98,13 @@ func (s *Service) reply(ctx context.Context, row store.Card, m *tg.Message) stri
 	}
 	verb, choice, words := s.parseReply(c, text)
 	a, ok := findAction(c, verb, choice)
-	if verb == "" || !ok {
+	if verb == "" || !ok || (words != "" && !takes(a.Action, "words") && !takes(a.Action, "note")) {
 		return s.usage(c)
 	}
 	if needsWords(a, choice) && words == "" {
 		return t("cards.notice.needs_words", nil)
 	}
-	key := "tg:reply:" + strconv.FormatInt(m.Chat.ID, 10) + ":" + strconv.FormatInt(m.MessageID, 10)
-	return s.run(ctx, row, c, a, cardAction(c, a, choice, words, key))
+	return s.run(ctx, row, c, a, cardAction(c, a, choice, words), key)
 }
 
 // usage says how a reply answers c.

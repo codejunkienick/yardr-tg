@@ -47,9 +47,9 @@ func bindTo(bs []store.CardButton, messageID int64) {
 	}
 }
 
-// read is the card id as the yard has it now, with its preview.
+// read is the card id as the yard has it now.
 func (s *Service) read(ctx context.Context, id string) (*yard.Card, error) {
-	return s.yard.GetCard(ctx, id, true, s.opts.TZ)
+	return s.yard.GetCard(ctx, id)
 }
 
 // send draws and binds c in the chat's thread, optionally finishing delivery

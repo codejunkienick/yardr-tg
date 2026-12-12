@@ -38,7 +38,7 @@ type Yard interface {
 	Actor() string
 	Cards(ctx context.Context, q yard.CardsQuery) ([]yard.Card, error)
 	GetBead(ctx context.Context, id string) (*yard.Bead, error)
-	GetCard(ctx context.Context, id string, preview bool, tz string) (*yard.Card, error)
+	GetCard(ctx context.Context, id string) (*yard.Card, error)
 	ActCard(ctx context.Context, req yard.CardAction) (*yard.CardActionResult, error)
 }
 
@@ -60,8 +60,8 @@ type Options struct {
 	// the only chat and sender a tap or reply is taken from.
 	ChatID int64
 	UserID int64
-	// Lang is the catalog language (en, ru); TZ the timezone name the yard
-	// writes a preview's times in.
+	// Lang is the catalog language (en, ru); TZ the timezone name used for
+	// local ReturnAt formatting.
 	Lang string
 	TZ   string
 	// Push sends each card opened after it was armed to PushThread (0 for
@@ -190,17 +190,16 @@ func guardOf(c *yard.Card) string {
 // yardr's ActCard reads it (store.cardActionSpecs). An action missing here
 // comes from a newer yard and is not offered in Telegram.
 var actionTakes = map[string]string{
-	"pick":            "turn held option words weighed",
-	"words":           "turn held words weighed",
+	"pick":            "turn held option weighed",
+	"words":           "turn words weighed",
 	"approve":         "turn values weighed",
-	"approve_setup":   "turn option values account host site weighed",
 	"give_secret":     "turn values weighed",
 	"defer":           "turn",
 	"decline":         "turn held words",
 	"take_back":       "turn words",
 	"move":            "revision outcome to note",
-	"approve_preview": "",
-	"refuse_preview":  "",
+	"approve_preview": "revision",
+	"refuse_preview":  "revision",
 }
 
 func takes(action, field string) bool {
@@ -278,8 +277,8 @@ func needsConfirm(c *yard.Card, a yard.CardActionSpec) bool {
 
 // cardAction is the write of action a at choice with words on card c, at
 // the guard c was read at. Weighed is never set here.
-func cardAction(c *yard.Card, a yard.CardActionSpec, choice int, words, key string) yard.CardAction {
-	act := yard.CardAction{ID: c.ID, Action: a.Action, IdempotencyKey: key}
+func cardAction(c *yard.Card, a yard.CardActionSpec, choice int, words string) yard.CardAction {
+	act := yard.CardAction{ID: c.ID, Action: a.Action}
 	if takes(a.Action, "turn") {
 		turn := c.Turn
 		act.Turn = &turn

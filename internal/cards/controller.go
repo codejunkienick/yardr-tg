@@ -74,7 +74,7 @@ func (s *Service) callback(ctx context.Context, q *tg.CallbackQuery) string {
 		}
 		return t("cards.notice.cancelled", nil)
 	case verbConfirm:
-		return s.confirm(ctx, row, b.Token)
+		return s.confirm(ctx, row, b.Token, "")
 	}
 	return s.tap(ctx, row, b)
 }
@@ -137,14 +137,14 @@ func (s *Service) tap(ctx context.Context, row store.Card, b store.CardButton) s
 		}
 		return t("cards.notice.needs_words", nil)
 	}
-	return s.run(ctx, row, c, a, cardAction(c, a, b.Choice, "", "tg:"+b.Token))
+	return s.run(ctx, row, c, a, cardAction(c, a, b.Choice, ""), "")
 }
 
 // run makes the write act on c, or arms its second step where the card
 // takes one.
-func (s *Service) run(ctx context.Context, row store.Card, c *yard.Card, a yard.CardActionSpec, act yard.CardAction) string {
+func (s *Service) run(ctx context.Context, row store.Card, c *yard.Card, a yard.CardActionSpec, act yard.CardAction, replyKey string) string {
 	if !needsConfirm(c, a) {
-		return s.act(ctx, row, act)
+		return s.act(ctx, row, act, replyKey, guardOf(c))
 	}
 	// weighed rides only the confirmed write, and only where the yard
 	// says the action takes it.
@@ -160,7 +160,7 @@ func (s *Service) run(ctx context.Context, row store.Card, c *yard.Card, a yard.
 
 // confirm takes the second step armed on row's message, named by the
 // Confirm button's token.
-func (s *Service) confirm(ctx context.Context, row store.Card, token string) string {
+func (s *Service) confirm(ctx context.Context, row store.Card, token, replyKey string) string {
 	t := s.cat.T
 	p := s.pending[row.MessageID]
 	switch {
@@ -183,16 +183,27 @@ func (s *Service) confirm(ctx context.Context, row store.Card, token string) str
 		s.redrawQuiet(ctx, row, c)
 		return t("decide.notice.ask_changed", nil)
 	}
-	return s.act(ctx, row, p.act)
+	return s.act(ctx, row, p.act, replyKey, p.guard)
 }
 
 // act makes one write on a card and redraws every message of it from the
 // yard's answer: a stale guard (409) redraws the card as it now stands.
-func (s *Service) act(ctx context.Context, row store.Card, act yard.CardAction) string {
+func (s *Service) act(ctx context.Context, row store.Card, act yard.CardAction, replyKey, guard string) string {
 	t := s.cat.T
+	if replyKey != "" {
+		_, reserved, err := s.st.ReserveDelivery(ctx, replyKey, row.CardID+"@"+guard, s.opts.Now())
+		if errors.Is(err, store.ErrFingerprintMismatch) || (err == nil && !reserved) {
+			return t("decide.notice.already_handled", nil)
+		}
+		if err != nil {
+			s.opts.Log.Warn("cards: reserve reply", "card", row.CardID, "err", err)
+			return t("decide.notice.uncertain", nil)
+		}
+	}
 	res, err := s.yard.ActCard(ctx, act)
 	var notice string
 	var refused *yard.CallError
+	status := store.DeliverySent
 	switch {
 	case err == nil && res.Replayed:
 		notice = t("decide.notice.already_handled", nil)
@@ -207,9 +218,17 @@ func (s *Service) act(ctx context.Context, row store.Card, act yard.CardAction) 
 		notice = t("decide.notice.action_refused", nil)
 	default:
 		// It may have run: the card is read again, never the write made
-		// again; a tap of the same button replays under its key.
+		// again; a retry is caught by the card's guard.
 		s.opts.Log.Warn("cards: action uncertain", "card", act.ID, "action", act.Action, "err", err)
 		notice = t("decide.notice.uncertain", nil)
+		status = store.DeliveryAmbiguous
+	}
+	if replyKey != "" {
+		save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if ferr := s.st.FinishDelivery(save, replyKey, status, "", s.opts.Now()); ferr != nil {
+			s.opts.Log.Warn("cards: finish reply", "card", row.CardID, "err", ferr)
+		}
 	}
 	if err := s.refresh(ctx, row.CardID, true); err != nil {
 		s.opts.Log.Warn("cards: redraw after action", "card", row.CardID, "err", err)

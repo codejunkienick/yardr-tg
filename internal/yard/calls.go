@@ -75,12 +75,11 @@ func (c *Client) Cards(ctx context.Context, q CardsQuery) ([]Card, error) {
 	}, &out)
 }
 
-// GetCard reads one card by its id; preview asks for it as Markdown too,
-// with times in tz.
-func (c *Client) GetCard(ctx context.Context, id string, preview bool, tz string) (*Card, error) {
+// GetCard reads one card by its id.
+func (c *Client) GetCard(ctx context.Context, id string) (*Card, error) {
 	var card Card
 	if err := c.Call(ctx, "GetCard", args{
-		"id": id, "include_preview": preview, "tz": tz, "actor": c.opts.Actor, "viewer": c.opts.Actor,
+		"id": id, "actor": c.opts.Actor, "viewer": c.opts.Actor,
 	}, &card); err != nil {
 		return nil, err
 	}

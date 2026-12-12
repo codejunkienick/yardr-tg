@@ -40,13 +40,12 @@ type fakeYard struct {
 	mu       sync.Mutex
 	cards    map[string]*yard.Card
 	order    []string
-	keys     map[string]yard.CardActionResult
 	conflict atomic.Int32 // the next ActCards answered 409
 	hangUp   atomic.Bool  // the next ActCard runs, then hangs up
 }
 
 func newFakeYard(t *testing.T) *fakeYard {
-	f := &fakeYard{Yard: testutil.NewYard(t), t: t, cards: map[string]*yard.Card{}, keys: map[string]yard.CardActionResult{}}
+	f := &fakeYard{Yard: testutil.NewYard(t), t: t, cards: map[string]*yard.Card{}}
 	for _, m := range []string{"Cards", "GetCard", "ActCard"} {
 		f.Handle(m, func(w http.ResponseWriter, r *http.Request) { f.serveCall(w, m, r) })
 	}
@@ -62,18 +61,12 @@ func (f *fakeYard) put(c yard.Card) {
 	f.cards[c.ID] = &c
 }
 
-// edit changes a card as the yard would (decided elsewhere, say).
 func (f *fakeYard) edit(id string, fn func(c *yard.Card)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	fn(f.cards[id])
 }
-
-func (f *fakeYard) remove(id string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	delete(f.cards, id)
-}
+func (f *fakeYard) remove(id string) { f.mu.Lock(); defer f.mu.Unlock(); delete(f.cards, id) }
 
 // acts are the ActCard requests taken.
 func (f *fakeYard) acts() []yard.CardAction {
@@ -88,13 +81,16 @@ func (f *fakeYard) acts() []yard.CardAction {
 	return out
 }
 
+var slimTakes = map[string]string{
+	"pick": "turn held option weighed", "words": "turn words weighed", "approve": "turn values weighed",
+	"give_secret": "turn values weighed", "defer": "turn", "decline": "turn held words",
+	"take_back": "turn words", "move": "revision outcome to note",
+	"approve_preview": "revision", "refuse_preview": "revision",
+}
+
 func (f *fakeYard) serveCall(w http.ResponseWriter, m string, r *http.Request) {
-	var args struct {
-		ID      string          `json:"id"`
-		Preview bool            `json:"include_preview"`
-		Req     yard.CardAction `json:"req"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&args); err != nil {
+	var raw map[string]json.RawMessage
+	if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
 		testutil.JSON(w, 200, testutil.Refusal("error", m+" args"))
 		return
 	}
@@ -112,18 +108,22 @@ func (f *fakeYard) serveCall(w http.ResponseWriter, m string, r *http.Request) {
 		}
 		testutil.JSON(w, 200, map[string]any{"result": out})
 	case "GetCard":
-		c := f.cards[args.ID]
-		if c == nil {
-			testutil.JSON(w, 200, testutil.Refusal("not-found", "no card "+args.ID))
+		_, hasPreview := raw["include_preview"]
+		_, hasTZ := raw["tz"]
+		if hasPreview || hasTZ {
+			testutil.JSON(w, 200, testutil.Refusal("error", "unexpected GetCard arg"))
 			return
 		}
-		cp := *c
-		if !args.Preview {
-			cp.Preview = nil
+		var id string
+		_ = json.Unmarshal(raw["id"], &id)
+		c := f.cards[id]
+		if c == nil {
+			testutil.JSON(w, 200, testutil.Refusal("not-found", "no card "+id))
+			return
 		}
-		testutil.JSON(w, 200, map[string]any{"result": cp})
+		testutil.JSON(w, 200, map[string]any{"result": *c})
 	case "ActCard":
-		status, res := f.act(args.Req)
+		status, res := f.act(raw["req"])
 		if f.hangUp.CompareAndSwap(true, false) {
 			conn, _, _ := w.(http.Hijacker).Hijack()
 			conn.Close()
@@ -133,12 +133,25 @@ func (f *fakeYard) serveCall(w http.ResponseWriter, m string, r *http.Request) {
 	}
 }
 
-// act applies one action as yardr's ActCard does, in outline: the guard
-// first, then the weighed gate, then the write.
-func (f *fakeYard) act(a yard.CardAction) (int, any) {
-	if res, ok := f.keys[a.IdempotencyKey]; ok && a.IdempotencyKey != "" {
-		res.Replayed = true
-		return 200, map[string]any{"result": res}
+// act applies one action as upstream Slim Cards ActCard does: strict wire
+// fields per slimTakes, guard check, weighed/words gates, then the write.
+func (f *fakeYard) act(reqRaw json.RawMessage) (int, any) {
+	var fields map[string]json.RawMessage
+	var a yard.CardAction
+	if err := json.Unmarshal(reqRaw, &fields); err != nil || json.Unmarshal(reqRaw, &a) != nil {
+		return 200, testutil.Refusal("error", "bad ActCard req")
+	}
+	allowed, ok := slimTakes[a.Action]
+	if !ok {
+		return 200, testutil.Refusal("error", "unknown action "+a.Action)
+	}
+	for k := range fields {
+		if k != "id" && k != "action" && !strings.Contains(" "+allowed+" ", " "+k+" ") {
+			return 200, testutil.Refusal("error", "disallowed field "+k)
+		}
+	}
+	if strings.Contains(" "+allowed+" ", " revision ") && a.Revision == "" {
+		return 200, testutil.Refusal("error", "missing revision")
 	}
 	c := f.cards[a.ID]
 	if c == nil {
@@ -155,11 +168,9 @@ func (f *fakeYard) act(a yard.CardAction) (int, any) {
 	if i < 0 {
 		return 200, testutil.Refusal("error", "not offered")
 	}
-	spec := c.Actions[i]
-	if spec.RequiresWeighed && !a.Weighed {
+	if spec := c.Actions[i]; spec.RequiresWeighed && !a.Weighed {
 		return 200, testutil.Refusal("error", "weighty: weighed")
-	}
-	if spec.RequiresWords && a.Words == "" {
+	} else if spec.RequiresWords && a.Words == "" {
 		return 200, testutil.Refusal("error", "words")
 	}
 	d := &yard.CardDecision{By: "operator", Option: a.Option}
@@ -173,9 +184,7 @@ func (f *fakeYard) act(a yard.CardAction) (int, any) {
 		c.State, d.Words, c.Actions = "taken back", a.Words, nil
 	case "move":
 		delete(f.cards, c.ID)
-		res := yard.CardActionResult{ID: a.ID, Action: a.Action}
-		f.keys[a.IdempotencyKey] = res
-		return 200, map[string]any{"result": res}
+		return 200, map[string]any{"result": yard.CardActionResult{ID: a.ID, Action: a.Action}}
 	default:
 		c.State, d.Words, c.Actions = "answered", a.Words, nil
 		if a.Option >= 1 && a.Option <= len(c.Options) {
@@ -183,10 +192,11 @@ func (f *fakeYard) act(a yard.CardAction) (int, any) {
 		}
 	}
 	c.Turn++
+	if c.Revision != "" {
+		c.Revision += ".next"
+	}
 	c.Decision = d
-	res := yard.CardActionResult{ID: a.ID, Action: a.Action, State: c.State, Turn: c.Turn}
-	f.keys[a.IdempotencyKey] = res
-	return 200, map[string]any{"result": res}
+	return 200, map[string]any{"result": yard.CardActionResult{ID: a.ID, Action: a.Action, State: c.State, Turn: c.Turn}}
 }
 
 // ---- harness ------------------------------------------------------------
@@ -239,26 +249,14 @@ func (w lockedWriter) Write(p []byte) (int, error) {
 	defer w.h.mu.Unlock()
 	return w.h.logs.Write(p)
 }
-
-func (h *harness) clock() time.Time {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.now
-}
-
-func (h *harness) advance(d time.Duration) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.now = h.now.Add(d)
-}
-
+func (h *harness) clock() time.Time        { h.mu.Lock(); defer h.mu.Unlock(); return h.now }
+func (h *harness) advance(d time.Duration) { h.mu.Lock(); defer h.mu.Unlock(); h.now = h.now.Add(d) }
 func (h *harness) ctx() context.Context {
 	c, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	h.t.Cleanup(cancel)
 	return c
 }
 
-// publish shows card id in the chat and answers its message.
 func (h *harness) publish(id string) int64 {
 	h.t.Helper()
 	pub, err := h.s.Publish(h.ctx(), PublishRequest{CardID: id})
@@ -268,8 +266,6 @@ func (h *harness) publish(id string) int64 {
 	return pub.MessageID
 }
 
-// button is the callback data of the button of message msg whose text
-// holds label.
 func (h *harness) button(msg int64, label string) string {
 	h.t.Helper()
 	return testutil.Button(h.t, h.tgf.Message(msg).Keyboard, label)
@@ -294,7 +290,6 @@ func (h *harness) tapAs(from, chat, msg int64, data string) string {
 	return got[n]
 }
 
-// tap is the operator tapping the button labelled on message msg.
 func (h *harness) tap(msg int64, label string) string {
 	h.t.Helper()
 	return h.tapAs(opUser, opChat, msg, h.button(msg, label))
@@ -349,28 +344,21 @@ func callbackQuery(from, chat, msg int64, data string) *tg.CallbackQuery {
 		Message: &tg.Message{MessageID: msg, Chat: tg.Chat{ID: chat, Type: "private"}}, Data: data}
 }
 
-// labels are message msg's button texts, joined by "|".
 func (h *harness) labels(msg int64) string {
 	return strings.Join(testutil.Labels(h.tgf.Message(msg).Keyboard), "|")
 }
-
-// wantTap taps the labelled button and fails unless the notice is want.
 func (h *harness) wantTap(msg int64, label, want string) {
 	h.t.Helper()
 	if got := h.tap(msg, label); got != want {
 		h.t.Fatalf("tap %q answered %q, want %q", label, got, want)
 	}
 }
-
-// wantTapData is wantTap for a token already in hand, as who.
 func (h *harness) wantTapData(from, chat, msg int64, data, want string) {
 	h.t.Helper()
 	if got := h.tapAs(from, chat, msg, data); got != want {
 		h.t.Fatalf("tap answered %q, want %q", got, want)
 	}
 }
-
-// wantReply replies as the operator and fails unless the notice is want.
 func (h *harness) wantReply(msg int64, text, want string) {
 	h.t.Helper()
 	if got := h.reply(msg, text); got != want {
@@ -378,7 +366,6 @@ func (h *harness) wantReply(msg int64, text, want string) {
 	}
 }
 
-// storeHolds says whether any row of the bridge's tables shows needle.
 func storeHolds(t *testing.T, h *harness, needle string) bool {
 	t.Helper()
 	db, err := sql.Open("sqlite", h.db)

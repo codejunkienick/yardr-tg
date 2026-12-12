@@ -105,7 +105,7 @@ func moveCard() yard.Card {
 }
 
 func previewCard() yard.Card {
-	return yard.Card{ID: "preview:site", Kind: "preview", State: "open", Since: t0.Add(time.Minute), Title: "site",
+	return yard.Card{ID: "preview:site", Kind: "preview", State: "open", Revision: "rev-1", Since: t0.Add(time.Minute), Title: "site",
 		Summary: "npm run dev", App: &yard.Preview{App: "site", Command: "npm run dev", Port: 5173},
 		Actions: []yard.CardActionSpec{{Action: "approve_preview", Label: "Approve preview", OperatorOnly: true},
 			{Action: "refuse_preview", Label: "Refuse preview", OperatorOnly: true}}}

@@ -45,7 +45,7 @@ func TestRendersEveryKindFromItsJSON(t *testing.T) {
 		"ask": {
 			text: []string{"Decision · yt-1 · ask #3", "Which database?", "SQLite is <simple> & local.",
 				"1. SQLite — one file ★", "2. Postgres — a server", "Recommended: 1. SQLite", "Why: fewer moving parts",
-				"Reply to this card with <n> [words] · decline <reason> · take back <reason>."},
+				"Reply to this card with decline <reason> · take back <reason>."},
 			buttons: []string{"1. SQLite ★", "2. Postgres", "⏳ Later", "↻ Refresh"},
 		},
 		"stage_ask": {text: []string{"Stage decision · yt-2 · ask #1", "Ship it?"}, buttons: []string{"1. Yes", "2. No", "⏳ Later", "↻ Refresh"}},
@@ -109,7 +109,7 @@ func TestRendersRussian(t *testing.T) {
 	h := newHarness(t, func(o *Options) { o.Lang = "ru" })
 	vis, buttons, _ := shown(t, h, askCard())
 	joined := vis + "|" + strings.Join(buttons, "|")
-	for _, s := range []string{"Решение · yt-1 · вопрос #3", "Ответьте на эту карточку: <n> [слова] · отклонить <причина>", "⏳ Позже"} {
+	for _, s := range []string{"Решение · yt-1 · вопрос #3", "Ответьте на эту карточку: отклонить <причина>", "⏳ Позже"} {
 		if !strings.Contains(joined, s) {
 			t.Errorf("lacks %q:\n%s", s, joined)
 		}

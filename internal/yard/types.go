@@ -155,16 +155,10 @@ type CardAction struct {
 	Option   int               `json:"option,omitempty"`
 	Words    string            `json:"words,omitempty"`
 	Values   map[string]string `json:"values,omitempty"`
-	Account  string            `json:"account,omitempty"`
-	Host     string            `json:"host,omitempty"`
-	Site     string            `json:"site,omitempty"`
 	Outcome  string            `json:"outcome,omitempty"`
 	To       string            `json:"to,omitempty"`
 	Note     string            `json:"note,omitempty"`
 	Weighed  bool              `json:"weighed,omitempty"`
-	// IdempotencyKey names one action: a retry with the same key and the
-	// same action is answered what the first was (Replayed).
-	IdempotencyKey string `json:"idempotency_key,omitempty"`
 }
 
 // CardActionResult is what ActCard did.
