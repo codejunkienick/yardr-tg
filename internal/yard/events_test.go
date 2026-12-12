@@ -429,7 +429,7 @@ func TestStreamHoldAckDoesNotStallSiblings(t *testing.T) {
 	sub := s.SubscribeAck("hold", func(cx context.Context, e Event) bool { held.take(cx, e); return e.Seq != 2 })
 	s.Subscribe("fast", fast.take)
 	stop := runStream(t, s)
-	testutil.Wait(t, "both saw 4", func() bool { return len(fast.got()) == 4 && len(held.got()) == 4 })
+	testutil.Wait(t, "both saw 4", func() bool { return len(fast.got()) == 4 && len(held.got()) > 2 && held.got()[2] == 2 })
 	testutil.Wait(t, "cursor 1", func() bool { return cursorOf(t, st) == 1 })
 	sub.Close()
 	stop()

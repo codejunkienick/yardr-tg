@@ -101,7 +101,7 @@ func (rs *ReadStates) react(ctx context.Context, mid int64, emoji, key string) (
 	}
 	if err == nil && rs.tracking() && emoji == rs.r.cfg.Reactions.Done {
 		if moved, _ := rs.r.st.AdvanceReadState(save, mid, store.ReadDone, rs.r.now()); moved {
-			rs.closeOffer(save, mid, "readstates.offer.done")
+			rs.closeOffer(save, ctx, mid, "readstates.offer.done")
 		}
 	}
 	return d, err
@@ -158,21 +158,22 @@ func (rs *ReadStates) stepLocked(ctx context.Context, row store.ReadState, state
 	if err != nil || !moved {
 		return
 	}
-	rs.closeOffer(ctx, row.MessageID, notice)
+	rs.closeOffer(ctx, ctx, row.MessageID, notice)
 }
 
 // closeOffer draws an offered nudge's end on its message, without its
-// button; rs.mu is held.
-func (rs *ReadStates) closeOffer(ctx context.Context, mid int64, notice string) {
-	row, ok, err := rs.r.st.ReadStateOf(ctx, mid)
+// button. storeCtx persists past a disconnect; tgCtx calls Telegram so a
+// slow edit is not cut off by the persistence deadline; rs.mu is held.
+func (rs *ReadStates) closeOffer(storeCtx, tgCtx context.Context, mid int64, notice string) {
+	row, ok, err := rs.r.st.ReadStateOf(storeCtx, mid)
 	if err != nil || !ok || row.Offer != store.OfferOffered {
 		return
 	}
-	if _, err := rs.r.st.SetNudgeOffer(ctx, mid, store.OfferClosed, row.OfferMessageID, rs.r.now()); err != nil {
+	if _, err := rs.r.st.SetNudgeOffer(storeCtx, mid, store.OfferClosed, row.OfferMessageID, rs.r.now()); err != nil {
 		return
 	}
 	if row.OfferMessageID > 0 {
-		_, err = rs.r.bot.EditMessageText(ctx, tg.EditMessageTextParams{ChatID: rs.r.cfg.Bot.ChatID,
+		_, err = rs.r.bot.EditMessageText(tgCtx, tg.EditMessageTextParams{ChatID: rs.r.cfg.Bot.ChatID,
 			MessageID: row.OfferMessageID, Text: rs.r.notice(rs.cat.T(notice, nil))})
 		if err != nil {
 			rs.r.log.Warn("relay: nudge offer not closed", "msg", mid, "err", err)
