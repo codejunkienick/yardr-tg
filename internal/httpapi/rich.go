@@ -8,10 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"yardr-tg/internal/media"
-	"yardr-tg/internal/store"
 	"yardr-tg/internal/tg"
 	"yardr-tg/internal/yard"
 )
@@ -32,21 +30,12 @@ func (s *Server) apiRich(ctx context.Context, req request, keyHeader string) (an
 	if json.Unmarshal(raw, &obj) != nil || len(obj) == 0 {
 		return nil, refuse("rich_message must be a non-empty JSON object")
 	}
-	key, err := req.str("key")
+	key, err := requestKey(req, keyHeader)
 	if err != nil {
 		return nil, err
 	}
 	if key == "" {
-		key = keyHeader
-	}
-	if key == "" {
 		key = randomHex(16)
-	}
-	if strings.TrimSpace(key) == "" || len(key) > maxKey {
-		return nil, refuse("key must be non-blank and at most %d bytes", maxKey)
-	}
-	if err := reservedKey(key); err != nil {
-		return nil, err
 	}
 	atts, err := richAttachments(req)
 	if err != nil {
@@ -132,40 +121,22 @@ func (s *Server) apiRich(ctx context.Context, req request, keyHeader string) (an
 		what["attachments"] = paths
 	}
 	fp := fingerprint(what)
-	d, reserved, err := s.st.ReserveDeliveryIn(ctx, key, fp, conv, s.now())
-	if errors.Is(err, store.ErrFingerprintMismatch) {
-		return receipt{Conversation: conv, Reason: "idempotency_key_conflict", FailureKind: permanent}, nil
-	}
-	if err != nil || !reserved {
-		r := ledgerReceipt(d, err)
-		r.Conversation = conv
-		return r, nil
-	}
-	var m tg.Message
-	unlock, err := s.relay.LockThreadPost(ctx, rt.Thread)
-	if err != nil {
-		err = &tg.DeliveryError{Kind: tg.ErrNotSent, Method: "sendRichMessage", Err: err}
-	} else {
-		defer unlock()
-		if m, err = s.bot.SendRichMessage(ctx, p); err == nil && m.MessageID == 0 {
-			err = &tg.DeliveryError{Kind: tg.ErrUnconfirmed, Method: "sendRichMessage", Err: errors.New("no message in the answer")}
-		}
-	}
-	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	id := ""
-	if err == nil {
-		id = strconv.FormatInt(m.MessageID, 10)
-	}
-	r := telegramReceipt(err)
-	r.Conversation = conv
-	if ferr := s.st.FinishDelivery(save, key, statusOf(err), id, s.now()); ferr != nil {
-		s.log.Error("httpapi: delivery outcome not recorded", "err", ferr)
-	}
-	if err == nil {
-		r.MessageID = id
-		s.relay.OutboundPosted(rt.Thread, conv)
-	}
+	r, _, _ := s.deliverThroughLedger(ctx, ledgerDelivery{
+		key:    key,
+		fp:     fp,
+		route:  rt,
+		method: "sendRichMessage",
+		send: func(ctx context.Context) (string, error) {
+			m, err := s.bot.SendRichMessage(ctx, p)
+			if err == nil && m.MessageID == 0 {
+				err = &tg.DeliveryError{Kind: tg.ErrUnconfirmed, Method: "sendRichMessage", Err: errors.New("no message in the answer")}
+			}
+			if err != nil {
+				return "", err
+			}
+			return strconv.FormatInt(m.MessageID, 10), nil
+		},
+	})
 	return r, nil
 }
 

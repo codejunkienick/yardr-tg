@@ -319,6 +319,18 @@ func TestSendRefusals(t *testing.T) {
 	if code, ans := b.post(t, "/v1/send", secret, map[string]any{"text": options, "key": "o2", "text_options": "true"}); ans["delivered"] != true {
 		t.Fatalf("text_options send %d %v", code, ans)
 	}
+	// Non-string keys must be refused (400) rather than silently dropped.
+	for path, body := range map[string]map[string]any{
+		"/v1/send":        {"text": "x", "key": 123},
+		"/v1/tell":        {"text": "x", "key": 123},
+		"/v1/react":       {"reaction": "seen", "message_id": 1, "key": 123},
+		"/v1/card":        {"card": "ask:1", "key": 123},
+		"/v1/siding-card": {"depot": "yardr-tg", "key": 123},
+	} {
+		if code, ans := b.post(t, path, secret, body); code != 400 || ans["error"] != "key must be a string" {
+			t.Errorf("%s non-string key: %d %v", path, code, ans)
+		}
+	}
 }
 
 // A key is one delivery: replays use the ledger, another text under the

@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 
 	"yardr-tg/internal/commands"
@@ -21,21 +20,12 @@ func (s *Server) apiChecklist(ctx context.Context, req request, keyHeader string
 	if err := req.only("checklist", "title", "tasks", "interactive", "topic", "conversation", "silent", "key"); err != nil {
 		return nil, err
 	}
-	key, err := req.str("key")
+	key, err := requestKey(req, keyHeader)
 	if err != nil {
 		return nil, err
 	}
 	if key == "" {
-		key = keyHeader
-	}
-	if key == "" {
 		key = randomHex(16)
-	}
-	if strings.TrimSpace(key) == "" || len(key) > maxKey {
-		return nil, refuse("key must be non-blank and at most %d bytes", maxKey)
-	}
-	if err := reservedKey(key); err != nil {
-		return nil, err
 	}
 	silent, err := req.flag("silent")
 	if err != nil {
@@ -52,46 +42,37 @@ func (s *Server) apiChecklist(ctx context.Context, req request, keyHeader string
 	body, visible, keyboard := relay.RenderChecklist(c)
 	fp := fingerprint(map[string]any{"route": "checklist", "conversation": c.ConversationID,
 		"title": c.Title, "tasks": c.Tasks, "interactive": c.Interactive, "silent": silent})
-	// The post holds the thread's draft gate through OutboundPosted below.
-	unlock, err := s.relay.LockThreadPost(ctx, rt.Thread)
-	if err != nil {
-		return receipt{Conversation: c.ConversationID, Reason: reasonNotSent, FailureKind: transient}, nil
-	}
-	defer unlock()
-	d, reserved, err := s.st.ReserveDelivery(ctx, key, fp, s.now())
-	if errors.Is(err, store.ErrFingerprintMismatch) {
-		return receipt{Conversation: c.ConversationID, Reason: "idempotency_key_conflict", FailureKind: permanent}, nil
-	}
-	if err != nil || !reserved {
-		r := ledgerReceipt(d, err)
-		r.Conversation = c.ConversationID
-		return r, nil
-	}
-	msg, err := s.bot.SendMessage(ctx, tg.SendMessageParams{
-		ChatID: s.cfg.Bot.ChatID, MessageThreadID: c.ThreadID, Text: body, ParseMode: tg.ParseModeHTML,
-		LinkPreviewOptions: &tg.LinkPreviewOptions{IsDisabled: true}, DisableNotification: silent, ReplyMarkup: keyboard,
+	r, _, err := s.deliverThroughLedger(ctx, ledgerDelivery{
+		key:               key,
+		fp:                fp,
+		route:             rt,
+		method:            "sendMessage",
+		lockBeforeReserve: true,
+		send: func(ctx context.Context) (string, error) {
+			msg, err := s.bot.SendMessage(ctx, tg.SendMessageParams{
+				ChatID: s.cfg.Bot.ChatID, MessageThreadID: c.ThreadID, Text: body, ParseMode: tg.ParseModeHTML,
+				LinkPreviewOptions: &tg.LinkPreviewOptions{IsDisabled: true}, DisableNotification: silent, ReplyMarkup: keyboard,
+			})
+			if err == nil && msg.MessageID <= 0 {
+				err = &tg.DeliveryError{Kind: tg.ErrUnconfirmed, Method: "sendMessage", Err: errors.New("result has no message_id")}
+			}
+			if err != nil {
+				return "", err
+			}
+			c.MessageID = msg.MessageID
+			return strconv.FormatInt(msg.MessageID, 10), nil
+		},
+		commit: func(save context.Context, _ string) error {
+			return s.st.AddChecklist(save, c, key, s.now())
+		},
+		afterSend: func(save context.Context, mid string) {
+			s.logSent(save, c.ConversationID, mid, visible, nil, false)
+		},
 	})
-	if err == nil && msg.MessageID <= 0 {
-		err = &tg.DeliveryError{Kind: tg.ErrUnconfirmed, Method: "sendMessage", Err: errors.New("result has no message_id")}
-	}
-	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
 	if err != nil {
-		if ferr := s.st.FinishDelivery(save, key, statusOf(err), "", s.now()); ferr != nil {
-			return nil, ferr
-		}
-		r := telegramReceipt(err)
-		r.Conversation = c.ConversationID
-		return r, nil
-	}
-	c.MessageID = msg.MessageID
-	s.relay.OutboundPosted(c.ThreadID, c.ConversationID)
-	if err := s.st.AddChecklist(save, c, key, s.now()); err != nil {
 		return nil, err
 	}
-	mid := strconv.FormatInt(c.MessageID, 10)
-	s.logSent(save, c.ConversationID, mid, visible, nil, false)
-	return receipt{Delivered: true, MessageID: mid, Conversation: c.ConversationID}, nil
+	return r, nil
 }
 
 func (s *Server) apiChecklistEdit(ctx context.Context, req request, _ string) (any, error) {

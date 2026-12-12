@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"yardr-tg/internal/media"
@@ -37,21 +36,12 @@ func (s *Server) apiCarousel(ctx context.Context, req request, keyHeader string)
 	if err := req.only("carousel", "topic", "conversation", "pages", "pick_label", "actions", "format", "silent", "key"); err != nil {
 		return nil, err
 	}
-	key, err := req.str("key")
+	key, err := requestKey(req, keyHeader)
 	if err != nil {
 		return nil, err
 	}
 	if key == "" {
-		key = keyHeader
-	}
-	if key == "" {
 		key = randomHex(16)
-	}
-	if strings.TrimSpace(key) == "" || len(key) > maxKey {
-		return nil, refuse("key must be non-blank and at most %d bytes", maxKey)
-	}
-	if err := reservedKey(key); err != nil {
-		return nil, err
 	}
 	silent, err := req.flag("silent")
 	if err != nil {
@@ -103,33 +93,6 @@ func (s *Server) apiCarousel(ctx context.Context, req request, keyHeader string)
 		"route": "carousel", "conversation": rt.Conversation, "pages": rawPages,
 		"pick_label": pickLabel, "actions": actions, "format": fmtName, "silent": silent,
 	})
-	// The post holds the thread's draft gate through OutboundPosted below.
-	unlock, err := s.relay.LockThreadPost(ctx, rt.Thread)
-	if err != nil {
-		return carouselReceipt{Conversation: rt.Conversation, Reason: reasonNotSent, FailureKind: transient}, nil
-	}
-	defer unlock()
-	d, reserved, err := s.st.ReserveDeliveryIn(ctx, key, fp, rt.Conversation, s.now())
-	if errors.Is(err, store.ErrFingerprintMismatch) {
-		return carouselReceipt{Conversation: rt.Conversation, Reason: "idempotency_key_conflict", FailureKind: permanent}, nil
-	}
-	if err != nil || !reserved {
-		r := ledgerReceipt(d, err)
-		out := carouselReceipt{
-			Delivered: r.Delivered, MessageID: r.MessageID, Conversation: rt.Conversation,
-			Reason: r.Reason, FailureKind: r.FailureKind,
-		}
-		if r.Delivered {
-			if mid, perr := strconv.ParseInt(r.MessageID, 10, 64); perr == nil && mid > 0 {
-				if saved, ok, serr := s.st.CarouselByMessageID(ctx, mid); serr == nil && ok {
-					out.CarouselID = saved.ID
-					out.Pages = len(saved.Pages)
-				}
-			}
-		}
-		return out, nil
-	}
-
 	c := store.Carousel{
 		ID:             randomHex(8),
 		ConversationID: rt.Conversation,
@@ -140,60 +103,83 @@ func (s *Server) apiCarousel(ctx context.Context, req request, keyHeader string)
 		PickLabel:      pickLabel,
 		Actions:        actions,
 	}
-	kb := relay.CarouselKeyboard(c, 0)
-	parse := tg.ParseModeNone
-	if storedFmt == "html" {
-		parse = tg.ParseModeHTML
-	}
-	var msg *tg.Message
-	if isMedia {
-		p := tg.SendMediaParams{
-			ChatID: s.cfg.Bot.ChatID, MessageThreadID: rt.Thread, File: prepared[0].File,
-			DisableNotification: silent, PlainFallback: true, ReplyMarkup: kb,
-		}
-		if strings.TrimSpace(pages[0].Text) != "" {
-			p.Caption, p.ParseMode = pages[0].Text, parse
-		}
-		sendFn := map[string]func(context.Context, tg.SendMediaParams) (*tg.Message, error){
-			tg.KindPhoto: s.bot.SendPhoto, tg.KindVideo: s.bot.SendVideo, tg.KindDocument: s.bot.SendDocument,
-		}[pages[0].Kind]
-		msg, err = sendFn(ctx, p)
-	} else {
-		msg, err = s.bot.SendMessage(ctx, tg.SendMessageParams{
-			ChatID: s.cfg.Bot.ChatID, MessageThreadID: rt.Thread, Text: pages[0].Text, ParseMode: parse,
-			LinkPreviewOptions: &tg.LinkPreviewOptions{IsDisabled: true}, DisableNotification: silent,
-			PlainFallback: true, ReplyMarkup: kb,
-		})
-	}
-	if err == nil && (msg == nil || msg.MessageID <= 0) {
-		err = &tg.DeliveryError{Kind: tg.ErrUnconfirmed, Method: "carousel", Err: errors.New("result has no message_id")}
-	}
-	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
+	r, replayed, err := s.deliverThroughLedger(ctx, ledgerDelivery{
+		key:               key,
+		fp:                fp,
+		route:             rt,
+		method:            "carousel",
+		lockBeforeReserve: true,
+		send: func(ctx context.Context) (string, error) {
+			kb := relay.CarouselKeyboard(c, 0)
+			parse := tg.ParseModeNone
+			if storedFmt == "html" {
+				parse = tg.ParseModeHTML
+			}
+			var msg *tg.Message
+			var err error
+			if isMedia {
+				p := tg.SendMediaParams{
+					ChatID: s.cfg.Bot.ChatID, MessageThreadID: rt.Thread, File: prepared[0].File,
+					DisableNotification: silent, PlainFallback: true, ReplyMarkup: kb,
+				}
+				if strings.TrimSpace(pages[0].Text) != "" {
+					p.Caption, p.ParseMode = pages[0].Text, parse
+				}
+				sendFn := map[string]func(context.Context, tg.SendMediaParams) (*tg.Message, error){
+					tg.KindPhoto: s.bot.SendPhoto, tg.KindVideo: s.bot.SendVideo, tg.KindDocument: s.bot.SendDocument,
+				}[pages[0].Kind]
+				msg, err = sendFn(ctx, p)
+			} else {
+				msg, err = s.bot.SendMessage(ctx, tg.SendMessageParams{
+					ChatID: s.cfg.Bot.ChatID, MessageThreadID: rt.Thread, Text: pages[0].Text, ParseMode: parse,
+					LinkPreviewOptions: &tg.LinkPreviewOptions{IsDisabled: true}, DisableNotification: silent,
+					PlainFallback: true, ReplyMarkup: kb,
+				})
+			}
+			if err == nil && (msg == nil || msg.MessageID <= 0) {
+				err = &tg.DeliveryError{Kind: tg.ErrUnconfirmed, Method: "carousel", Err: errors.New("result has no message_id")}
+			}
+			if err != nil {
+				return "", err
+			}
+			if isMedia {
+				c.Pages[0].FileID = relay.ExtractFileID(msg, c.Pages[0].Kind)
+			}
+			c.MessageID = msg.MessageID
+			return strconv.FormatInt(msg.MessageID, 10), nil
+		},
+		commit: func(save context.Context, _ string) error {
+			return s.st.AddCarousel(save, c, key, s.now())
+		},
+		afterSend: func(save context.Context, midStr string) {
+			var loggedFiles []file
+			if isMedia {
+				loggedFiles = []file{{Path: pages[0].Attachment, Kind: pages[0].Kind}}
+			}
+			s.logSent(save, rt.Conversation, midStr, visible0, loggedFiles, false)
+		},
+	})
 	if err != nil {
-		if ferr := s.st.FinishDelivery(save, key, statusOf(err), "", s.now()); ferr != nil {
-			return nil, ferr
-		}
-		r := telegramReceipt(err)
-		return carouselReceipt{Conversation: rt.Conversation, Reason: r.Reason, FailureKind: r.FailureKind}, nil
-	}
-	if isMedia {
-		c.Pages[0].FileID = relay.ExtractFileID(msg, c.Pages[0].Kind)
-	}
-	c.MessageID = msg.MessageID
-	s.relay.OutboundPosted(rt.Thread, rt.Conversation)
-	if err := s.st.AddCarousel(save, c, key, s.now()); err != nil {
 		return nil, err
 	}
-	midStr := strconv.FormatInt(c.MessageID, 10)
-	var loggedFiles []file
-	if isMedia {
-		loggedFiles = []file{{Path: pages[0].Attachment, Kind: pages[0].Kind}}
+	out := carouselReceipt{
+		Delivered: r.Delivered, MessageID: r.MessageID, Conversation: rt.Conversation,
+		Reason: r.Reason, FailureKind: r.FailureKind,
 	}
-	s.logSent(save, rt.Conversation, midStr, visible0, loggedFiles, false)
-	return carouselReceipt{
-		Delivered: true, MessageID: midStr, CarouselID: c.ID, Pages: len(c.Pages), Conversation: rt.Conversation,
-	}, nil
+	if r.Delivered {
+		if replayed {
+			if mid, perr := strconv.ParseInt(r.MessageID, 10, 64); perr == nil && mid > 0 {
+				if saved, ok, serr := s.st.CarouselByMessageID(ctx, mid); serr == nil && ok {
+					out.CarouselID = saved.ID
+					out.Pages = len(saved.Pages)
+				}
+			}
+		} else {
+			out.CarouselID = c.ID
+			out.Pages = len(c.Pages)
+		}
+	}
+	return out, nil
 }
 
 func decodeArrayField(name string, v any) ([]any, error) {

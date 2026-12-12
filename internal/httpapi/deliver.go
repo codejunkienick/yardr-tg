@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"yardr-tg/internal/config"
@@ -71,6 +70,101 @@ type outbound struct {
 	files            []file
 	keyboard         *tg.InlineKeyboardMarkup
 	asks             []store.AgentAsk // the ask: and act: ids the keyboard carries
+}
+
+// ledgerDelivery configures one ledger-backed send through deliverThroughLedger.
+type ledgerDelivery struct {
+	key                string
+	fp                 string
+	route              relay.Route
+	method             string
+	lockBeforeReserve  bool // acquire LockThreadPost before ReserveDeliveryIn so overlapping retries wait and replay
+	skipOutboundPosted bool // suppress default OutboundPosted (when afterSend calls TurnSent)
+	prepare            func(ctx context.Context) (cleanup func(), reason string)
+	send               func(ctx context.Context) (receiptID string, err error)
+	commit             func(save context.Context, receiptID string) error
+	afterSend          func(save context.Context, receiptID string)
+}
+
+// deliverThroughLedger runs the shared ledger-backed send lifecycle:
+// ReserveDeliveryIn -> optional prepare -> LockThreadPost -> send ->
+// WithoutCancel(5s) finalization -> OutboundPosted / afterSend.
+// When lockBeforeReserve is set, LockThreadPost is acquired before
+// ReserveDeliveryIn and held through finalization.
+func (s *Server) deliverThroughLedger(ctx context.Context, ld ledgerDelivery) (receipt, bool, error) {
+	conv := ld.route.Conversation
+	if ld.lockBeforeReserve {
+		// Hold the thread's draft gate before reserving so overlapping retries wait and replay.
+		unlock, err := s.relay.LockThreadPost(ctx, ld.route.Thread)
+		if err != nil {
+			return receipt{Conversation: conv, Reason: reasonNotSent, FailureKind: transient}, false, nil
+		}
+		defer unlock()
+	}
+	d, reserved, err := s.st.ReserveDeliveryIn(ctx, ld.key, ld.fp, conv, s.now())
+	if errors.Is(err, store.ErrFingerprintMismatch) {
+		return receipt{Conversation: conv, Reason: "idempotency_key_conflict", FailureKind: permanent}, true, nil
+	}
+	if err != nil || !reserved {
+		r := ledgerReceipt(d, err)
+		r.Conversation = conv
+		return r, true, nil
+	}
+	if ld.prepare != nil {
+		cleanup, reason := ld.prepare(ctx)
+		if cleanup != nil {
+			defer cleanup()
+		}
+		if reason != "" {
+			save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_ = s.st.FinishDelivery(save, ld.key, store.DeliveryFailed, "", s.now())
+			return receipt{Conversation: conv, Reason: reason, FailureKind: permanent}, false, nil
+		}
+	}
+	var receiptID string
+	if ld.lockBeforeReserve {
+		receiptID, err = ld.send(ctx)
+	} else {
+		// The post holds the thread's draft gate through OutboundPosted / afterSend below.
+		var unlock func()
+		unlock, err = s.relay.LockThreadPost(ctx, ld.route.Thread)
+		if err != nil {
+			err = &tg.DeliveryError{Kind: tg.ErrNotSent, Method: ld.method, Err: err}
+		} else {
+			defer unlock()
+			receiptID, err = ld.send(ctx)
+		}
+	}
+	// The client can disconnect while Telegram's outcome still needs saving.
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err != nil {
+		if ferr := s.st.FinishDelivery(save, ld.key, statusOf(err), "", s.now()); ferr != nil {
+			if ld.commit != nil {
+				return receipt{}, false, ferr
+			}
+			s.log.Error("httpapi: delivery outcome not recorded", "err", ferr)
+		}
+		r := telegramReceipt(err)
+		r.Conversation = conv
+		return r, false, nil
+	}
+	if !ld.skipOutboundPosted {
+		s.relay.OutboundPosted(ld.route.Thread, conv)
+	}
+	if ld.commit != nil {
+		if cerr := ld.commit(save, receiptID); cerr != nil {
+			return receipt{}, false, cerr
+		}
+	} else if ferr := s.st.FinishDelivery(save, ld.key, store.DeliverySent, receiptID, s.now()); ferr != nil {
+		s.log.Error("httpapi: delivery outcome not recorded", "err", ferr)
+	}
+	if ld.afterSend != nil {
+		ld.afterSend(save, receiptID)
+	}
+	firstID, _, _ := strings.Cut(receiptID, ",")
+	return receipt{Delivered: true, MessageID: firstID, Conversation: conv}, false, nil
 }
 
 // optionLineRE is one lettered option line of the visible text: a bullet,
@@ -181,90 +275,82 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 	if o.keyboard != nil && !keyboardFits(o) {
 		return fail("invalid_keyboard")
 	}
-	d, reserved, err := s.st.ReserveDeliveryIn(ctx, o.key, fp, conv, s.now())
-	if errors.Is(err, store.ErrFingerprintMismatch) {
-		return fail("idempotency_key_conflict")
-	}
-	if err != nil || !reserved {
-		r := ledgerReceipt(d, err)
-		r.Conversation = conv
-		if r.Delivered && o.replaceMessageID > 0 {
-			r.Replaced = true
-		}
+	var fallback string
+	r, replayed, _ := s.deliverThroughLedger(ctx, ledgerDelivery{
+		key:                o.key,
+		fp:                 fp,
+		route:              o.route,
+		method:             "send",
+		skipOutboundPosted: !o.notice && !o.mirror,
+		prepare: func(ctx context.Context) (func(), string) {
+			var unlock func()
+			if o.replaceMessageID > 0 {
+				unlock = s.relay.LockMessageEdit(o.replaceMessageID)
+			}
+			mediaKind, fmtName := "text", "plain"
+			if len(o.files) == 1 {
+				mediaKind = o.files[0].Kind
+			}
+			if o.format != "plain" {
+				fmtName = "html"
+			}
+			for _, a := range o.asks {
+				a.ConversationID, a.ThreadID, a.Question, a.Format, a.Media = conv, o.route.Thread, body, fmtName, mediaKind
+				if err := s.st.PutAgentAsk(ctx, a, s.now()); err != nil {
+					return unlock, reasonNotSent
+				}
+			}
+			return unlock, ""
+		},
+		send: func(ctx context.Context) (string, error) {
+			var ids []string
+			var err error
+			ids, fallback, err = s.deliver(ctx, o, body, files)
+			if err != nil {
+				return "", err
+			}
+			return strings.Join(ids, ","), nil
+		},
+		afterSend: func(save context.Context, receiptID string) {
+			firstID, _, _ := strings.Cut(receiptID, ",")
+			if o.replaceMessageID > 0 {
+				keep := make([]string, len(o.asks))
+				for i, a := range o.asks {
+					keep[i] = a.ID
+				}
+				_ = s.st.SupersedeAgentAsks(save, o.replaceMessageID, keep)
+				_ = s.st.RetireCarouselByMessageID(save, o.replaceMessageID, s.now())
+			}
+			for _, a := range o.asks {
+				if mid, _ := strconv.ParseInt(firstID, 10, 64); mid > 0 {
+					_ = s.st.BindAgentAsk(save, a.ID, mid, s.now())
+				}
+			}
+			if !o.notice && !o.mirror {
+				s.relay.TurnSent(conv, o.replyTo)
+			}
+			s.logSent(save, conv, firstID, visible, o.files, o.replaceMessageID > 0)
+		},
+	})
+	if !r.Delivered {
 		return r
 	}
 	if o.replaceMessageID > 0 {
-		unlock := s.relay.LockMessageEdit(o.replaceMessageID)
-		defer unlock()
+		r.Replaced = true
 	}
-	media, format := "text", "plain"
-	if len(o.files) == 1 {
-		media = o.files[0].Kind
-	}
-	if o.format != "plain" {
-		format = "html"
-	}
-	for _, a := range o.asks {
-		a.ConversationID, a.ThreadID, a.Question, a.Format, a.Media = conv, o.route.Thread, body, format, media
-		if err := s.st.PutAgentAsk(ctx, a, s.now()); err != nil {
-			_ = s.st.FinishDelivery(ctx, o.key, store.DeliveryFailed, "", s.now())
-			return fail(reasonNotSent)
+	if !replayed {
+		switch {
+		case fallback == tg.FallbackParseEntities:
+			r.FormatFallbackReason = "telegram_html_parse_rejected_400"
+		case fallback == "":
+			r.FormatFallbackReason = o.fallback
+		default:
+			r.FormatFallbackReason = fallback
+		}
+		if r.FormatFallbackReason != "" {
+			r.DeliveredFormat = "plain"
 		}
 	}
-	unlock, err := s.relay.LockThreadPost(ctx, o.route.Thread)
-	var ids []string
-	var fallback string
-	if err != nil {
-		err = &tg.DeliveryError{Kind: tg.ErrNotSent, Method: "send", Err: err}
-	} else {
-		defer unlock()
-		ids, fallback, err = s.deliver(ctx, o, body, files)
-	}
-	// The client can disconnect while Telegram's outcome still needs saving.
-	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	if err == nil {
-		if o.replaceMessageID > 0 {
-			keep := make([]string, len(o.asks))
-			for i, a := range o.asks {
-				keep[i] = a.ID
-			}
-			_ = s.st.SupersedeAgentAsks(save, o.replaceMessageID, keep)
-			_ = s.st.RetireCarouselByMessageID(save, o.replaceMessageID, s.now())
-		}
-		for _, a := range o.asks {
-			if mid, _ := strconv.ParseInt(ids[0], 10, 64); mid > 0 {
-				_ = s.st.BindAgentAsk(save, a.ID, mid, s.now())
-			}
-		}
-	}
-	r := telegramReceipt(err)
-	r.Conversation = conv
-	if ferr := s.st.FinishDelivery(save, o.key, statusOf(err), strings.Join(ids, ","), s.now()); ferr != nil {
-		s.log.Error("httpapi: delivery outcome not recorded", "err", ferr)
-	}
-	if err != nil {
-		return r
-	}
-	r.MessageID = ids[0]
-	r.Replaced = o.replaceMessageID > 0
-	switch {
-	case fallback == tg.FallbackParseEntities:
-		r.FormatFallbackReason = "telegram_html_parse_rejected_400"
-	case fallback == "":
-		r.FormatFallbackReason = o.fallback
-	default:
-		r.FormatFallbackReason = fallback
-	}
-	if r.FormatFallbackReason != "" {
-		r.DeliveredFormat = "plain"
-	}
-	if o.notice || o.mirror {
-		s.relay.OutboundPosted(o.route.Thread, conv)
-	} else {
-		s.relay.TurnSent(conv, o.replyTo)
-	}
-	s.logSent(save, conv, ids[0], visible, o.files, o.replaceMessageID > 0)
 	return r
 }
 
@@ -504,228 +590,4 @@ func (s *Server) logSent(ctx context.Context, conv, id, visible string, fs []fil
 	if err != nil {
 		s.log.Warn("httpapi: sent message not logged", "msg", id, "err", err)
 	}
-}
-
-// ---- pins -----------------------------------------------------------------
-
-// pinKey is the store and ledger key of a pin slot: the bare slot at the
-// chat root (as before topics), slot@t<thread> in a forum topic.
-func pinKey(slot string, thread int64) string {
-	if thread <= 0 {
-		return slot
-	}
-	return slot + "@t" + strconv.FormatInt(thread, 10)
-}
-
-func (s *Server) slotLock(slot string) *sync.Mutex {
-	s.pinMu.Lock()
-	defer s.pinMu.Unlock()
-	m := s.pins[slot]
-	if m == nil {
-		m = &sync.Mutex{}
-		s.pins[slot] = m
-	}
-	return m
-}
-
-func isNotFound(err error, what string) bool {
-	var api *tg.APIError
-	return errors.As(err, &api) && api.Code == 400 && strings.Contains(strings.ToLower(api.Description), what)
-}
-
-// pin shows text in the slot's one pinned message: with none live, a new
-// generation sends it silently once (ledger pin:<slot>:g<n>:message) and
-// pins it (pin:<slot>:g<n>:pin, retried until it lands); the same text
-// changes nothing; other text edits it in place. A message the user
-// deleted ends its generation and the next one starts in the same call.
-// thread picks the forum topic the slot lives in (0: the chat root).
-func (s *Server) pin(ctx context.Context, slot string, thread int64, text, format string) receipt {
-	body, visible, reason := tg.Render(text, format)
-	if reason != "" {
-		return receipt{Reason: reason, FailureKind: permanent}
-	}
-	if strings.TrimSpace(visible) == "" || tg.UTF16Len(visible) > tg.MaxTextUnits {
-		return receipt{Reason: reasonTooLong, FailureKind: permanent}
-	}
-	parse := tg.ParseModeNone
-	if format != "plain" {
-		parse = tg.ParseModeHTML
-	}
-	hash := fingerprint([]string{text, format})
-	slot = pinKey(slot, thread)
-	l := s.slotLock(slot)
-	l.Lock()
-	defer l.Unlock()
-	changed := false
-	chat := s.cfg.Bot.ChatID
-	for range 2 {
-		p, _, err := s.st.Pin(ctx, slot)
-		if err != nil {
-			return telegramReceipt(err)
-		}
-		p.Generation = max(p.Generation, 1)
-		prefix := "pin:" + slot + ":g" + strconv.FormatInt(p.Generation, 10)
-		if p.MessageID == 0 {
-			key := prefix + ":message"
-			d, reserved, err := s.st.ReserveDelivery(ctx, key, "pin-message", s.now())
-			if err != nil {
-				return telegramReceipt(err)
-			}
-			if reserved {
-				m, err := s.bot.SendMessage(ctx, tg.SendMessageParams{ChatID: chat, MessageThreadID: thread, Text: body, ParseMode: parse,
-					DisableNotification: true, LinkPreviewOptions: &tg.LinkPreviewOptions{IsDisabled: true}, PlainFallback: true})
-				id := ""
-				if err == nil {
-					id = strconv.FormatInt(m.MessageID, 10)
-				}
-				_ = s.st.FinishDelivery(ctx, key, statusOf(err), id, s.now())
-				if err != nil {
-					if statusOf(err) == store.DeliveryFailed {
-						p.Generation++ // definitely not sent: the next call starts afresh
-						_ = s.st.PutPin(ctx, p, s.now())
-					}
-					return telegramReceipt(err)
-				}
-				d = store.Delivery{Status: store.DeliverySent, Receipt: id}
-				changed = true
-			}
-			id, perr := strconv.ParseInt(d.Receipt, 10, 64)
-			if d.Status != store.DeliverySent || perr != nil {
-				return ledgerReceipt(d, nil)
-			}
-			p.MessageID, p.Revision, p.ContentHash = id, 0, ""
-			if reserved {
-				p.ContentHash = hash
-			}
-			if err := s.st.PutPin(ctx, p, s.now()); err != nil {
-				return telegramReceipt(err)
-			}
-		}
-		mid := strconv.FormatInt(p.MessageID, 10)
-		pinned, err := s.pinOnce(ctx, prefix+":pin", p.MessageID)
-		changed = changed || pinned
-		if isNotFound(err, "not found") {
-			p = store.Pin{Slot: slot, Generation: p.Generation + 1}
-			_ = s.st.PutPin(ctx, p, s.now())
-			changed = true
-			continue
-		}
-		if err != nil {
-			r := telegramReceipt(err)
-			r.MessageID = mid
-			return r
-		}
-		if p.ContentHash == hash {
-			return receipt{Delivered: true, MessageID: mid, Changed: &changed}
-		}
-		p.Revision++
-		p.ContentHash = "" // unknown until the edit lands
-		if err := s.st.PutPin(ctx, p, s.now()); err != nil {
-			return telegramReceipt(err)
-		}
-		_, err = s.bot.EditMessageText(ctx, tg.EditMessageTextParams{ChatID: chat, MessageID: p.MessageID, Text: body,
-			ParseMode: parse, LinkPreviewOptions: &tg.LinkPreviewOptions{IsDisabled: true}, PlainFallback: true})
-		if isNotFound(err, "not found") {
-			_ = s.st.PutPin(ctx, store.Pin{Slot: slot, Generation: p.Generation + 1}, s.now())
-			changed = true
-			continue
-		}
-		if err != nil {
-			r := telegramReceipt(err)
-			r.MessageID = mid
-			return r
-		}
-		p.ContentHash = hash
-		if err := s.st.PutPin(ctx, p, s.now()); err != nil {
-			return telegramReceipt(err)
-		}
-		changed = true
-		return receipt{Delivered: true, MessageID: mid, Changed: &changed}
-	}
-	return receipt{Reason: "telegram_message_to_pin_not_found", FailureKind: permanent}
-}
-
-// pinOnce pins a generation's message unless its ledger row says it is
-// pinned; true when Telegram was called.
-func (s *Server) pinOnce(ctx context.Context, key string, mid int64) (bool, error) {
-	d, ok, err := s.st.Delivery(ctx, key)
-	if err != nil {
-		return false, err
-	}
-	if ok && d.Status == store.DeliverySent {
-		return false, nil
-	}
-	if !ok {
-		if _, _, err := s.st.ReserveDelivery(ctx, key, "pin", s.now()); err != nil {
-			return false, err
-		}
-	}
-	err = s.bot.PinChatMessage(ctx, s.cfg.Bot.ChatID, mid, true)
-	_ = s.st.FinishDelivery(ctx, key, statusOf(err), "", s.now())
-	return true, err
-}
-
-// unpin unpins the slot's live message; the next pin is a new generation.
-func (s *Server) unpin(ctx context.Context, slot string, thread int64) receipt {
-	slot = pinKey(slot, thread)
-	l := s.slotLock(slot)
-	l.Lock()
-	defer l.Unlock()
-	p, ok, err := s.st.Pin(ctx, slot)
-	if err != nil {
-		return telegramReceipt(err)
-	}
-	if !ok || p.MessageID == 0 {
-		return receipt{Delivered: true}
-	}
-	err = s.bot.UnpinChatMessage(ctx, s.cfg.Bot.ChatID, p.MessageID)
-	mid := strconv.FormatInt(p.MessageID, 10)
-	if err != nil && !isNotFound(err, "not found") {
-		r := telegramReceipt(err)
-		r.MessageID = mid
-		return r
-	}
-	if err := s.st.PutPin(ctx, store.Pin{Slot: slot, Generation: max(p.Generation, 1) + 1}, s.now()); err != nil {
-		return telegramReceipt(err)
-	}
-	return receipt{Delivered: true, MessageID: mid}
-}
-
-// PinTopic is the status pin's hand on the ledger-backed pin: text in
-// slot's pinned message of a forum topic (0: the chat root), plain.
-func (s *Server) PinTopic(ctx context.Context, slot string, thread int64, text string) error {
-	r := s.pin(ctx, slot, thread, text, "plain")
-	if !r.Delivered {
-		return errors.New("httpapi: status pin not delivered: " + r.Reason)
-	}
-	return nil
-}
-
-// SweepStatusPins unpins and forgets the legacy per-topic status pins
-// (slot "<slot>@t<thread>"), best effort on the old message itself.
-func (s *Server) SweepStatusPins(ctx context.Context, slot string) error {
-	pins, err := s.st.PinsWithPrefix(ctx, slot+"@t")
-	if err != nil {
-		return err
-	}
-	for _, p := range pins {
-		th, err := strconv.ParseInt(strings.TrimPrefix(p.Slot, slot+"@t"), 10, 64)
-		if err != nil || th <= 0 {
-			continue
-		}
-		r := s.unpin(ctx, slot, th)
-		if !r.Delivered {
-			return errors.New("httpapi: legacy status pin not unpinned: " + r.Reason)
-		}
-		if mid, err := strconv.ParseInt(r.MessageID, 10, 64); err == nil {
-			_ = s.bot.DeleteMessage(ctx, s.cfg.Bot.ChatID, mid)
-		}
-		if err := s.st.DeletePin(ctx, p.Slot); err != nil {
-			return err
-		}
-		s.pinMu.Lock()
-		delete(s.pins, p.Slot)
-		s.pinMu.Unlock()
-	}
-	return nil
 }

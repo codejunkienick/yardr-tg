@@ -1,8 +1,10 @@
 package httpapi_test
 
 import (
+	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,6 +39,9 @@ func TestChecklistAPI(t *testing.T) {
 	code, ans := b.post(t, "/v1/checklist", secret, body)
 	if code != 200 || ans["message_id"] != "1" || ans["conversation"] != "1001" {
 		t.Fatalf("send: %d %v", code, ans)
+	}
+	if d, ok, err := b.st.Delivery(t.Context(), "list"); err != nil || !ok || d.ConversationID != "1001" {
+		t.Fatalf("checklist delivery conversation_id: %+v ok=%v err=%v", d, ok, err)
 	}
 	sent := b.called("sendMessage")[0].Body
 	if sent["parse_mode"] != "HTML" || sent["text"] != "<b>&lt;Build &amp; test&gt;</b>\n☑ Go &lt;fmt&gt;\n☐ Vet" ||
@@ -128,5 +133,62 @@ func TestChecklistDebounce(t *testing.T) {
 	if code, ans := b.post(t, "/v1/checklist-edit", secret, map[string]any{"message_id": mid, "title": "Shipped"}); code != 200 ||
 		ans["conversation"] != "1001:topic:77" || b.tg.Message(int64(mid)).Text != "<b>Shipped</b>\n☑ Build\n☐ Vet\n☐ Ship" {
 		t.Fatalf("topic edit: %d %v", code, ans)
+	}
+}
+
+func TestChecklistAndCarouselConcurrentRetry(t *testing.T) {
+	type resp struct {
+		code int
+		ans  map[string]any
+	}
+	for _, tc := range []struct {
+		name, path string
+		body       map[string]any
+		carousel   bool
+	}{
+		{"checklist", "/v1/checklist", map[string]any{
+			"title": "Build", "key": "cl-race",
+			"tasks": []map[string]any{{"id": "a", "text": "Vet"}},
+		}, false},
+		{"carousel", "/v1/carousel", map[string]any{
+			"pages": []map[string]any{{"text": "Slide 1"}, {"text": "Slide 2"}}, "key": "car-race",
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entered, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			b := startWith(t, "", func(f *fakes) {
+				f.tg.Reply = func(_ http.ResponseWriter, c testutil.Call) bool {
+					if c.Method == "sendMessage" {
+						once.Do(func() { close(entered) })
+						<-release
+					}
+					return false
+				}
+			})
+			ch1, ch2 := make(chan resp, 1), make(chan resp, 1)
+			go func() { c, a := b.post(t, tc.path, secret, tc.body); ch1 <- resp{c, a} }()
+			<-entered
+			go func() { c, a := b.post(t, tc.path, secret, tc.body); ch2 <- resp{c, a} }()
+			select {
+			case r := <-ch2:
+				close(release)
+				<-ch1
+				t.Fatalf("overlapping retry did not wait for in-flight send: %d %v", r.code, r.ans)
+			case <-time.After(25 * time.Millisecond):
+			}
+			close(release)
+			r1, r2 := <-ch1, <-ch2
+			if r1.code != 200 || r2.code != 200 || r1.ans["delivered"] != true || r2.ans["delivered"] != true ||
+				r1.ans["message_id"] == "" || r1.ans["message_id"] != r2.ans["message_id"] {
+				t.Fatalf("first=%d %v second=%d %v", r1.code, r1.ans, r2.code, r2.ans)
+			}
+			if tc.carousel && (r1.ans["carousel_id"] == "" || r1.ans["carousel_id"] != r2.ans["carousel_id"]) {
+				t.Fatalf("carousel_id mismatch: first=%v second=%v", r1.ans, r2.ans)
+			}
+			if got := len(b.called("sendMessage")); got != 1 {
+				t.Fatalf("sendMessage count = %d, want 1", got)
+			}
+		})
 	}
 }
