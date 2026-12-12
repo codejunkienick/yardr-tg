@@ -65,7 +65,7 @@
 
   function landedAge(at: string): string {
     const seconds = Math.floor((now - Date.parse(at)) / 1000);
-    return formatDuration(seconds);
+    return formatDuration(seconds, tr);
   }
 
   function shortBeadID(id: string, depot: string): string {

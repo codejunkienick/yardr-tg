@@ -143,7 +143,9 @@ export class MiniState {
     if (!at) return "";
     const seconds = Math.max(0, Math.floor((this.now - at) / 1000));
     if (seconds < 5) return this.tr("mini.updated_now");
-    return this.tr("mini.updated_ago", { age: formatDuration(seconds) });
+    return this.tr("mini.updated_ago", {
+      age: formatDuration(seconds, this.tr),
+    });
   });
 
   // Starts the clock, visibility watcher and bootstrap; returns the teardown.

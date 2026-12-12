@@ -349,12 +349,12 @@ func (c *Config) validateCommands(home string) error {
 		if !commandRE.MatchString(cmd.Name) {
 			return fail("command entry %d name is missing or malformed", i+1)
 		}
-		label := fmt.Sprintf("command entry %d (%s)", i+1, cmd.Name)
+		label := fmt.Sprintf("command entry %d", i+1)
 		if seen[cmd.Name] {
 			return fail("%s repeats a command name", label)
 		}
 		if reserved[cmd.Name] || menu[cmd.Name] {
-			return fail("%s clashes with /%s, which the bridge or [[menu]] already has", label, cmd.Name)
+			return fail("%s clashes with a command the bridge or [[menu]] already has", label)
 		}
 		seen[cmd.Name] = true
 		if !textOK(cmd.Description, 256) {
@@ -365,7 +365,7 @@ func (c *Config) validateCommands(home string) error {
 			cmd.Menu = &t
 		}
 		if cmd.Timeout < 1 || cmd.Timeout > 3600 {
-			return fail("command entry %d timeout must be an integer from 1 to 3600", i+1)
+			return fail("%s timeout must be an integer from 1 to 3600", label)
 		}
 		if (cmd.Handler == "") == (cmd.URL == "") {
 			return fail("%s needs exactly one of handler and url", label)
@@ -381,9 +381,9 @@ func (c *Config) validateCommands(home string) error {
 		if cmd.CallbackPrefix = cmp.Or(cmd.CallbackPrefix, cmd.Name+":"); !prefixRE.MatchString(cmd.CallbackPrefix) {
 			return fail("%s callback_prefix must be 1-64 printable ASCII characters, no spaces", label)
 		}
-		for _, other := range c.Commands[:i] {
+		for j, other := range c.Commands[:i] {
 			if overlaps(cmd.CallbackPrefix, other.CallbackPrefix) {
-				return fail("%s callback_prefix overlaps the one of /%s", label, other.Name)
+				return fail("%s callback_prefix overlaps command entry %d", label, j+1)
 			}
 		}
 		for _, owned := range prefixes {

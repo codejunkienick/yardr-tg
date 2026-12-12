@@ -31,8 +31,8 @@ import (
 var indexHTML []byte
 
 const (
-	contentPolicyStatic   = "default-src 'none'; script-src 'self' https://telegram.org; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; base-uri 'none'; frame-ancestors https://web.telegram.org"
-	contentPolicyTemplate = "default-src 'none'; script-src 'self' %s https://telegram.org; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; base-uri 'none'; frame-ancestors https://web.telegram.org"
+	contentPolicyStatic   = "default-src 'none'; script-src 'self' https://telegram.org; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors https://web.telegram.org"
+	contentPolicyTemplate = "default-src 'none'; script-src 'self' %s https://telegram.org; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors https://web.telegram.org"
 )
 
 // CardResurfacer resurfaces an open native card in Telegram chat.
@@ -85,6 +85,7 @@ type Server struct {
 	now            func() time.Time
 	bootstrap      []byte
 	csp            string
+	indexHTML      []byte
 	indexGzip      []byte
 	indexETag      string
 	openAskMu      sync.Mutex
@@ -140,11 +141,12 @@ func New(o Options) (*Server, error) {
 	if base == "" {
 		base = config.DefaultMiniBasePath
 	}
-	csp, err := buildContentPolicy(indexHTML)
+	shell := localizeShell(indexHTML, cat, catalogs[i18n.English])
+	csp, err := buildContentPolicy(shell)
 	if err != nil {
 		return nil, err
 	}
-	indexGzip, err := gzipBytes(indexHTML)
+	indexGzip, err := gzipBytes(shell)
 	if err != nil {
 		return nil, err
 	}
@@ -177,8 +179,9 @@ func New(o Options) (*Server, error) {
 		now:           now,
 		bootstrap:     payload,
 		csp:           csp,
+		indexHTML:     shell,
 		indexGzip:     indexGzip,
-		indexETag:     weakETag(indexHTML),
+		indexETag:     weakETag(shell),
 		openAskLast:   make(map[string]openAskEntry),
 		openAskFlight: make(map[string]*openAskCall),
 	}, nil
@@ -232,7 +235,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write(s.indexGzip)
 			return
 		}
-		_, _ = w.Write(indexHTML)
+		_, _ = w.Write(s.indexHTML)
 		return
 	}
 	writeError(w, http.StatusNotFound, "not found")
@@ -371,6 +374,21 @@ func acceptsGzip(header string) bool {
 		}
 	}
 	return false
+}
+
+var shellEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", `"`, "&quot;")
+
+func localizeShell(raw []byte, cat *i18n.Catalog, en i18n.Table) []byte {
+	if cat == nil || cat.Language() == i18n.English {
+		return raw
+	}
+	esc := shellEscaper.Replace
+	out := string(raw)
+	out = strings.Replace(out, `<html lang="en">`, `<html lang="`+esc(cat.Language())+`">`, 1)
+	out = strings.Replace(out, `<title>`+esc(en["mini.title"])+`</title>`, `<title>`+esc(cat.T("mini.title", nil))+`</title>`, 1)
+	out = strings.Replace(out, `data-unavailable="`+esc(en["mini.unavailable"])+`"`, `data-unavailable="`+esc(cat.T("mini.unavailable", nil))+`"`, 1)
+	out = strings.Replace(out, `<p id="launch-message">`+esc(en["mini.open_telegram"])+`</p>`, `<p id="launch-message">`+esc(cat.T("mini.open_telegram", nil))+`</p>`, 1)
+	return []byte(out)
 }
 
 func gzipBytes(data []byte) ([]byte, error) {

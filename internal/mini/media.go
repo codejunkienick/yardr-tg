@@ -139,7 +139,7 @@ func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request, rest string
 
 	h := w.Header()
 	h.Set("Content-Type", mime)
-	h.Set("Content-Security-Policy", "default-src 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 	h.Set("ETag", `"`+hash+`"`)
 	h.Set("Cache-Control", "private, max-age=3600")
 	h.Add("Vary", initDataHeader)

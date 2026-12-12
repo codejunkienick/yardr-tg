@@ -524,7 +524,7 @@ timeout = 0`), "command entry 1 timeout"},
 		{set(`[[command]]
 name = "start"
 description = "x"
-url = "http://127.0.0.1:1/x"`), "clashes with /start"},
+url = "http://127.0.0.1:1/x"`), "command entry 1 clashes with a command"},
 		{set(`[[command]]
 name = "go"
 description = "x"
@@ -569,7 +569,7 @@ url = "http://127.0.0.1:1/x"
 name = "gone"
 description = "y"
 url = "http://127.0.0.1:1/y"
-callback_prefix = "go:x"`), "overlaps the one of /go"},
+callback_prefix = "go:x"`), "command entry 2 callback_prefix overlaps command entry 1"},
 		{set(`[[topic]]
 name = "Ops"
 [[topic]]
@@ -630,13 +630,14 @@ func TestErrorsNeverEchoValues(t *testing.T) {
 		strings.Replace(base, "bot_id = 1000000001", `bot_id = "SENSITIVE-VALUE"`, 1),
 		base + "\n[yardr]\nhook_url = \"http://SENSITIVE-VALUE@127.0.0.1:1/hooks/x\"\nhook_secret_file = \"/x\"\n",
 		set(`timezone = "SENSITIVE-VALUE"`),
+		set("[[command]]\nname = \"sensitive_cmd\"\ndescription = \"x\""),
 		base + "\x00SENSITIVE-VALUE",
 	} {
 		_, err := parse(t, text)
 		if err == nil {
 			t.Fatalf("accepted %q", text)
 		}
-		if strings.Contains(err.Error(), "SENSITIVE") {
+		if strings.Contains(strings.ToLower(err.Error()), "sensitive") {
 			t.Fatalf("error echoes the value: %v", err)
 		}
 	}

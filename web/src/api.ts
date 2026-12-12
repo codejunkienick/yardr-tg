@@ -446,12 +446,22 @@ export function quotaShouldAutoExpand(quota: QuotaSummary[]): boolean {
   );
 }
 
-export function formatDuration(seconds?: number) {
+export function formatDuration(seconds?: number, tr?: Translate) {
   if (!seconds || seconds < 0) return "";
-  if (seconds < 60) return `${Math.floor(seconds)}s`;
+  if (seconds < 60) {
+    const s = Math.floor(seconds);
+    return tr ? tr("mini.duration_seconds", { s }) : `${s}s`;
+  }
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 60) {
+    return tr ? tr("mini.duration_minutes", { m: minutes }) : `${minutes}m`;
+  }
   const hours = Math.floor(minutes / 60);
   const rest = minutes % 60;
-  return rest ? `${hours}h ${rest}m` : `${hours}h`;
+  if (rest) {
+    return tr
+      ? tr("mini.duration_hours_minutes", { h: hours, m: rest })
+      : `${hours}h ${rest}m`;
+  }
+  return tr ? tr("mini.duration_hours", { h: hours }) : `${hours}h`;
 }

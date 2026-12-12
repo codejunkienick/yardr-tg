@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"yardr-tg/internal/cards"
+	"yardr-tg/internal/i18n"
 	"yardr-tg/internal/yard"
 )
 
@@ -380,7 +381,7 @@ func (s *Server) beadAsks(beadID string, view *yard.BeadView, open bool, now tim
 			Question:    loc.Title,
 			Why:         strings.TrimSpace(loc.Why),
 			Weighty:     len(a.Weight) > 0,
-			WeightLines: safeWeightLines(a.Weight),
+			WeightLines: safeWeightLines(s.cat, a.Weight),
 			Since:       a.Since,
 		}
 		if len(a.Options) > 0 {
@@ -421,24 +422,31 @@ func (s *Server) beadAsks(beadID string, view *yard.BeadView, open bool, now tim
 	return asks
 }
 
-// weightClassSummaries mirrors yardr's WithoutWeightWords: class-level
-// descriptions without per-card particulars that may echo raw general-run
-// argv, proposed settings values, setup accounts, or secret env names
-// (including weights inherited by option asks from follow-on commands).
-var weightClassSummaries = map[string]string{
-	"credential": "gives a credential or an address to the yard",
-	"as-user":    "lets calls or words count as a person's",
-	"outside":    "lets the yard change something outside it",
-	"code":       "brings a program the yard will run",
-	"trust":      "widens who the yard listens to",
-	"reads":      "widens what a standing grant of read reaches",
+// weightClassKeys mirrors yardr's WithoutWeightWords: class-level i18n keys
+// without per-card particulars that may echo raw general-run argv, proposed
+// settings values, setup accounts, or secret env names (including weights
+// inherited by option asks from follow-on commands).
+var weightClassKeys = map[string]string{
+	"credential": "mini.weight_credential",
+	"as-user":    "mini.weight_as_user",
+	"outside":    "mini.weight_outside",
+	"code":       "mini.weight_code",
+	"trust":      "mini.weight_trust",
+	"reads":      "mini.weight_reads",
 }
 
-func safeWeightLines(ws []yard.AskWeight) []string {
+func safeWeightLines(cat *i18n.Catalog, ws []yard.AskWeight) []string {
+	if cat == nil {
+		cat = i18n.MustFor(i18n.English)
+	}
 	var lines []string
 	for _, w := range ws {
-		summary, ok := weightClassSummaries[strings.ToLower(strings.TrimSpace(w.Class))]
-		if !ok || slices.Contains(lines, summary) {
+		key, ok := weightClassKeys[strings.ToLower(strings.TrimSpace(w.Class))]
+		if !ok {
+			continue
+		}
+		summary := cat.T(key, nil)
+		if slices.Contains(lines, summary) {
 			continue
 		}
 		lines = append(lines, summary)

@@ -18,6 +18,7 @@ describe("miniAPI body reads", () => {
   let vite;
   let miniAPI;
   let RequestError;
+  let formatDuration;
 
   function isStatusZero(err) {
     return err instanceof RequestError && err.status === 0;
@@ -29,7 +30,8 @@ describe("miniAPI body reads", () => {
       logLevel: "silent",
       server: { middlewareMode: true, hmr: false },
     });
-    ({ miniAPI, RequestError } = await vite.ssrLoadModule("/src/api.ts"));
+    ({ miniAPI, RequestError, formatDuration } =
+      await vite.ssrLoadModule("/src/api.ts"));
   });
 
   after(async () => {
@@ -76,5 +78,22 @@ describe("miniAPI body reads", () => {
       isStatusZero,
     );
     assert.equal(fetches, 1);
+  });
+
+  test("formatDuration localizes units via tr and falls back to English", () => {
+    const ru = {
+      "mini.duration_seconds": "{s}с",
+      "mini.duration_minutes": "{m}мин",
+      "mini.duration_hours": "{h}ч",
+      "mini.duration_hours_minutes": "{h}ч {m}мин",
+    };
+    const tr = (key, args = {}) =>
+      ru[key].replace(/\{(\w+)\}/g, (_, k) => String(args[k]));
+    assert.equal(formatDuration(12, tr), "12с");
+    assert.equal(formatDuration(125, tr), "2мин");
+    assert.equal(formatDuration(7200, tr), "2ч");
+    assert.equal(formatDuration(7500, tr), "2ч 5мин");
+    assert.equal(formatDuration(7500), "2h 5m");
+    assert.equal(formatDuration(0, tr), "");
   });
 });

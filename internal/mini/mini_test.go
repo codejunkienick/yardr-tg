@@ -119,6 +119,9 @@ func TestMiniHTTP(t *testing.T) {
 				}
 			case w.Code == 200:
 				assertMiniShell(t, w, cfg.Yard, "fixture_bot", testToken, valid)
+				if b := w.Body.String(); !strings.Contains(b, `<html lang="ru">`) || !strings.Contains(b, "<title>Трекер посылок</title>") || !strings.Contains(b, "Откройте приложение в Telegram.") {
+					t.Error("expected localized Russian shell")
+				}
 			}
 		})
 	}
@@ -161,6 +164,7 @@ func assertMiniShell(t *testing.T, w *httptest.ResponseRecorder, privateValues .
 				hash := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
 				csp := w.Header().Get("Content-Security-Policy")
 				if !strings.Contains(csp, "frame-ancestors https://web.telegram.org") ||
+					!strings.Contains(csp, "form-action 'none'") ||
 					!strings.Contains(csp, "script-src 'self' "+hash+" https://telegram.org;") ||
 					strings.Contains(strings.Split(csp, ";")[1], "'unsafe-inline'") {
 					t.Fatalf("invalid CSP: %s", csp)

@@ -31,7 +31,7 @@
 
   function status(parcel: Parcel, now: number, lang: string) {
     const age = parcel.since
-      ? formatDuration(Math.floor((now - Date.parse(parcel.since)) / 1000))
+      ? formatDuration(Math.floor((now - Date.parse(parcel.since)) / 1000), tr)
       : "";
     let parts: (string | undefined)[];
     let tone = "";

@@ -172,10 +172,15 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 				t.Fatalf("live changes=%+v", got.beadChanges)
 			}
 			wantOpts := []askOptionItem{{Number: 1, Label: "SQLite", Consequence: "one file", Recommended: true}, {Number: 2, Label: "Postgres", Consequence: "a server"}}
-			wantWeights := []string{"lets the yard change something outside it", "brings a program the yard will run", "widens who the yard listens to", "gives a credential or an address to the yard"}
+			wantWeights := []string{
+				"позволяет yard изменять что-то за его пределами",
+				"добавляет программу, которую yard будет запускать",
+				"расширяет круг тех, кому доверяет yard",
+				"передаёт в yard учётные данные или адрес",
+			}
 			if !slices.Equal(got.Asks[0].Options, wantOpts) || got.Asks[0].Why != "fewer moving parts" ||
 				!got.Asks[0].Weighty || !slices.Equal(got.Asks[0].WeightLines, wantWeights) || got.Asks[1].Weighty ||
-				!got.Asks[2].Weighty || !slices.Equal(got.Asks[2].WeightLines, []string{"brings a program the yard will run"}) {
+				!got.Asks[2].Weighty || !slices.Equal(got.Asks[2].WeightLines, []string{"добавляет программу, которую yard будет запускать"}) {
 				t.Fatalf("ask projection=%+v follow=%+v", got.Asks[0], got.Asks[2])
 			}
 			wantRUOpts := []askOptionItem{{Number: 1, Label: "EN l", Consequence: "Ответить: задача вернётся на этап new и продолжится с вашим ответом."}, {Number: 2, Label: "Решайте сами", Consequence: "оставить решение за reviewer"}}
@@ -301,7 +306,7 @@ func TestMiniMedia(t *testing.T) {
 			t.Fatalf("media %d: status=%d want=%d", i, w.Code, want)
 		}
 		if want == 200 && (w.Body.String() != samples[i].data || w.Header().Get("Content-Type") != samples[i].mime ||
-			w.Header().Get("Content-Security-Policy") != "default-src 'none'" || w.Header().Get("X-Content-Type-Options") != "nosniff" ||
+			w.Header().Get("Content-Security-Policy") != "default-src 'none'; frame-ancestors 'none'" || w.Header().Get("X-Content-Type-Options") != "nosniff" ||
 			w.Header().Get("Cache-Control") != "private, max-age=3600" || w.Header().Get("Vary") != initDataHeader ||
 			w.Header().Get("ETag") != tag || miniReqTag(s, path, hdr, tag).Code != 304 || miniReqTag(s, path, "", tag).Code != 403) {
 			t.Fatalf("media %d: invalid representation or cache policy", i)
