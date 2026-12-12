@@ -15,11 +15,22 @@ export type Filter = "in_transit" | "moving" | "your_turn" | "held";
 export type SortMode = "attention" | "eta";
 type Tone = "idle" | "run" | "wait" | "fault";
 
+export interface QuotaSummary {
+  provider: string;
+  label: string;
+  used_pct: number;
+  target_pct?: number;
+  resets_at?: string;
+  burned_by?: string[];
+  exhausted?: boolean;
+}
+
 export interface Home {
   yard: string;
   counts: Record<Filter | "blocking_asks", number>;
   parcels: Parcel[] | null;
   lines?: DepotLine[] | null;
+  quota?: QuotaSummary[] | null;
   moves_unavailable?: boolean;
 }
 
@@ -36,6 +47,9 @@ export interface LineBead {
 
 export interface LineStage {
   stage: string;
+  group?: string;
+  limit?: number;
+  taken?: number;
   human?: boolean;
   open: number;
   badges?: LineBadge[] | null;
@@ -376,6 +390,23 @@ export function miniAPI(initData: string) {
       }
     },
   };
+}
+
+export function quotaTone(q: QuotaSummary): "fault" | "wait" | "idle" {
+  if (q.exhausted || q.used_pct >= 100) return "fault";
+  if (
+    (q.target_pct !== undefined && q.used_pct >= q.target_pct - 5) ||
+    q.used_pct >= 80
+  ) {
+    return "wait";
+  }
+  return "idle";
+}
+
+export function quotaShouldAutoExpand(quota: QuotaSummary[]): boolean {
+  return quota.some(
+    (q) => quotaTone(q) !== "idle" || (q.burned_by?.length ?? 0) > 0,
+  );
 }
 
 export function formatDuration(seconds?: number) {

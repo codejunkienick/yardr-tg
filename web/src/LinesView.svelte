@@ -1,19 +1,40 @@
 <script lang="ts">
   import { fade } from "svelte/transition";
-  import { formatDuration, type Home, type LineBadge, type Translate } from "./api";
+  import {
+    defaultCountdown,
+    formatDuration,
+    type Home,
+    type LineBadge,
+    quotaShouldAutoExpand,
+    quotaTone,
+    type Translate,
+  } from "./api";
   import StatusDot from "./StatusDot.svelte";
 
   interface Props {
     home?: Home;
+    now: number;
+    lang: string;
     error: boolean;
     fadeDuration: number;
     tr: Translate;
     openDetail: (id: string) => void;
   }
 
-  let { home, error, fadeDuration, tr, openDetail }: Props = $props();
+  let { home, now, lang, error, fadeDuration, tr, openDetail }: Props = $props();
   let expanded = $state<Record<string, boolean>>({});
+  let quotaManual = $state<boolean | null>(null);
   const lines = $derived(home?.lines ?? []);
+  const quota = $derived(home?.quota ?? []);
+
+  const hotQuotaCount = $derived(
+    quota.filter((q) => quotaTone(q) !== "idle").length,
+  );
+  const quotaHot = $derived(hotQuotaCount > 0);
+  const quotaExpanded = $derived(quotaManual ?? quotaShouldAutoExpand(quota));
+  const maxQuotaPct = $derived(
+    quota.reduce((max, q) => Math.max(max, Math.round(q.used_pct)), 0),
+  );
 
   function badgeText(badge: LineBadge): string {
     switch (badge) {
@@ -27,7 +48,7 @@
   }
 
   function landedAge(at: string): string {
-    const seconds = Math.floor((Date.now() - Date.parse(at)) / 1000);
+    const seconds = Math.floor((now - Date.parse(at)) / 1000);
     return formatDuration(seconds);
   }
 
@@ -63,64 +84,259 @@
     {#if !error}
       <div class="empty-card" role="status">{tr("mini.loading")}</div>
     {/if}
-  {:else if !lines.length}
-    <div class="empty-card" role="status">{tr("mini.lines_empty")}</div>
   {:else}
-    {#each lines as line (line.depot)}
-      <section class="depot">
-        <header class="depot-head">
-          <span class="depot-name">{line.depot}</span>
-          {#if line.seats?.capped}
-            <span class="eta-pill seats-pill">
-              {#if line.seats.taken > 0}<i class="run-dot" aria-hidden="true"></i>{/if}
-              {tr("mini.lines_seats", { taken: line.seats.taken, limit: line.seats.limit })}
-            </span>
-          {/if}
-        </header>
-        {#if line.badges?.length}
-          <div class="badges">{@render badges(line.badges, false)}</div>
-        {/if}
-
-        {#each line.stages ?? [] as stage (stage.stage)}
-          <div class="stage" class:manual={stage.human}>
-            <div class="stage-head">
-              <span class="stage-name">{stage.stage}</span>
-              <span class="stage-open">{stage.open}</span>
-              {@render badges(stage.badges, true)}
-            </div>
-            {#each stage.beads ?? [] as bead (bead.id)}
-              {@render beadRow(bead.id, bead.title, bead.state, "", line.depot)}
+    {#if quota.length > 0}
+      <section class="quota-strip" aria-label={tr("mini.quota_title")}>
+        <button
+          type="button"
+          class="quota-head"
+          aria-expanded={quotaExpanded}
+          onclick={() => { quotaManual = !quotaExpanded; }}>
+          <span class="quota-title">{tr("mini.quota_title")}</span>
+          <span class="quota-summary" class:quota-warn={quotaHot}>
+            {#if hotQuotaCount > 0}{hotQuotaCount}/{quota.length} · {/if}{maxQuotaPct}%
+          </span>
+          <span class="quota-chev" aria-hidden="true">{quotaExpanded ? "▾" : "▸"}</span>
+        </button>
+        {#if quotaExpanded}
+          <div class="quota-list">
+            {#each quota as q, i (`${q.provider}:${q.label}:${i}`)}
+              {@const tone = quotaTone(q)}
+              {@const resetText = q.resets_at ? defaultCountdown(q.resets_at, now, lang) : ""}
+              <div class="quota-row">
+                <div class="quota-meta">
+                  <span class="quota-name">{q.provider}{#if q.label} · {q.label}{/if}</span>
+                  <span
+                    class="quota-pct"
+                    class:pct-wait={tone === "wait"}
+                    class:pct-fault={tone === "fault"}>{Math.round(q.used_pct)}%</span>
+                </div>
+                <div class="quota-track" aria-hidden="true">
+                  <div
+                    class="quota-fill"
+                    class:fill-wait={tone === "wait"}
+                    class:fill-fault={tone === "fault"}
+                    style={`width:${Math.min(100, Math.max(0, q.used_pct))}%`}></div>
+                  {#if q.target_pct !== undefined}
+                    <div
+                      class="quota-target"
+                      style={`left:${Math.min(100, Math.max(0, q.target_pct))}%`}></div>
+                  {/if}
+                </div>
+                {#if resetText || q.target_pct !== undefined || q.burned_by?.length}
+                  <div class="quota-sub">
+                    {#if q.target_pct !== undefined}
+                      <span>{tr("mini.quota_target", { pct: Math.round(q.target_pct) })}</span>
+                    {/if}
+                    {#if resetText}
+                      <span>{tr("mini.quota_resets", { when: resetText })}</span>
+                    {/if}
+                    {#if q.burned_by?.length}
+                      {#if tone === "fault"}
+                        <span class="quota-burned">{tr("mini.quota_burned_by", { by: q.burned_by.join(", ") })}</span>
+                      {:else}
+                        <span>{tr("mini.quota_used_by", { by: q.burned_by.join(", ") })}</span>
+                      {/if}
+                    {/if}
+                  </div>
+                {/if}
+              </div>
             {/each}
           </div>
-        {/each}
-
-        {#if (line.backlog?.count ?? 0) > 0}
-          <button
-            type="button"
-            class="backlog-fold"
-            aria-expanded={expanded[line.depot] ?? false}
-            onclick={() => { expanded[line.depot] = !(expanded[line.depot] ?? false); }}>
-            {tr("mini.lines_backlog", { count: line.backlog.count })}<span aria-hidden="true">{expanded[line.depot] ? " ▾" : " ▸"}</span>
-          </button>
-          {#if expanded[line.depot]}
-            {#each line.backlog.beads ?? [] as bead (bead.id)}
-              {@render beadRow(bead.id, bead.title, bead.state, "", line.depot)}
-            {/each}
-          {/if}
-        {/if}
-
-        {#if line.landings?.length}
-          <div class="landed-head">{tr("mini.lines_landed_24h")}</div>
-          {#each line.landings as landing (landing.bead)}
-            {@render beadRow(landing.bead, landing.title, "", landedAge(landing.landed_at), line.depot)}
-          {/each}
         {/if}
       </section>
-    {/each}
+    {/if}
+
+    {#if !lines.length}
+      <div class="empty-card" role="status">{tr("mini.lines_empty")}</div>
+    {:else}
+      {#each lines as line (line.depot)}
+        <section class="depot">
+          <header class="depot-head">
+            <span class="depot-name">{line.depot}</span>
+            {#if line.seats?.capped}
+              <span class="eta-pill seats-pill">
+                {#if line.seats.taken > 0}<i class="run-dot" aria-hidden="true"></i>{/if}
+                {tr("mini.lines_seats", { taken: line.seats.taken, limit: line.seats.limit })}
+              </span>
+            {/if}
+          </header>
+          {#if line.badges?.length}
+            <div class="badges">{@render badges(line.badges, false)}</div>
+          {/if}
+
+          {#each line.stages ?? [] as stage (stage.stage)}
+            <div class="stage" class:manual={stage.human}>
+              <div class="stage-head">
+                <span class="stage-name">{stage.stage}</span>
+                <span class="stage-open">{stage.open}</span>
+                {#if stage.group || stage.limit !== undefined}
+                  <span
+                    class="stage-route"
+                    class:route-full={stage.limit !== undefined && (stage.limit === 0 || (stage.taken ?? 0) >= stage.limit)}>
+                    {stage.group ?? ""}{#if stage.group && stage.limit !== undefined} · {/if}{#if stage.limit !== undefined}{stage.taken ?? 0}/{stage.limit}{/if}
+                  </span>
+                {/if}
+                {@render badges(stage.badges, true)}
+              </div>
+              {#each stage.beads ?? [] as bead (bead.id)}
+                {@render beadRow(bead.id, bead.title, bead.state, "", line.depot)}
+              {/each}
+            </div>
+          {/each}
+
+          {#if (line.backlog?.count ?? 0) > 0}
+            <button
+              type="button"
+              class="backlog-fold"
+              aria-expanded={expanded[line.depot] ?? false}
+              onclick={() => { expanded[line.depot] = !(expanded[line.depot] ?? false); }}>
+              {tr("mini.lines_backlog", { count: line.backlog.count })}<span aria-hidden="true">{expanded[line.depot] ? " ▾" : " ▸"}</span>
+            </button>
+            {#if expanded[line.depot]}
+              {#each line.backlog.beads ?? [] as bead (bead.id)}
+                {@render beadRow(bead.id, bead.title, bead.state, "", line.depot)}
+              {/each}
+            {/if}
+          {/if}
+
+          {#if line.landings?.length}
+            <div class="landed-head">{tr("mini.lines_landed_24h")}</div>
+            {#each line.landings as landing (landing.bead)}
+              {@render beadRow(landing.bead, landing.title, "", landedAge(landing.landed_at), line.depot)}
+            {/each}
+          {/if}
+        </section>
+      {/each}
+    {/if}
   {/if}
 </main>
 
 <style>
+  .quota-strip {
+    background: var(--surface);
+    border: 1px solid var(--border-dim);
+    border-radius: 11px;
+    padding: 4px 12px;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .quota-head {
+    width: 100%;
+    min-height: 36px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    padding: 4px 0;
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .quota-title {
+    font-size: 12.5px;
+    font-weight: 620;
+  }
+
+  .quota-summary {
+    margin-left: auto;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-2);
+  }
+
+  .quota-summary.quota-warn {
+    color: var(--wait-text);
+  }
+
+  .quota-chev {
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .quota-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 4px 0 8px;
+    border-top: 1px solid var(--border-dim);
+  }
+
+  .quota-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .quota-meta {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .quota-name {
+    font-size: 12px;
+    color: var(--text-2);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .quota-pct {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-2);
+    flex-shrink: 0;
+  }
+
+  .quota-pct.pct-wait { color: var(--wait-text); }
+  .quota-pct.pct-fault { color: var(--fault-text); }
+
+  .quota-track {
+    position: relative;
+    height: 5px;
+    border-radius: 99px;
+    background: var(--surface-2);
+    overflow: hidden;
+  }
+
+  .quota-fill {
+    height: 100%;
+    border-radius: 99px;
+    background: var(--dot-now-idle);
+  }
+
+  .quota-fill.fill-wait { background: var(--wait); }
+  .quota-fill.fill-fault { background: var(--fault); }
+
+  .quota-target {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 1.5px;
+    background: var(--text);
+    opacity: 0.45;
+  }
+
+  .quota-sub {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--muted);
+  }
+
+  .quota-burned {
+    color: var(--fault-text);
+  }
+
   .depot {
     background: var(--surface);
     border: 1px solid var(--border-dim);
@@ -219,6 +435,25 @@
     font-family: var(--mono);
     font-size: 11px;
     color: var(--muted);
+  }
+
+  .stage-route {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--text-2);
+    background: var(--surface-inset);
+    border: 1px solid var(--border-dim);
+    border-radius: 5px;
+    padding: 1px 6px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .stage-route.route-full {
+    color: var(--wait-text);
+    border-color: rgba(211, 96, 47, 0.45);
   }
 
   .bead-row {

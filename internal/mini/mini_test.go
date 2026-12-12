@@ -253,8 +253,8 @@ func TestMiniHome(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
-	if len(y.Called("ListBeads", "UserAsks")) != 0 || len(y.Called("Flows")) != 1 || len(y.Called("Cards")) != 1 || len(y.Called("Arrivals")) != 1 {
-		t.Fatalf("unexpected RPC calls: %+v", y.Called("Flows", "Cards", "Arrivals", "ListBeads", "UserAsks"))
+	if len(y.Called("ListBeads", "UserAsks")) != 0 || len(y.Called("Flows")) != 1 || len(y.Called("Cards")) != 1 || len(y.Called("Arrivals")) != 1 || len(y.Called("Limits")) != 1 {
+		t.Fatalf("unexpected RPC calls: %+v", y.Called("Flows", "Cards", "Arrivals", "Limits", "ListBeads", "UserAsks"))
 	}
 	var got homeResponse
 	must0(t, json.Unmarshal(w.Body.Bytes(), &got))
@@ -312,12 +312,25 @@ func TestMiniHome(t *testing.T) {
 	y.Handle("Waiting", func(w http.ResponseWriter, _ *http.Request) {
 		testutil.JSON(w, 500, map[string]string{"error": "boom"})
 	})
+	y.Handle("Limits", func(w http.ResponseWriter, _ *http.Request) {
+		testutil.JSON(w, 500, map[string]string{"error": "limits down"})
+	})
 	wPart, rPart := httptest.NewRecorder(), httptest.NewRequest("GET", "/mini/api/home", nil)
 	rPart.Header.Set(initDataHeader, signInitData(now, 0, `{"id":7}`, ""))
 	s.ServeHTTP(wPart, rPart)
 	var part homeResponse
-	if wPart.Code != 200 || json.Unmarshal(wPart.Body.Bytes(), &part) != nil || !part.MovesUnavailable || part.Counts.YourTurn != 3 {
-		t.Fatalf("partial home: code=%d unavail=%v counts=%+v", wPart.Code, part.MovesUnavailable, part.Counts)
+	if wPart.Code != 200 || json.Unmarshal(wPart.Body.Bytes(), &part) != nil || !part.MovesUnavailable || part.Counts.YourTurn != 3 || len(part.Quota) != 0 {
+		t.Fatalf("partial home: code=%d unavail=%v counts=%+v quota=%+v", wPart.Code, part.MovesUnavailable, part.Counts, part.Quota)
+	}
+	s.limitsTimeout = 30 * time.Millisecond
+	y.Handle("Limits", func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	start := time.Now()
+	wSlow, rSlow := httptest.NewRecorder(), httptest.NewRequest("GET", "/mini/api/home", nil)
+	rSlow.Header.Set(initDataHeader, signInitData(now, 0, `{"id":7}`, ""))
+	s.ServeHTTP(wSlow, rSlow)
+	var slow homeResponse
+	if wSlow.Code != 200 || time.Since(start) >= time.Second || json.Unmarshal(wSlow.Body.Bytes(), &slow) != nil || len(slow.Parcels) == 0 || len(slow.Quota) != 0 {
+		t.Fatalf("slow limits: code=%d dur=%v parcels=%d quota=%+v", wSlow.Code, time.Since(start), len(slow.Parcels), slow.Quota)
 	}
 }
 
@@ -380,22 +393,24 @@ func TestMiniLines(t *testing.T) {
 		})
 	}
 	for _, w := range []struct {
-		depot, stage string
-		open         int
-		badges       []string
-		human        bool
+		depot, stage, group string
+		open, limit, taken  int
+		hasLimit            bool
+		badges              []string
+		human               bool
 	}{
-		{"yardr-tg", "build", 3, []string{"paused", "waits", "your_turn"}, true},
-		{"yardr-tg", "polish", 1, []string{"paused"}, false},
-		{"yardr-tg", "triage", 1, []string{"unrouted"}, false},
-		{"yardr-tg", "merged", 1, nil, false},
-		{"city", "ship", 1, nil, false},
-		{"city", "crew", 1, nil, false},
+		{"yardr-tg", "build", "g1", 3, 2, 2, true, []string{"paused", "waits", "your_turn"}, true},
+		{"yardr-tg", "polish", "g0", 1, 0, 0, true, []string{"paused"}, false},
+		{"yardr-tg", "triage", "", 1, 0, 0, false, []string{"unrouted"}, false},
+		{"yardr-tg", "merged", "", 1, 0, 0, false, nil, false},
+		{"city", "ship", "g2", 1, 1, 0, true, nil, false},
+		{"city", "crew", "hands", 1, 0, 0, false, nil, false},
 	} {
 		t.Run("stage/"+w.depot+"/"+w.stage, func(t *testing.T) {
 			for _, s := range byDepot[w.depot].Stages {
 				if s.Stage == w.stage {
-					if s.Open != w.open || s.Human != w.human || !slices.Equal(s.Badges, w.badges) || len(s.Beads) != w.open {
+					limitOK := (s.Limit != nil) == w.hasLimit && (!w.hasLimit || (*s.Limit == w.limit && s.Taken != nil && *s.Taken == w.taken))
+					if s.Open != w.open || s.Human != w.human || s.Group != w.group || !limitOK || !slices.Equal(s.Badges, w.badges) || len(s.Beads) != w.open {
 						t.Fatalf("stage=%+v", s)
 					}
 					return

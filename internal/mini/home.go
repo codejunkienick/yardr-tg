@@ -13,12 +13,15 @@ import (
 	"yardr-tg/internal/yard"
 )
 
+const defaultLimitsTimeout = 2 * time.Second
+
 type homeResponse struct {
-	Yard             string       `json:"yard"`
-	Counts           homeCounts   `json:"counts"`
-	Parcels          []parcelItem `json:"parcels"`
-	Lines            []depotLine  `json:"lines"`
-	MovesUnavailable bool         `json:"moves_unavailable,omitempty"`
+	Yard             string         `json:"yard"`
+	Counts           homeCounts     `json:"counts"`
+	Parcels          []parcelItem   `json:"parcels"`
+	Lines            []depotLine    `json:"lines"`
+	Quota            []quotaSummary `json:"quota,omitempty"`
+	MovesUnavailable bool           `json:"moves_unavailable,omitempty"`
 }
 
 type homeCounts struct {
@@ -82,9 +85,11 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 		waitingErr  error
 		arrivals    *yard.ArrivalBoard
 		arrivalsErr error
+		limits      *yard.Limits
+		limitsErr   error
 		wg          sync.WaitGroup
 	)
-	wg.Add(4)
+	wg.Add(5)
 	go func() {
 		defer wg.Done()
 		board, flowsErr = s.yard.Flows(ctx)
@@ -107,6 +112,16 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 		defer wg.Done()
 		arrivals, arrivalsErr = s.yard.Arrivals(ctx)
 	}()
+	limitsTimeout := s.limitsTimeout
+	if limitsTimeout <= 0 {
+		limitsTimeout = defaultLimitsTimeout
+	}
+	go func() {
+		defer wg.Done()
+		lctx, lcancel := context.WithTimeout(ctx, limitsTimeout)
+		defer lcancel()
+		limits, limitsErr = s.yard.Limits(lctx, "", "")
+	}()
 	wg.Wait()
 
 	if flowsErr != nil {
@@ -127,7 +142,12 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("mini: arrivals read failed; keeping attention order", "err", arrivalsErr)
 		arrivals = nil
 	}
+	if limitsErr != nil {
+		s.log.Warn("mini: limits read failed", "err", limitsErr)
+		limits = nil
+	}
 	resp := buildHome(s.yardName, board, openCards, waiting, arrivals, s.cardFilter)
+	resp.Quota = buildQuota(limits)
 	resp.MovesUnavailable = waitingErr != nil
 	writeJSONWithETag(w, r, resp)
 }

@@ -25,6 +25,9 @@ type lineBead struct {
 
 type lineStage struct {
 	Stage  string     `json:"stage"`
+	Group  string     `json:"group,omitempty"`
+	Limit  *int       `json:"limit,omitempty"`
+	Taken  *int       `json:"taken,omitempty"`
 	Human  bool       `json:"human,omitempty"`
 	Open   int        `json:"open"`
 	Badges []string   `json:"badges,omitempty"`
@@ -119,7 +122,7 @@ func buildLines(board *yard.FlowsBoard, asksByBead map[string]yard.Card) []depot
 					}
 					continue
 				}
-				stage := lineStage{Stage: st.Stage, Human: st.Human}
+				stage := lineStage{Stage: st.Stage, Group: st.Group, Limit: st.Limit, Taken: st.Taken, Human: st.Human}
 				set := map[string]bool{}
 				if st.Limit != nil && *st.Limit == 0 {
 					set["paused"] = true
@@ -151,6 +154,13 @@ func buildLines(board *yard.FlowsBoard, asksByBead map[string]yard.Card) []depot
 				if idx, dup := stageByName[st.Stage]; dup {
 					cur := &line.Stages[idx]
 					cur.Human = cur.Human || stage.Human
+					if cur.Group == "" && stage.Group != "" {
+						cur.Group = stage.Group
+					}
+					if cur.Limit == nil && stage.Limit != nil {
+						cur.Limit = stage.Limit
+						cur.Taken = stage.Taken
+					}
 					cur.Beads = append(cur.Beads, stage.Beads...)
 					cur.Open = len(cur.Beads)
 					for badge := range set {

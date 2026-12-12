@@ -73,6 +73,7 @@ type Server struct {
 	yard           *yard.Client
 	events         *eventHub
 	eventKeepalive time.Duration
+	limitsTimeout  time.Duration
 	cards          CardResurfacer
 	localReadURL   string
 	localClient    *http.Client
