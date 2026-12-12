@@ -26,12 +26,14 @@
     openingCardID = "",
     simple = false,
     mediaIndex = $bindable(),
+    mediaCompare = $bindable(),
   }: {
     detail: Detail; tr: Translate; reduceMotion: boolean; onToggle: () => void;
     loadMedia: (bead: string, hash: string, signal: AbortSignal) => Promise<Blob>;
     loadScreen: (bead: string, signal: AbortSignal) => Promise<Screen>;
     interruptSession: (bead: string) => Promise<void>;
     mediaIndex: number | undefined;
+    mediaCompare: [number, number] | undefined;
     now: number;
     lang: string;
     writeBead: (move?: Move, note?: string, revision?: string) => void;
@@ -285,7 +287,7 @@
 {/if}
 
 {#if detail.media?.length}
-  <MediaGallery bead={detail.id} items={detail.media} {tr} {loadMedia} {addNote} {writing} bind:index={mediaIndex} />
+  <MediaGallery bead={detail.id} items={detail.media} {tr} {loadMedia} {addNote} {writing} bind:index={mediaIndex} bind:comparePair={mediaCompare} />
 {/if}
 
 <ol class="timeline">

@@ -425,6 +425,21 @@ func TestMiniLines(t *testing.T) {
 	}
 }
 
+func TestMiniLinesMergedStageJoinsFlows(t *testing.T) {
+	l, k := 1, 0
+	bead := func(id string) yard.FlowBead { return yard.FlowBead{Bead: id, Title: id} }
+	board := &yard.FlowsBoard{Depots: []yard.FlowsDepot{{Name: "d", Flows: []yard.FlowsFlow{
+		{Name: "a", Stages: []yard.FlowsStage{{Stage: "build", Group: "g", Limit: &l, Taken: &k, Beads: []yard.FlowBead{bead("a1")}}}},
+		{Name: "b", Stages: []yard.FlowsStage{{Stage: "build", Group: "g", Limit: &l, Taken: &k, Beads: []yard.FlowBead{bead("b1")}}}},
+		{Name: "c", Stages: []yard.FlowsStage{{Stage: "build", Group: "other", Beads: []yard.FlowBead{bead("c1")}}}},
+	}}}}
+	got := buildLines(board, nil)
+	st := got[0].Stages
+	if len(got) != 1 || len(st) != 2 || st[0].Flow != "a, b" || st[0].Open != 2 || st[1].Flow != "c" || st[1].Open != 1 {
+		t.Fatalf("stages=%+v", st)
+	}
+}
+
 type fakeResurfacer struct {
 	called []string
 	err    error

@@ -97,6 +97,71 @@ describe("media compare and zoom helpers", () => {
     );
   });
 
+  test("compareClipPaths clips both layers to opposite sides", () => {
+    assert.deepEqual(media.compareClipPaths(50), {
+      before: "inset(0 50% 0 0)",
+      after: "inset(0 0 0 50%)",
+    });
+    assert.deepEqual(media.compareClipPaths(0), {
+      before: "inset(0 100% 0 0)",
+      after: "inset(0 0 0 0%)",
+    });
+    assert.deepEqual(media.compareClipPaths(Number.NaN), {
+      before: "inset(0 50% 0 0)",
+      after: "inset(0 0 0 50%)",
+    });
+  });
+
+  test("clampPan bounds by the contain-fit image box", () => {
+    assert.deepEqual(media.clampPan(999, 999, 3, 390, 844), { x: 390, y: 844 });
+    assert.deepEqual(
+      media.clampPan(999, 999, 3, 390, 844, { width: 1920, height: 1080 }),
+      { x: 390, y: 0 },
+    );
+    assert.deepEqual(
+      media.clampPan(999, 999, 2, 300, 400, { width: 400, height: 400 }),
+      { x: 150, y: 100 },
+    );
+    assert.deepEqual(
+      media.clampPan(10, 10, 2, 300, 400, { width: 0, height: 9 }),
+      { x: 10, y: 10 },
+    );
+  });
+
+  test("anchorZoomPan keeps the anchor point under the cursor", () => {
+    assert.deepEqual(media.anchorZoomPan(0, 0, 1, 2, 100, 60, 0, 0), {
+      x: -100,
+      y: -60,
+    });
+    assert.deepEqual(media.anchorZoomPan(-100, 0, 2, 3, 100, 0, 0, 0), {
+      x: -200,
+      y: 0,
+    });
+    assert.deepEqual(media.anchorZoomPan(5, 5, 0, 2, 9, 9, 0, 0), {
+      x: 5,
+      y: 5,
+    });
+    assert.deepEqual(media.anchorZoomPan(5, 5, 1, Number.NaN, 9, 9, 0, 0), {
+      x: 5,
+      y: 5,
+    });
+  });
+
+  test("chip limit helpers count runes and clamp overflow", () => {
+    const all = ["Spacing: ", "Contrast: "];
+    assert.equal(media.runeLength("👍👍"), 2);
+    assert.equal(media.clampRunes("abcdef", 4), "abcd");
+    assert.equal(media.clampRunes("👍👍👍", 2), "👍👍");
+    assert.equal(
+      media.chipExceedsLimit("a".repeat(10), "Spacing: ", all, 12),
+      true,
+    );
+    assert.equal(
+      media.chipExceedsLimit("Spacing: hi", "Contrast: ", all, 12),
+      false,
+    );
+  });
+
   test("applyFeedbackChip inserts, swaps, or prepends starter cleanly", () => {
     const all = ["Spacing: ", "Contrast: ", "Copy: ", "Looks good"];
     assert.equal(media.applyFeedbackChip("", "Spacing: ", all), "Spacing: ");

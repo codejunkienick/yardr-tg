@@ -122,31 +122,104 @@ export function nextZoomLevel(scale: number): number {
   return 1;
 }
 
+export interface ImageSize {
+  width: number;
+  height: number;
+}
+
+function containedSize(
+  width: number,
+  height: number,
+  image?: ImageSize,
+): { width: number; height: number } {
+  if (
+    !image ||
+    !Number.isFinite(image.width) ||
+    !Number.isFinite(image.height) ||
+    image.width <= 0 ||
+    image.height <= 0
+  ) {
+    return { width, height };
+  }
+  const fit = Math.min(width / image.width, height / image.height);
+  return { width: image.width * fit, height: image.height * fit };
+}
+
 export function clampPan(
   x: number,
   y: number,
   scale: number,
   width: number,
   height: number,
+  image?: ImageSize,
 ): { x: number; y: number } {
-  if (
-    !Number.isFinite(scale) ||
-    scale <= MIN_ZOOM ||
-    width <= 0 ||
-    height <= 0
-  ) {
+  if (!Number.isFinite(scale) || width <= 0 || height <= 0) {
     return { x: 0, y: 0 };
   }
-  const maxX = ((scale - 1) * width) / 2;
-  const maxY = ((scale - 1) * height) / 2;
+  // Bound by the contain-fit image box, not the stage: at scale 1 the fit box
+  // never exceeds the stage, and an axis whose scaled box is smaller locks.
+  const fit = containedSize(width, height, image);
+  const maxX = Math.max(0, (fit.width * scale - width) / 2);
+  const maxY = Math.max(0, (fit.height * scale - height) / 2);
   const clampedX = Number.isFinite(x) ? Math.min(maxX, Math.max(-maxX, x)) : 0;
   const clampedY = Number.isFinite(y) ? Math.min(maxY, Math.max(-maxY, y)) : 0;
-  return { x: clampedX, y: clampedY };
+  // Math.min/max can produce -0 on a locked axis; normalize for consumers.
+  return { x: clampedX + 0, y: clampedY + 0 };
+}
+
+export function anchorZoomPan(
+  panX: number,
+  panY: number,
+  scale: number,
+  nextScale: number,
+  clientX: number,
+  clientY: number,
+  centerX: number,
+  centerY: number,
+): { x: number; y: number } {
+  if (!Number.isFinite(scale) || scale <= 0 || !Number.isFinite(nextScale)) {
+    return { x: panX, y: panY };
+  }
+  const ratio = nextScale / scale;
+  return {
+    x: (panX - (clientX - centerX)) * ratio + (clientX - centerX),
+    y: (panY - (clientY - centerY)) * ratio + (clientY - centerY),
+  };
 }
 
 export function clampSlider(pct: number): number {
   if (!Number.isFinite(pct)) return 50;
   return Math.min(100, Math.max(0, Math.round(pct * 10) / 10));
+}
+
+export function compareClipPaths(split: number): {
+  before: string;
+  after: string;
+} {
+  const pct = clampSlider(split);
+  return {
+    before: `inset(0 ${100 - pct}% 0 0)`,
+    after: `inset(0 0 0 ${pct}%)`,
+  };
+}
+
+export function runeLength(text: string): number {
+  return [...text].length;
+}
+
+export function clampRunes(text: string, max: number): string {
+  const runes = [...text];
+  if (runes.length <= max) return text;
+  return runes.slice(0, Math.max(0, max)).join("");
+}
+
+export function chipExceedsLimit(
+  current: string,
+  starter: string,
+  allStarters: readonly string[],
+  maxLen: number,
+): boolean {
+  return runeLength(applyFeedbackChip(current, starter, allStarters)) > maxLen;
 }
 
 export function stepSlider(

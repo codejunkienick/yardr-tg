@@ -2,14 +2,19 @@
   import { onMount } from "svelte";
   import type { MediaItem, Translate } from "./api";
   import {
+    anchorZoomPan,
     applyFeedbackChip,
+    chipExceedsLimit,
     clampPan,
+    clampRunes,
     clampZoom,
     formatMediaNote,
+    type ImageSize,
     type MediaEntry,
     maxMediaFeedbackLength,
     mediaNotePrefix,
     nextZoomLevel,
+    runeLength,
   } from "./media";
   import { haptic } from "./telegram";
 
@@ -38,10 +43,13 @@
   let dialog: HTMLDialogElement;
   let stage: HTMLDivElement;
   let textarea = $state<HTMLTextAreaElement>();
+  let closeBtn = $state<HTMLButtonElement>();
+  let resetBtn = $state<HTMLButtonElement>();
 
   let scale = $state(1);
   let panX = $state(0);
   let panY = $state(0);
+  let imgSize = $state<ImageSize>();
   let interacting = $state(false);
   let noteOpen = $state(false);
   let noteText = $state("");
@@ -54,9 +62,7 @@
   let panTouch:
     | { id: number; x: number; y: number; panX: number; panY: number; moved: boolean }
     | undefined;
-  let pinch:
-    | { dist: number; scale: number; midX: number; midY: number; panX: number; panY: number }
-    | undefined;
+  let pinch: { dist: number; scale: number } | undefined;
   let mousePan: { id: number; x: number; y: number; panX: number; panY: number } | undefined;
   let lastTap: { time: number; x: number; y: number } | undefined;
   let lastTouchZoomAt = 0;
@@ -72,6 +78,7 @@
     { label: tr("mini.media_chip_copy"), starter: `${tr("mini.media_chip_copy")}: ` },
     { label: tr("mini.media_chip_looks_good"), starter: tr("mini.media_chip_looks_good") },
   ]);
+  const starters = $derived(chips.map((chip) => chip.starter));
   const metadata = $derived(
     [
       tr("mini.media_note", { seq: item.note_seq }),
@@ -95,6 +102,7 @@
     if (key === lastItemKey) return;
     lastItemKey = key;
     resetZoom();
+    imgSize = undefined;
     noteOpen = false;
     noteText = "";
     noteError = false;
@@ -123,10 +131,9 @@
 
   function pickChip(starter: string) {
     haptic?.selectionChanged();
-    noteText = applyFeedbackChip(
-      noteText,
-      starter,
-      chips.map((c) => c.starter),
+    noteText = clampRunes(
+      applyFeedbackChip(noteText, starter, starters),
+      maxFeedbackLen,
     );
     noteError = false;
     textarea?.focus();
@@ -149,6 +156,9 @@
   }
 
   function resetZoom() {
+    // The reset button unmounts at scale 1; move its focus first so keyboard
+    // stepping keeps working after Enter, "0" or an arrow-key item change.
+    if (resetBtn && document.activeElement === resetBtn) closeBtn?.focus();
     scale = 1;
     panX = 0;
     panY = 0;
@@ -166,16 +176,17 @@
     }
     const rect = stage?.getBoundingClientRect();
     if (rect && rect.width > 0 && rect.height > 0 && clientX !== undefined && clientY !== undefined) {
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
-      const ratio = next / scale;
-      const nextPan = clampPan(
-        (panX - (clientX - cx)) * ratio + (clientX - cx),
-        (panY - (clientY - cy)) * ratio + (clientY - cy),
+      const anchored = anchorZoomPan(
+        panX,
+        panY,
+        scale,
         next,
-        rect.width,
-        rect.height,
+        clientX,
+        clientY,
+        rect.left + rect.width / 2,
+        rect.top + rect.height / 2,
       );
+      const nextPan = clampPan(anchored.x, anchored.y, next, rect.width, rect.height, imgSize);
       scale = next;
       panX = nextPan.x;
       panY = nextPan.y;
@@ -183,7 +194,7 @@
     }
     scale = next;
     if (rect) {
-      const clamped = clampPan(panX, panY, next, rect.width, rect.height);
+      const clamped = clampPan(panX, panY, next, rect.width, rect.height, imgSize);
       panX = clamped.x;
       panY = clamped.y;
     }
@@ -212,10 +223,6 @@
       pinch = {
         dist: Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY) || 1,
         scale,
-        midX: (a.clientX + b.clientX) / 2,
-        midY: (a.clientY + b.clientY) / 2,
-        panX,
-        panY,
       };
       interacting = true;
       return;
@@ -248,13 +255,17 @@
       const midX = (a.clientX + b.clientX) / 2;
       const midY = (a.clientY + b.clientY) / 2;
       const rect = stage.getBoundingClientRect();
-      const clamped = clampPan(
-        pinch.panX + (midX - pinch.midX),
-        pinch.panY + (midY - pinch.midY),
+      const anchored = anchorZoomPan(
+        panX,
+        panY,
+        scale,
         nextScale,
-        rect.width,
-        rect.height,
+        midX,
+        midY,
+        rect.left + rect.width / 2,
+        rect.top + rect.height / 2,
       );
+      const clamped = clampPan(anchored.x, anchored.y, nextScale, rect.width, rect.height, imgSize);
       scale = nextScale;
       panX = clamped.x;
       panY = clamped.y;
@@ -274,6 +285,7 @@
         scale,
         rect.width,
         rect.height,
+        imgSize,
       );
       panX = clamped.x;
       panY = clamped.y;
@@ -339,6 +351,7 @@
       scale,
       rect.width,
       rect.height,
+      imgSize,
     );
     panX = clamped.x;
     panY = clamped.y;
@@ -403,11 +416,11 @@
     <span aria-live="polite">{position}</span>
     <div class="header-actions">
       {#if isImage && scale > 1}
-        <button type="button" class="reset-btn" onclick={resetZoom}>
+        <button type="button" class="reset-btn" bind:this={resetBtn} onclick={resetZoom}>
           {tr("mini.media_zoom_reset")} ({scale.toFixed(1).replace(/\.0$/, "")}×)
         </button>
       {/if}
-      <button type="button" aria-label={tr("mini.media_close")} onclick={onClose}>×</button>
+      <button type="button" bind:this={closeBtn} aria-label={tr("mini.media_close")} onclick={onClose}>×</button>
     </div>
   </header>
 
@@ -442,6 +455,12 @@
             src={asset.url}
             alt={item.name || position}
             draggable="false"
+            onload={(event) => {
+              const el = event.currentTarget as HTMLImageElement;
+              if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+                imgSize = { width: el.naturalWidth, height: el.naturalHeight };
+              }
+            }}
             style:transform={scale > 1 ? `translate3d(${panX}px, ${panY}px, 0) scale(${scale})` : undefined}
           />
         {/if}
@@ -497,7 +516,7 @@
           <button
             type="button"
             class="chip-btn"
-            disabled={writing}
+            disabled={writing || chipExceedsLimit(noteText, chip.starter, starters, maxFeedbackLen)}
             onclick={() => pickChip(chip.starter)}
           >
             {chip.label}
@@ -523,7 +542,7 @@
         <button
           type="submit"
           class="sheet-btn sheet-send"
-          disabled={writing || !noteText.trim()}
+          disabled={writing || !noteText.trim() || runeLength(noteText) > maxFeedbackLen}
         >
           {tr("mini.send_note")}
         </button>

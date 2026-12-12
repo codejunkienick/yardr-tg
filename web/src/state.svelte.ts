@@ -72,6 +72,7 @@ export class MiniState {
   detailUpdatedAt = $state<number>();
   detailIssue = $state<Issue>();
   mediaIndex = $state<number>();
+  mediaCompare = $state<[number, number]>();
   openingCardID = $state("");
   writing = $state(false);
   now = $state(Date.now());
@@ -355,7 +356,9 @@ export class MiniState {
   }
 
   goBack = () => {
-    if (this.mediaIndex !== undefined) {
+    if (this.mediaCompare) {
+      this.mediaCompare = undefined;
+    } else if (this.mediaIndex !== undefined) {
       this.mediaIndex = undefined;
     } else if (this.detailID) {
       clearTimeout(this.#detailRefreshTimer);
@@ -447,6 +450,7 @@ export class MiniState {
     const request = new AbortController();
     this.#detailRequest = request;
     this.mediaIndex = refresh ? this.mediaIndex : undefined;
+    this.mediaCompare = refresh ? this.mediaCompare : undefined;
     this.detailID = id;
     this.detailLoading = true;
     if (!refresh) {
@@ -494,6 +498,10 @@ export class MiniState {
     action?: ToastAction,
     durationMs = action ? 5_000 : 2_600,
   ) {
+    // A plain toast must not steal an action toast's timer: hold-then-note
+    // would otherwise drop Undo. runToastAction clears first, so the undo
+    // path's own confirmation still shows.
+    if (!action && this.toastAction) return;
     this.toast = message;
     this.toastAction = action;
     clearTimeout(this.#toastTimer);

@@ -3,6 +3,7 @@ package mini
 import (
 	"cmp"
 	"slices"
+	"strings"
 	"time"
 
 	"yardr-tg/internal/yard"
@@ -97,7 +98,7 @@ func buildLines(board *yard.FlowsBoard, asksByBead map[string]yard.Card) []depot
 		badgeSet := map[string]bool{}
 		stageByRoute := map[stageRouteKey]int{}
 		stageSets := map[stageRouteKey]map[string]bool{}
-		stageFlows := []string{}
+		stageFlows := [][]string{}
 		stageNameCount := map[string]int{}
 		landings := map[string]lineLanding{}
 		take := func(b yard.FlowBead) (lineBead, bool) {
@@ -180,6 +181,9 @@ func buildLines(board *yard.FlowsBoard, asksByBead map[string]yard.Card) []depot
 					cur := &line.Stages[idx]
 					cur.Beads = append(cur.Beads, stage.Beads...)
 					cur.Open = len(cur.Beads)
+					if !slices.Contains(stageFlows[idx], f.Name) {
+						stageFlows[idx] = append(stageFlows[idx], f.Name)
+					}
 					for badge := range set {
 						stageSets[routeKey][badge] = true
 						badgeSet[badge] = true
@@ -190,7 +194,7 @@ func buildLines(board *yard.FlowsBoard, asksByBead map[string]yard.Card) []depot
 				stage.Badges = orderedBadges(set)
 				stageByRoute[routeKey] = len(line.Stages)
 				stageSets[routeKey] = set
-				stageFlows = append(stageFlows, f.Name)
+				stageFlows = append(stageFlows, []string{f.Name})
 				stageNameCount[st.Stage]++
 				for _, badge := range stage.Badges {
 					badgeSet[badge] = true
@@ -200,7 +204,7 @@ func buildLines(board *yard.FlowsBoard, asksByBead map[string]yard.Card) []depot
 		}
 		for i := range line.Stages {
 			if stageNameCount[line.Stages[i].Stage] > 1 {
-				line.Stages[i].Flow = stageFlows[i]
+				line.Stages[i].Flow = strings.Join(stageFlows[i], ", ")
 			}
 		}
 		line.Backlog.Count = len(line.Backlog.Beads)

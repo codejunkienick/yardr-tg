@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { MediaItem, Translate } from "./api";
-  import { clampSlider, type MediaEntry, mediaTag, stepSlider } from "./media";
+  import { clampSlider, compareClipPaths, type MediaEntry, mediaTag, stepSlider } from "./media";
 
   let {
     beforeItem,
@@ -33,6 +33,7 @@
   );
   const beforeBadge = $derived(mediaTag(beforeItem.name) ?? "1");
   const afterBadge = $derived(mediaTag(afterItem.name) ?? "2");
+  const clips = $derived(compareClipPaths(split));
 
   onMount(() => {
     dialog.showModal();
@@ -129,13 +130,19 @@
           onpointerup={endDrag}
           onpointercancel={endDrag}
         >
-          <img class="layer" src={afterAsset.url} alt={afterLabel} draggable="false" />
+          <img
+            class="layer layer-after"
+            src={afterAsset.url}
+            alt={afterLabel}
+            draggable="false"
+            style:clip-path={clips.after}
+          />
           <img
             class="layer layer-before"
             src={beforeAsset.url}
             alt={beforeLabel}
             draggable="false"
-            style:clip-path={`inset(0 ${100 - split}% 0 0)`}
+            style:clip-path={clips.before}
           />
           <span class="corner-pill left" aria-hidden="true">{beforeBadge}</span>
           <span class="corner-pill right" aria-hidden="true">{afterBadge}</span>
@@ -343,7 +350,8 @@
   }
 
   @media (prefers-reduced-motion: no-preference) {
-    .wipe-stage:not(.dragging) .layer-before {
+    .wipe-stage:not(.dragging) .layer-before,
+    .wipe-stage:not(.dragging) .layer-after {
       transition: clip-path 80ms linear;
     }
 

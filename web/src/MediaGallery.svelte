@@ -20,6 +20,7 @@
     addNote,
     writing = false,
     index = $bindable(),
+    comparePair = $bindable(),
   }: {
     bead: string;
     items: MediaItem[];
@@ -28,6 +29,7 @@
     addNote?: (text: string) => Promise<boolean>;
     writing?: boolean;
     index: number | undefined;
+    comparePair: [number, number] | undefined;
   } = $props();
 
   const assets = new SvelteMap<string, MediaAsset | "loading" | "failed">();
@@ -37,7 +39,6 @@
 
   let comparing = $state(false);
   let compareSelected = $state<number[]>([]);
-  let comparePair = $state<[number, number]>();
 
   const selected = $derived(index === undefined ? undefined : items[index]);
   const latestPair = $derived(latestImagePair(items, assets));
