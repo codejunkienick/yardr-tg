@@ -298,6 +298,7 @@ func TestTellPrefixKeepsDeliveryIdentity(t *testing.T) {
 // confirmation's replay.
 func TestPeerMailMirror(t *testing.T) {
 	b := startWith(t, "[yardr.peer_mail]\ncrew = [\"yardmaster\"]", func(f *fakes) { flaky(f.y, "Head", "18") })
+	_ = b.st.PutPeerMailPending(t.Context(), store.PeerMailPending{Seq: 17, Incoming: true, Peer: "north", Crew: "jo", Remote: "clerk", Text: "gone", Ready: true}, time.Now()) // recovered mail for removed crew jo
 	out := eventAs(21, "mail", "yardmaster", `{"to":"clerk","to_peer":"north","id":"w2","text":"Closed?"}`)
 	flaky(b.y, "EventsSince", "["+out+"]")
 	b.tg.Cut.Store(true)
@@ -311,8 +312,9 @@ func TestPeerMailMirror(t *testing.T) {
 	b.y.Events <- eventAs(23, "peer_message_sent", "yard", `{"peer":"north","kind":"mail","id":"w2","way":"push"}`)
 	b.y.Events <- eventAs(24, "peer_message_sent", "yard", `{"peer":"north","kind":"mail","id":"w2","way":"push"}`)
 	testutil.Wait(t, "outgoing mirror", func() bool { return len(b.called("sendMessage")) == 3 })
+	testutil.Wait(t, "pending drained", func() bool { _, ok, _ := b.st.NextPeerMailPending(t.Context()); return !ok })
 	sent := b.called("sendMessage")[1:]
-	if sent[0].Body["text"] != "Incoming · clerk@north → yardmaster\n<blockquote>Ledger closed.</blockquote>" ||
+	if len(sent) != 2 || sent[0].Body["text"] != "Incoming · clerk@north → yardmaster\n<blockquote>Ledger closed.</blockquote>" ||
 		sent[1].Body["text"] != "Outgoing · yardmaster → clerk@north\n<blockquote>Closed?</blockquote>" {
 		t.Fatalf("mirror %v", sent)
 	}
@@ -410,6 +412,24 @@ func TestPeerMailDurabilityReopen(t *testing.T) {
 		if txt, _ := c.Body["text"].(string); strings.Contains(txt, "aaaa") || strings.Contains(txt, "ambig") || strings.Contains(txt, "conf") {
 			t.Fatalf("resent sent/ambiguous/conflict mail: %q", txt)
 		}
+	}
+}
+
+// A peer-mail retry reuses the first rendering, not a fresh one.
+func TestPeerMailRetryKeepsParts(t *testing.T) {
+	state := t.TempDir()
+	st, err := store.Open(t.Context(), filepath.Join(state, "yardr-tg.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.PutPeerMailPending(t.Context(), store.PeerMailPending{Seq: 19, Incoming: true, Peer: "north", Crew: "yardmaster", Remote: "clerk", Text: "retry me", Ready: true}, time.Now())
+	_ = st.SavePeerMailPendingParts(t.Context(), 19, []string{"cached retry parts"}, time.Now())
+	st.Close()
+	b := startWith(t, "[yardr.peer_mail]\ncrew = [\"yardmaster\"]", func(f *fakes) { f.stateDir = state })
+	b.y.Events <- eventAs(20, "mail", "clerk@north", `{"to":"yardmaster","from":"clerk","from_peer":"north","id":"w2","text":"kick"}`)
+	testutil.Wait(t, "both sent", func() bool { return len(b.called("sendMessage")) == 2 })
+	if sent := b.called("sendMessage"); sent[0].Body["text"] != "cached retry parts" {
+		t.Fatalf("retry %v", sent)
 	}
 }
 

@@ -391,6 +391,14 @@ func (s *Server) runPeerMail(ctx context.Context, rt relay.Route, wake <-chan st
 	}
 }
 
+// peerReadbackRetry reports whether a failed peer-mail read-back may be
+// tried again: any failure but the yard's own refusal, which stands —
+// except a replacing yard, which answers again once it is back.
+func peerReadbackRetry(err error) bool {
+	var ce *yard.CallError
+	return !errors.As(err, &ce) || errors.Is(err, yard.ErrReplacing)
+}
+
 func (s *Server) processPeerMail(ctx context.Context, rt relay.Route, item store.PeerMailPending) error {
 	saveCtx := func() (context.Context, context.CancelFunc) {
 		return context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -413,11 +421,10 @@ func (s *Server) processPeerMail(ctx context.Context, rt relay.Route, item store
 	if !item.Ready {
 		evs, err := s.yard.EventsSince(ctx, item.Seq-1, 1)
 		var out mailData
-		var ce *yard.CallError
 		switch {
 		case ctx.Err() != nil:
 			return ctx.Err()
-		case err != nil && !errors.As(err, &ce):
+		case err != nil && peerReadbackRetry(err):
 			s.log.Warn("httpapi: peer mail not mirrored for now: its letter was not read back", "seq", item.Seq, "err", err)
 			return reschedule(0)
 		case err != nil || len(evs) != 1 || evs[0].Seq != item.Seq || evs[0].Kind != "mail" || json.Unmarshal(evs[0].Data, &out) != nil:
@@ -431,13 +438,27 @@ func (s *Server) processPeerMail(ctx context.Context, rt relay.Route, item store
 		}
 		cancel()
 	}
-	cat := i18n.MustFor(s.cfg.Language)
-	remote, _, _ := strings.Cut(item.Remote, "@")
-	head := cat.T("peer_mail.outgoing", map[string]any{"crew": item.Crew, "peer": remote + "@" + item.Peer})
-	if item.Incoming {
-		head = cat.T("peer_mail.incoming", map[string]any{"peer": remote + "@" + item.Peer, "crew": item.Crew})
+	if pm := s.cfg.Yardr.PeerMail; pm == nil || !slices.Contains(pm.Crew, item.Crew) {
+		s.log.Warn("httpapi: peer mail not mirrored: its crew is no longer listed", "seq", item.Seq)
+		return drop()
 	}
-	parts := mailParts(cat, letter{seq: item.Seq, header: head, text: item.Text, files: blobRefs(item.Files)})
+	// The first try renders the parts and keeps them, so a later language
+	// change keeps the delivery fingerprint.
+	parts := item.Parts
+	if len(parts) == 0 {
+		cat := i18n.MustFor(s.cfg.Language)
+		remote, _, _ := strings.Cut(item.Remote, "@")
+		head := cat.T("peer_mail.outgoing", map[string]any{"crew": item.Crew, "peer": remote + "@" + item.Peer})
+		if item.Incoming {
+			head = cat.T("peer_mail.incoming", map[string]any{"peer": remote + "@" + item.Peer, "crew": item.Crew})
+		}
+		parts = mailParts(cat, letter{seq: item.Seq, header: head, text: item.Text, files: blobRefs(item.Files)})
+		save, cancel := saveCtx()
+		if serr := s.st.SavePeerMailPendingParts(save, item.Seq, parts, s.now()); serr != nil {
+			s.log.Warn("httpapi: peer mail parts not cached", "seq", item.Seq, "err", serr)
+		}
+		cancel()
+	}
 	first, r := s.sendParts(ctx, rt, "peermail:", parts, item.Seq)
 	switch {
 	case r.Delivered:

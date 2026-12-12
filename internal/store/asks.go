@@ -156,6 +156,7 @@ type PeerMailPending struct {
 	Remote    string
 	Text      string
 	Files     []string
+	Parts     []string
 	Ready     bool
 	Attempts  int
 	DueAt     time.Time
@@ -163,11 +164,11 @@ type PeerMailPending struct {
 	UpdatedAt time.Time
 }
 
-func encodeFiles(files []string) (string, error) {
-	if files == nil {
+func encodeStrings(ss []string) (string, error) {
+	if ss == nil {
 		return "[]", nil
 	}
-	b, err := json.Marshal(files)
+	b, err := json.Marshal(ss)
 	return string(b), err
 }
 
@@ -177,7 +178,7 @@ func (s *Store) PutPeerMailPending(ctx context.Context, p PeerMailPending, now t
 	if p.Seq == 0 || p.Seq > math.MaxInt64 || p.Peer == "" {
 		return errors.New("store: pending peer mail needs a positive seq and a peer")
 	}
-	files, err := encodeFiles(p.Files)
+	files, err := encodeStrings(p.Files)
 	if err != nil {
 		return err
 	}
@@ -226,10 +227,10 @@ func (s *Store) NextPeerMailPending(ctx context.Context) (PeerMailPending, bool,
 	var p PeerMailPending
 	var seq, dueAt, createdAt, updatedAt int64
 	var incoming, ready int
-	var filesJSON string
-	err := s.db.QueryRowContext(ctx, `SELECT seq, incoming, peer, crew, remote, text, files_json, ready, attempts, due_at, created_at, updated_at
+	var filesJSON, partsJSON string
+	err := s.db.QueryRowContext(ctx, `SELECT seq, incoming, peer, crew, remote, text, files_json, parts_json, ready, attempts, due_at, created_at, updated_at
 		FROM peer_mail_pending ORDER BY due_at, seq LIMIT 1`).
-		Scan(&seq, &incoming, &p.Peer, &p.Crew, &p.Remote, &p.Text, &filesJSON, &ready, &p.Attempts, &dueAt, &createdAt, &updatedAt)
+		Scan(&seq, &incoming, &p.Peer, &p.Crew, &p.Remote, &p.Text, &filesJSON, &partsJSON, &ready, &p.Attempts, &dueAt, &createdAt, &updatedAt)
 	ok, err := found(err)
 	if !ok || err != nil {
 		return PeerMailPending{}, ok, err
@@ -238,6 +239,9 @@ func (s *Store) NextPeerMailPending(ctx context.Context) (PeerMailPending, bool,
 	p.DueAt, p.CreatedAt, p.UpdatedAt = fromMS(dueAt), fromMS(createdAt), fromMS(updatedAt)
 	if json.Unmarshal([]byte(filesJSON), &p.Files) != nil {
 		return PeerMailPending{}, false, errors.New("store: peer mail pending files do not decode")
+	}
+	if json.Unmarshal([]byte(partsJSON), &p.Parts) != nil {
+		p.Parts = nil // cached parts are a cache: a miss renders again
 	}
 	return p, true, nil
 }
@@ -248,13 +252,28 @@ func (s *Store) SavePeerMailPendingBody(ctx context.Context, seq uint64, crew, r
 	if seq == 0 || seq > math.MaxInt64 {
 		return errors.New("store: pending peer mail needs a positive seq")
 	}
-	raw, err := encodeFiles(files)
+	raw, err := encodeStrings(files)
 	if err != nil {
 		return err
 	}
 	_, err = s.db.ExecContext(ctx, `UPDATE peer_mail_pending
 		SET crew = ?, remote = ?, text = ?, files_json = ?, ready = 1, updated_at = ? WHERE seq = ?`,
 		crew, remote, text, raw, ms(now), int64(seq))
+	return err
+}
+
+// SavePeerMailPendingParts caches a pending peer letter's rendered parts so
+// retries send the first rendering, not the current language's.
+func (s *Store) SavePeerMailPendingParts(ctx context.Context, seq uint64, parts []string, now time.Time) error {
+	if seq == 0 || seq > math.MaxInt64 {
+		return errors.New("store: pending peer mail needs a positive seq")
+	}
+	raw, err := encodeStrings(parts)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE peer_mail_pending SET parts_json = ?, updated_at = ? WHERE seq = ?`,
+		raw, ms(now), int64(seq))
 	return err
 }
 

@@ -311,6 +311,12 @@ var migrations = []migration{{
 		) STRICT`,
 		`CREATE INDEX peer_mail_pending_due ON peer_mail_pending (due_at, seq)`,
 	},
+}, {
+	version: 12,
+	name:    "peer mail parts",
+	stmts: []string{
+		`ALTER TABLE peer_mail_pending ADD COLUMN parts_json TEXT NOT NULL DEFAULT '[]'`,
+	},
 }}
 
 // foldTopic is the key configured topic names match and conflict by.
