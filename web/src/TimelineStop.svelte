@@ -3,9 +3,11 @@
   import { formatDuration, type Screen, type Stop, type Translate } from "./api";
   import TerminalPeek from "./TerminalPeek.svelte";
 
-  let { stop, last, tr, reduceMotion, onToggle, bead, live, loadScreen }: {
+  let { stop, last, tr, reduceMotion, onToggle, bead, live, loadScreen, interruptSession }: {
     stop: Stop; last: boolean; tr: Translate; reduceMotion: boolean; onToggle: () => void;
-    bead: string; live: boolean; loadScreen: (bead: string, signal: AbortSignal) => Promise<Screen>;
+    bead: string; live: boolean;
+    loadScreen: (bead: string, signal: AbortSignal) => Promise<Screen>;
+    interruptSession: (bead: string) => Promise<void>;
   } = $props();
   let expanded = $state(false);
   const slideOptions = $derived({ duration: reduceMotion ? 0 : 160 });
@@ -47,7 +49,7 @@
         <strong>{label}</strong><span class="stop-mono">{meta}</span>
       </div>
       {#if hasDetails}<div class="stop-card">{@render details()}</div>{/if}
-      {#if live}<TerminalPeek {bead} {tr} {loadScreen} {onToggle} />{/if}
+      {#if live}<TerminalPeek {bead} {tr} {loadScreen} {interruptSession} {onToggle} />{/if}
     {:else}
       <button type="button" class="stop-toggle" aria-expanded={expanded} onclick={toggle}>
         <span class="stop-line">

@@ -82,7 +82,7 @@
     {#if s.detailID}
       <main class="content" in:fade={viewFade}>
         {#if s.detail}
-          <ParcelDetail detail={s.detail} {tr} loadMedia={s.api.media} loadScreen={s.api.screen} now={s.now} lang={s.lang}
+          <ParcelDetail detail={s.detail} {tr} loadMedia={s.api.media} loadScreen={s.api.screen} interruptSession={s.api.interrupt} now={s.now} lang={s.lang}
             writeBead={s.writeBead} addNote={s.addNote} toggleHold={s.toggleHold} cancelBead={s.cancelBead}
             writing={s.writing} openAsk={s.openAsk} openingAsk={s.openingAsk} openingCardID={s.openingCardID}
             bind:mediaIndex={s.mediaIndex} reduceMotion={reduceMotion.matches} onToggle={() => haptic?.selectionChanged()} />

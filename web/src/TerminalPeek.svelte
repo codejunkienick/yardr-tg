@@ -1,32 +1,88 @@
 <script lang="ts">
-  import type { Screen, Translate } from "./api";
+  import { tick } from "svelte";
+  import { RequestError, type Screen, type Translate } from "./api";
 
-  let { bead, tr, loadScreen, onToggle }: {
+  const pollIntervalMs = 3000;
+  const nearBottomPx = 24;
+
+  let { bead, tr, loadScreen, interruptSession, onToggle }: {
     bead: string;
     tr: Translate;
     loadScreen: (bead: string, signal: AbortSignal) => Promise<Screen>;
+    interruptSession: (bead: string) => Promise<void>;
     onToggle: () => void;
   } = $props();
 
   let open = $state(false);
+  let live = $state(false);
+  let hidden = $state(typeof document !== "undefined" ? document.hidden : false);
   let loading = $state(false);
   let failed = $state(false);
   let screen = $state<Screen>();
+  let screenEl = $state<HTMLPreElement>();
+  let confirmInterrupt = $state(false);
+  let interrupting = $state(false);
+  let interruptStatus = $state("");
   let request: AbortController | undefined;
+  let confirmTimer: ReturnType<typeof setTimeout> | undefined;
+  let statusTimer: ReturnType<typeof setTimeout> | undefined;
   const meta = $derived([screen?.model, screen?.session].filter(Boolean).join(" · "));
 
-  async function fetch() {
+  function clearConfirm() {
+    confirmInterrupt = false;
+    clearTimeout(confirmTimer);
+    confirmTimer = undefined;
+  }
+
+  $effect(() => {
+    const onVisibility = () => {
+      hidden = document.hidden;
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      request?.abort();
+      clearTimeout(confirmTimer);
+      clearTimeout(statusTimer);
+    };
+  });
+
+  $effect(() => {
+    if (!open || !live || hidden) return;
+    const timer = setInterval(() => {
+      if (!loading) void fetchScreen(true);
+    }, pollIntervalMs);
+    return () => clearInterval(timer);
+  });
+
+  async function fetchScreen(silent = false) {
     request?.abort();
     const current = new AbortController();
     request = current;
     loading = true;
-    failed = false;
+    if (!silent) failed = false;
     try {
       const result = await loadScreen(bead, current.signal);
       if (current.signal.aborted) return;
+      const wasNearBottom =
+        !screenEl ||
+        screenEl.scrollHeight - screenEl.scrollTop - screenEl.clientHeight <= nearBottomPx;
+      failed = false;
       screen = result;
-    } catch {
-      if (!current.signal.aborted) {
+      if (wasNearBottom) {
+        await tick();
+        if (!current.signal.aborted && screenEl) {
+          screenEl.scrollTop = screenEl.scrollHeight;
+        }
+      }
+    } catch (err) {
+      if (current.signal.aborted) return;
+      if (err instanceof RequestError && err.status === 404) {
+        live = false;
+        failed = true;
+        screen = undefined;
+        clearConfirm();
+      } else if (!silent || !screen) {
         failed = true;
         screen = undefined;
       }
@@ -38,8 +94,61 @@
   function toggle() {
     open = !open;
     onToggle();
-    if (open) void fetch();
-    else request?.abort();
+    if (open) {
+      void fetchScreen(false);
+    } else {
+      request?.abort();
+      clearConfirm();
+    }
+  }
+
+  function toggleLive() {
+    live = !live;
+    onToggle();
+    if (live && !loading) void fetchScreen(true);
+  }
+
+  async function onInterrupt() {
+    if (interrupting) return;
+    if (!confirmInterrupt) {
+      confirmInterrupt = true;
+      interruptStatus = "";
+      onToggle();
+      clearTimeout(confirmTimer);
+      confirmTimer = setTimeout(() => {
+        confirmInterrupt = false;
+        confirmTimer = undefined;
+      }, 5000);
+      return;
+    }
+    clearConfirm();
+    interrupting = true;
+    onToggle();
+    try {
+      await interruptSession(bead);
+      interruptStatus = tr("mini.peek_interrupted");
+      clearTimeout(statusTimer);
+      statusTimer = setTimeout(() => {
+        interruptStatus = "";
+        statusTimer = undefined;
+      }, 3000);
+      void fetchScreen(true);
+    } catch (err) {
+      if (err instanceof RequestError && err.status === 404) {
+        live = false;
+        failed = true;
+        screen = undefined;
+      } else {
+        interruptStatus = tr("mini.unavailable");
+        clearTimeout(statusTimer);
+        statusTimer = setTimeout(() => {
+          interruptStatus = "";
+          statusTimer = undefined;
+        }, 4000);
+      }
+    } finally {
+      interrupting = false;
+    }
   }
 </script>
 
@@ -53,16 +162,29 @@
     <div class="peek-card">
       <div class="peek-bar">
         <span class="peek-meta">{meta}</span>
-        <button type="button" class="peek-refresh" disabled={loading} onclick={() => { onToggle(); void fetch(); }}>
-          {tr("mini.refresh")}
-        </button>
+        <div class="peek-actions">
+          <button type="button" class="peek-btn" class:live-on={live} aria-pressed={live} onclick={toggleLive}>
+            {tr("mini.peek_live")}
+          </button>
+          <button type="button" class="peek-btn" disabled={loading} onclick={() => { onToggle(); void fetchScreen(false); }}>
+            {tr("mini.refresh")}
+          </button>
+          {#if screen}
+            <button type="button" class="peek-btn" class:interrupt-arm={confirmInterrupt} disabled={interrupting} onclick={onInterrupt}>
+              {tr(confirmInterrupt ? "mini.peek_interrupt_confirm" : "mini.peek_interrupt")}
+            </button>
+          {/if}
+        </div>
       </div>
+      {#if interruptStatus}
+        <div class="peek-status" role="status">{interruptStatus}</div>
+      {/if}
       {#if loading && !screen}
         <div class="peek-status">{tr("mini.loading")}</div>
       {:else if failed}
         <div class="peek-status">{tr("mini.unavailable")}</div>
       {:else if screen}
-        <pre class="peek-screen">{screen.lines}</pre>
+        <pre class="peek-screen" bind:this={screenEl}>{screen.lines}</pre>
       {/if}
     </div>
   {/if}
@@ -123,7 +245,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 6px 8px;
   }
 
   .peek-meta {
@@ -136,19 +259,37 @@
     white-space: nowrap;
   }
 
-  .peek-refresh {
+  .peek-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-left: auto;
+  }
+
+  .peek-btn {
     border: 1px solid var(--border);
     background: var(--surface-2);
     color: var(--text-2);
     border-radius: 6px;
     font: 500 12px var(--sans);
-    min-height: 40px;
-    padding: 6px 12px;
+    min-height: 36px;
+    padding: 5px 10px;
     cursor: pointer;
     flex-shrink: 0;
   }
 
-  .peek-refresh:disabled {
+  .peek-btn.live-on {
+    border-color: var(--run);
+    color: var(--run);
+  }
+
+  .peek-btn.interrupt-arm {
+    border-color: var(--wait);
+    color: var(--wait);
+  }
+
+  .peek-btn:disabled {
     opacity: 0.6;
     cursor: default;
   }

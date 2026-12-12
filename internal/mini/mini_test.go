@@ -874,24 +874,24 @@ func TestMiniScreen(t *testing.T) {
 	s, err := New(Options{Config: &cfg, BotToken: testToken, Yard: y.Client(t, "nick"), Now: func() time.Time { return now }})
 	must0(t, err)
 	hdr := signInitData(now, 0, `{"id":7}`, "")
-	get := func(path, auth string) *httptest.ResponseRecorder {
-		w, r := httptest.NewRecorder(), httptest.NewRequest("GET", path, nil)
+	req := func(method, path, auth string) *httptest.ResponseRecorder {
+		w, r := httptest.NewRecorder(), httptest.NewRequest(method, path, nil)
 		r.Header.Set(initDataHeader, auth)
 		s.ServeHTTP(w, r)
 		return w
 	}
-	if w := get("/mini/api/beads/yt-run/screen", ""); w.Code != 403 {
+	if w := req("GET", "/mini/api/beads/yt-run/screen", ""); w.Code != 403 {
 		t.Fatalf("unauth screen: %d", w.Code)
 	}
-	if w := get("/mini/api/beads/-bad/screen", hdr); w.Code != 400 || y.Len() != 0 {
+	if w := req("GET", "/mini/api/beads/-bad/screen", hdr); w.Code != 400 || y.Len() != 0 {
 		t.Fatalf("bad id: %d yard=%d", w.Code, y.Len())
 	}
 	y.Result("ListSessions", []yard.Session{})
-	if w := get("/mini/api/beads/yt-idle/screen", hdr); w.Code != 404 {
+	if w := req("GET", "/mini/api/beads/yt-idle/screen", hdr); w.Code != 404 {
 		t.Fatalf("idle bead: %d", w.Code)
 	}
 	y.Result("ListSessions", live)
-	w := get("/mini/api/beads/yt-run/screen", hdr)
+	w := req("GET", "/mini/api/beads/yt-run/screen", hdr)
 	var got screenResponse
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil ||
 		got != (screenResponse{Session: "s9", Stage: "review", Model: "muse/spark", Lines: "hi"}) {
@@ -902,6 +902,35 @@ func TestMiniScreen(t *testing.T) {
 	}
 	if ss := y.Called("SessionScreen"); len(ss) != 1 || ss[0].Body["session"] != "s9" {
 		t.Fatalf("screen call: %+v", ss)
+	}
+
+	beforeY := y.Len()
+	for _, tc := range []struct {
+		m, p, a string
+		code    int
+	}{
+		{"POST", "/mini/api/beads/yt-run/interrupt", "", 403},
+		{"POST", "/mini/api/beads/-bad/interrupt", hdr, 400},
+		{"POST", "/mini/api/beads/a%2Fb/interrupt", hdr, 400},
+		{"GET", "/mini/api/beads/yt-run/interrupt", hdr, 404},
+	} {
+		if w := req(tc.m, tc.p, tc.a); w.Code != tc.code {
+			t.Fatalf("%s %s: %d want %d", tc.m, tc.p, w.Code, tc.code)
+		}
+	}
+	y.Result("ListSessions", []yard.Session{{ID: "s1", Bead: "yt-other"}, {ID: "s2", Bead: "yt-run", Stopped: true}})
+	if y.Len() != beforeY || req("POST", "/mini/api/beads/yt-run/interrupt", hdr).Code != 404 || len(y.Called("InterruptSession")) != 0 {
+		t.Fatalf("interrupt guard: yard=%d calls=%+v", y.Len(), y.Called("InterruptSession"))
+	}
+	y.Result("ListSessions", live)
+	y.Refuse("InterruptSession", "not-found")
+	if req("POST", "/mini/api/beads/yt-run/interrupt", hdr).Code != 404 {
+		t.Fatalf("gone session interrupt did not 404")
+	}
+	y.Result("InterruptSession", map[string]bool{"ok": true})
+	w = req("POST", "/mini/api/beads/yt-run/interrupt", hdr)
+	if calls := y.Called("InterruptSession"); w.Code != 200 || !strings.Contains(w.Body.String(), `"session":"s9"`) || len(calls) != 2 || calls[1].Body["session"] != "s9" {
+		t.Fatalf("interrupt 200: %d %s calls=%+v", w.Code, w.Body, calls)
 	}
 }
 

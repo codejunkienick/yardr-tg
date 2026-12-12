@@ -296,6 +296,11 @@ export function miniAPI(initData: string) {
         await request(`/beads/${encodeURIComponent(bead)}/screen`, { signal })
       ).json();
     },
+    async interrupt(bead: string): Promise<void> {
+      await request(`/beads/${encodeURIComponent(bead)}/interrupt`, {
+        method: "POST",
+      });
+    },
     async events(
       onTick: (tick: EventTick) => void,
       signal: AbortSignal,

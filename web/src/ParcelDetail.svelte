@@ -13,6 +13,7 @@
     onToggle,
     loadMedia,
     loadScreen,
+    interruptSession,
     now,
     lang,
     writeBead,
@@ -29,6 +30,7 @@
     detail: Detail; tr: Translate; reduceMotion: boolean; onToggle: () => void;
     loadMedia: (bead: string, hash: string, signal: AbortSignal) => Promise<Blob>;
     loadScreen: (bead: string, signal: AbortSignal) => Promise<Screen>;
+    interruptSession: (bead: string) => Promise<void>;
     mediaIndex: number | undefined;
     now: number;
     lang: string;
@@ -279,7 +281,7 @@
 
 <ol class="timeline">
   {#each stops as stop, index (`${stop.stage}:${stop.attempt}${stop.status === "upcoming" ? ":up" : ""}`)}
-    <TimelineStop {stop} {tr} {reduceMotion} {onToggle} {loadScreen}
+    <TimelineStop {stop} {tr} {reduceMotion} {onToggle} {loadScreen} {interruptSession}
       bead={detail.id} live={detail.working ?? false} last={index === stops.length - 1} />
   {/each}
 </ol>

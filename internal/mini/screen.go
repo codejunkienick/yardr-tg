@@ -24,30 +24,48 @@ type screenResponse struct {
 	Lines   string `json:"lines"`
 }
 
-func (s *Server) handleScreen(w http.ResponseWriter, r *http.Request, id string) {
+func (s *Server) resolveLiveSession(w http.ResponseWriter, r *http.Request, id, op string) (yard.Session, bool) {
 	if !beadIDRE.MatchString(id) {
 		writeError(w, http.StatusBadRequest, "invalid bead id")
-		return
+		return yard.Session{}, false
 	}
 	if s.yard == nil {
 		writeError(w, http.StatusServiceUnavailable, "yard unavailable")
-		return
+		return yard.Session{}, false
 	}
 	sessions, err := s.yard.ListSessions(r.Context(), yard.SessionFilter{Bead: id, Running: true})
 	if err != nil {
-		s.log.Warn("mini: screen sessions read failed", "bead", id, "err", err)
+		s.log.Warn("mini: "+op+" sessions read failed", "bead", id, "err", err)
 		writeError(w, http.StatusServiceUnavailable, "yard unavailable")
-		return
+		return yard.Session{}, false
 	}
-	if len(sessions) == 0 {
-		writeError(w, http.StatusNotFound, "no live session")
-		return
-	}
-	best := sessions[0]
-	for _, sess := range sessions[1:] {
+	var (
+		best  yard.Session
+		found bool
+	)
+	for _, sess := range sessions {
+		if sess.ID == "" || sess.Bead != id || sess.Stopped || sess.EndedAt != nil {
+			continue
+		}
+		if !found {
+			best, found = sess, true
+			continue
+		}
 		if c := sess.StartedAt.Compare(best.StartedAt); c > 0 || (c == 0 && sess.ID > best.ID) {
 			best = sess
 		}
+	}
+	if !found {
+		writeError(w, http.StatusNotFound, "no live session")
+		return yard.Session{}, false
+	}
+	return best, true
+}
+
+func (s *Server) handleScreen(w http.ResponseWriter, r *http.Request, id string) {
+	best, ok := s.resolveLiveSession(w, r, id, "screen")
+	if !ok {
+		return
 	}
 	screen, err := s.yard.SessionScreen(r.Context(), best.ID)
 	if errors.Is(err, yard.ErrNotFound) {
@@ -65,6 +83,24 @@ func (s *Server) handleScreen(w http.ResponseWriter, r *http.Request, id string)
 		Model:   best.Model,
 		Lines:   screenTail(screen, s.botToken),
 	})
+}
+
+func (s *Server) handleInterrupt(w http.ResponseWriter, r *http.Request, id string) {
+	best, ok := s.resolveLiveSession(w, r, id, "interrupt")
+	if !ok {
+		return
+	}
+	err := s.yard.InterruptSession(r.Context(), best.ID)
+	if errors.Is(err, yard.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "no live session")
+		return
+	}
+	if err != nil {
+		s.log.Warn("mini: interrupt failed", "bead", id, "err", err)
+		writeError(w, http.StatusServiceUnavailable, "yard unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "session": best.ID})
 }
 
 // screenTail strips a styled session screen to plain text: ANSI CSI/OSC

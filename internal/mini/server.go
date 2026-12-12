@@ -255,6 +255,9 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, expiresAt t
 			case "cancel":
 				s.handleBeadCancel(w, r, id)
 				return true
+			case "interrupt":
+				s.handleInterrupt(w, r, id)
+				return true
 			}
 		}
 		if id, ok := strings.CutSuffix(rest, "/screen"); ok {
