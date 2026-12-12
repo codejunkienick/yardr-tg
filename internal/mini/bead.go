@@ -367,12 +367,18 @@ func (s *Server) beadAsks(beadID string, view *yard.BeadView, open bool, now tim
 		if !(yard.Card{Topic: view.Topic, Asker: a.Asker}).Matches(s.cardFilter) {
 			continue
 		}
+		loc := cards.LocalizeCard(s.cat, &yard.Card{
+			AskI18n: a.AskI18n,
+			Title:   a.Question,
+			Context: a.Context,
+			Why:     a.Why,
+		})
 		item := beadAskItem{
 			CardID:      cards.AskCardID(beadID, a.Ask),
 			Ask:         a.Ask,
 			Asker:       a.Asker,
-			Question:    a.Question,
-			Why:         strings.TrimSpace(a.Why),
+			Question:    loc.Title,
+			Why:         strings.TrimSpace(loc.Why),
 			Weighty:     len(a.Weight) > 0,
 			WeightLines: safeWeightLines(a.Weight),
 			Since:       a.Since,
@@ -380,10 +386,11 @@ func (s *Server) beadAsks(beadID string, view *yard.BeadView, open bool, now tim
 		if len(a.Options) > 0 {
 			item.Options = make([]askOptionItem, 0, len(a.Options))
 			for i, o := range a.Options {
+				lbl, cons := cards.LocalizeOption(s.cat, o.AskI18n, o.Kind, a.Asker, o.Label, o.Consequence)
 				item.Options = append(item.Options, askOptionItem{
 					Number:      i + 1,
-					Label:       o.Label,
-					Consequence: o.Consequence,
+					Label:       lbl,
+					Consequence: cons,
 					Recommended: a.Recommend == i+1,
 				})
 			}

@@ -66,6 +66,7 @@ type bootstrap struct {
 // Server holds the metadata authorized clients see.
 type Server struct {
 	cfg            *config.Config
+	cat            *i18n.Catalog
 	base           string
 	key            [sha256.Size]byte
 	hasSecret      func(string) bool
@@ -113,6 +114,10 @@ func New(o Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	cat, err := i18n.For(cfg.Language)
+	if err != nil {
+		return nil, err
+	}
 	catalog := make(i18n.Table)
 	for key, value := range catalogs[cfg.Language] {
 		if strings.HasPrefix(key, "mini.") {
@@ -149,6 +154,7 @@ func New(o Options) (*Server, error) {
 	}
 	return &Server{
 		cfg:            cfg,
+		cat:            cat,
 		base:           base,
 		key:            deriveKey(o.BotToken),
 		hasSecret:      hasSecret,

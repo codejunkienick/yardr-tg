@@ -131,6 +131,7 @@ type BeadNote struct {
 
 // BeadAsk is one ask on a bead.
 type BeadAsk struct {
+	AskI18n
 	Default     []int           `json:"default,omitempty"`
 	DefaultAt   *time.Time      `json:"default_at,omitempty"`
 	ByDefault   bool            `json:"by_default,omitempty"`

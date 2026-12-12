@@ -232,11 +232,11 @@ func TestMiniHome(t *testing.T) {
 		{ID: "ask:yt-ask:10", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-ask", Ask: 10, Since: t30},
 		{ID: "ask:yt-ask:14", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-ask", Ask: 14, Since: t30.Add(time.Minute)},
 		{ID: "ask:yt-bl-ask:11", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-bl-ask", Ask: 11, Since: t10},
-		{ID: "ask:yt-default:12", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-default", Since: t30, Default: []int{1}, DefaultAt: &deadline},
+		{ID: "ask:yt-default:12", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-default", Title: "EN card", AskI18n: yard.AskI18n{I18nKey: "ask.stage.moves", I18nParams: map[string]any{"bead": "yt-default", "title": "Fix", "asking_stage": "new"}}, Since: t30, Default: []int{1}, DefaultAt: &deadline},
 		{ID: "ask:yt-ask:13", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-ask", Since: t30.Add(-time.Minute), Default: []int{1}, DefaultAt: &deadline},
 	})
 
-	cfg := config.Config{Yard: "example", Language: "en", Bot: config.Bot{UserID: 7},
+	cfg := config.Config{Yard: "example", Language: "ru", Bot: config.Bot{UserID: 7},
 		Mini: config.Mini{Enabled: true, MaxAgeSeconds: 3600}}
 	s, err := New(Options{Config: &cfg, BotToken: testToken, Yard: y.Client(t, "nick"), Now: func() time.Time { return now }})
 	must0(t, err)
@@ -268,7 +268,7 @@ func TestMiniHome(t *testing.T) {
 	for _, id := range []string{"yt-default", "yt-extra", "yt-parked"} {
 		p := byID[id]
 		if p.State != "idle" || !p.Filters.YourTurn || p.OpenAsk ||
-			(id == "yt-default" && (p.DefaultAt == nil || !p.DefaultAt.Equal(deadline))) ||
+			(id == "yt-default" && (p.DefaultAt == nil || !p.DefaultAt.Equal(deadline) || p.Title != "Этап new задаёт вопрос перед продолжением — yt-default: Fix")) ||
 			(id != "yt-default" && !p.ParkedMove) {
 			t.Errorf("quiet your-turn parcel %s: %+v", id, p)
 		}
@@ -343,7 +343,7 @@ func TestMiniLines(t *testing.T) {
 		}}}},
 	}}
 	cards := []yard.Card{{ID: "ask:yt-run:7", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-run", Ask: 7}}
-	got := buildHome("example", board, cards, nil, nil, config.CardFilter{})
+	got := buildHome("example", board, cards, nil, nil, config.CardFilter{}, nil)
 	byDepot := map[string]depotLine{}
 	for _, l := range got.Lines {
 		byDepot[l.Depot] = l
@@ -431,7 +431,7 @@ func TestMiniETAOrder(t *testing.T) {
 		{Bead: "yt-a", Platform: "new", Expected: "~9m"},
 		{Bead: "yt-gone", Platform: "new", Expected: "~1m"},
 	}}
-	got := buildHome("y", board, nil, nil, arrivals, config.CardFilter{})
+	got := buildHome("y", board, nil, nil, arrivals, config.CardFilter{}, nil)
 	if len(got.Parcels) != 2 || got.Parcels[0].ID != "yt-a" || got.Parcels[1].ID != "yt-b" {
 		t.Fatalf("attention order kept: %+v", got.Parcels)
 	}
@@ -440,7 +440,7 @@ func TestMiniETAOrder(t *testing.T) {
 		b.ETARank == nil || *b.ETARank != 0 || b.Expected != "~2m" {
 		t.Fatalf("eta attach: %+v %+v", a, b)
 	}
-	plain := buildHome("y", board, nil, nil, nil, config.CardFilter{})
+	plain := buildHome("y", board, nil, nil, nil, config.CardFilter{}, nil)
 	if plain.Parcels[0].ETARank != nil || plain.Parcels[1].ETARank != nil {
 		t.Fatalf("nil arrivals must omit eta_rank: %+v", plain.Parcels)
 	}

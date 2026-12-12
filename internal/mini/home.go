@@ -9,7 +9,9 @@ import (
 	"sync"
 	"time"
 
+	"yardr-tg/internal/cards"
 	"yardr-tg/internal/config"
+	"yardr-tg/internal/i18n"
 	"yardr-tg/internal/yard"
 )
 
@@ -146,13 +148,13 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("mini: limits read failed", "err", limitsErr)
 		limits = nil
 	}
-	resp := buildHome(s.yardName, board, openCards, waiting, arrivals, s.cardFilter)
+	resp := buildHome(s.yardName, board, openCards, waiting, arrivals, s.cardFilter, s.cat)
 	resp.Quota = buildQuota(limits)
 	resp.MovesUnavailable = waitingErr != nil
 	writeJSONWithETag(w, r, resp)
 }
 
-func buildHome(yardName string, board *yard.FlowsBoard, openCards []yard.Card, waiting []yard.WaitingBead, arrivals *yard.ArrivalBoard, filter config.CardFilter) homeResponse {
+func buildHome(yardName string, board *yard.FlowsBoard, openCards []yard.Card, waiting []yard.WaitingBead, arrivals *yard.ArrivalBoard, filter config.CardFilter, cat *i18n.Catalog) homeResponse {
 	asksByBead := map[string]yard.Card{}
 	askCounts := map[string]int{}
 	defaultsByBead := map[string]yard.Card{}
@@ -291,7 +293,7 @@ func buildHome(yardName string, board *yard.FlowsBoard, openCards []yard.Card, w
 			}
 			title := c.BeadTitle
 			if title == "" {
-				title = c.Title
+				title = cards.LocalizeCard(cat, &c).Title
 			}
 			add(depot, c.Stage, stageDots{Total: 1}, yard.FlowBead{Bead: beadID, Title: title})
 		}

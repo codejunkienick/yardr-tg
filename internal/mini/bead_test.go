@@ -89,9 +89,10 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 			{Ask: 41, To: "alice", Asker: "reviewer", Question: "Alice only?", State: yard.CardOpen, Since: t1},
 			{Ask: 43, To: "nick", Asker: "reviewer", Question: "Put aside?", State: "put aside", Since: t2},
 			{Ask: 44, To: "nick", Asker: "other-bot", Question: "Filtered?", State: yard.CardOpen, Since: t2},
-			{Ask: 47, To: "nick", Asker: "reviewer", Question: "Auto?", State: yard.CardOpen, Since: t1, Default: []int{1}, DefaultAt: &t3,
-				Options: []yard.AskOption{{Label: "Keep"}}, Weight: []yard.AskWeight{{Class: "code", Line: "brings a program the yard will run: follow-on-argv-secret"}}},
-			{Ask: 46, To: "nick", Asker: "reviewer", Question: "Second?", State: yard.CardOpen, Since: t3.Add(time.Minute)},
+			{AskI18n: yard.AskI18n{I18nKey: "ask.unknown"}, Ask: 47, To: "nick", Asker: "reviewer", Question: "Auto?", Why: "EN why", State: yard.CardOpen, Since: t1, Default: []int{1}, DefaultAt: &t3,
+				Options: []yard.AskOption{{Label: "Keep", AskI18n: yard.AskI18n{I18nKey: "opt.unknown"}}}, Weight: []yard.AskWeight{{Class: "code", Line: "brings a program the yard will run: follow-on-argv-secret"}}},
+			{AskI18n: yard.AskI18n{I18nKey: "ask.stage.moves", I18nParams: map[string]any{"bead": "yt-loop", "title": "Fix", "asking_stage": "new"}}, Ask: 46, To: "nick", Asker: "reviewer", Question: "EN q", Why: "EN why", State: yard.CardOpen, Since: t3.Add(time.Minute),
+				Options: []yard.AskOption{{Label: "EN l", Consequence: "EN c", AskI18n: yard.AskI18n{I18nKey: "ask.stage.moves.option.answer", I18nParams: map[string]any{"destination": "new"}}}, {Label: "You decide", Consequence: "leave to reviewer", Kind: "you_decide"}}},
 			{Ask: 42, To: "nick", Asker: "reviewer", Question: "Ship it?", State: yard.CardOpen, Since: t3,
 				Options:   []yard.AskOption{{Label: "SQLite", Consequence: "one file", Kind: "choice"}, {Label: "Postgres", Consequence: "a server"}},
 				Recommend: 1, Why: "fewer moving parts",
@@ -107,7 +108,7 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 				Concealed: &concealed, Given: []string{"given-secret-val"},
 				Run:   &yard.RunAsked{Argv: []string{"cmd", "run-argv-secret"}, Command: "cmd"},
 				Setup: &yard.SetupAsked{Pack: "setup-pack-secret", Account: []string{"acct-secret"}}},
-			{Ask: 45, To: "nick", Asker: "reviewer", State: "answered", ByDefault: true, AnsweredAt: &t3},
+			{AskI18n: yard.AskI18n{I18nKey: "ask.stage.moves", I18nParams: map[string]any{"bead": "yt-loop"}}, Ask: 45, To: "nick", Asker: "reviewer", Question: "EN q", Why: "EN why", State: "answered", ByDefault: true, AnsweredAt: &t3, Options: []yard.AskOption{{Label: "EN l", Consequence: "EN c", AskI18n: yard.AskI18n{I18nKey: "ask.stage.moves.option.answer"}}}},
 		},
 	})
 	y.Result("GetBead", bead)
@@ -120,7 +121,7 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 	var logBuf bytes.Buffer
 	resurf := &fakeResurfacer{}
 	clock := now
-	cfg := config.Config{Yard: "example", Language: "en", Bot: config.Bot{UserID: 7},
+	cfg := config.Config{Yard: "example", Language: "ru", Bot: config.Bot{UserID: 7},
 		Yardr: config.Yardr{CardFilter: config.CardFilter{CardsExcludeAskers: []string{"other-bot"}}},
 		Mini:  config.Mini{Enabled: true, LocalReadURL: local.URL, MaxAgeSeconds: 3600}}
 	s, err := New(Options{Config: &cfg, BotToken: testToken, Yard: y.Client(t, "nick"), Cards: resurf,
@@ -176,6 +177,12 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 				!got.Asks[0].Weighty || !slices.Equal(got.Asks[0].WeightLines, wantWeights) || got.Asks[1].Weighty ||
 				!got.Asks[2].Weighty || !slices.Equal(got.Asks[2].WeightLines, []string{"brings a program the yard will run"}) {
 				t.Fatalf("ask projection=%+v follow=%+v", got.Asks[0], got.Asks[2])
+			}
+			wantRUOpts := []askOptionItem{{Number: 1, Label: "EN l", Consequence: "Ответить: задача вернётся на этап new и продолжится с вашим ответом."}, {Number: 2, Label: "Решайте сами", Consequence: "оставить решение за reviewer"}}
+			if got.Asks[1].Question != "Этап new задаёт вопрос перед продолжением — yt-loop: Fix" || got.Asks[1].Why != "Это ответ на вопрос этапа new; задача продолжит движение оттуда." || !slices.Equal(got.Asks[1].Options, wantRUOpts) ||
+				got.Asks[2].Question != "Auto?" || got.Asks[2].Why != "EN why" || !slices.Equal(got.Asks[2].Options, []askOptionItem{{Number: 1, Label: "Keep"}}) ||
+				got.Asks[3].Question != "EN q" || got.Asks[3].Why != "EN why" || !slices.Equal(got.Asks[3].Options, []askOptionItem{{Number: 1, Label: "EN l", Consequence: "EN c"}}) {
+				t.Fatalf("ask localization=%+v", got.Asks[1:])
 			}
 			for _, leaked := range []string{"secret-setting-val", "run settings?", "SECRET_API_KEY", "raw-paste-token", "given-secret-val", "run-argv-secret", "setup-pack-secret", "acct-secret", "follow-on-argv-secret", "duplicate-secret", "unknown-weight-secret"} {
 				if strings.Contains(w.Body.String(), leaked) {
@@ -370,7 +377,7 @@ func TestMiniScreen(t *testing.T) {
 	y := testutil.NewYard(t)
 	y.Result("ListSessions", live)
 	y.Result("SessionScreen", map[string]string{"screen": "\x1b[32mhi\x1b[0m"})
-	cfg := config.Config{Yard: "example", Language: "en", Bot: config.Bot{UserID: 7}, Mini: config.Mini{Enabled: true, MaxAgeSeconds: 3600}}
+	cfg := config.Config{Yard: "example", Language: "ru", Bot: config.Bot{UserID: 7}, Mini: config.Mini{Enabled: true, MaxAgeSeconds: 3600}}
 	s, err := New(Options{Config: &cfg, BotToken: testToken, Yard: y.Client(t, "nick"), Now: func() time.Time { return now }})
 	must0(t, err)
 	hdr := signInitData(now, 0, `{"id":7}`, "")
