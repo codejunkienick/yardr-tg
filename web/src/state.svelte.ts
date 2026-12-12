@@ -73,6 +73,7 @@ export class MiniState {
   detailIssue = $state<Issue>();
   mediaIndex = $state<number>();
   mediaCompare = $state<[number, number]>();
+  linesBacklog = $state<Record<string, boolean>>({});
   openingCardID = $state("");
   writing = $state(false);
   now = $state(Date.now());
@@ -536,7 +537,13 @@ export class MiniState {
 
   async #handleWriteError(id: string, err: unknown) {
     haptic?.notificationOccurred("error");
-    if (err instanceof RequestError && err.status === 409) {
+    if (err instanceof RequestError && err.expired) {
+      // initData was refused: surface the expired banner on the live view.
+      // The write is dead; never replay it or refresh around it.
+      this.#markExpired();
+      if (this.detailID) this.detailIssue = "expired";
+      else this.homeIssue = "expired";
+    } else if (err instanceof RequestError && err.status === 409) {
       this.showToast(this.tr("mini.stale_revision"));
       void this.loadHome();
       if (this.detailID === id) await this.#loadDetail(id, true);
@@ -557,9 +564,14 @@ export class MiniState {
       );
       haptic?.notificationOccurred("success");
       webApp?.close();
-    } catch {
+    } catch (err) {
       haptic?.notificationOccurred("error");
-      this.showToast(this.tr("mini.open_ask_failed"));
+      if (err instanceof RequestError && err.expired) {
+        this.#markExpired();
+        this.detailIssue = "expired";
+      } else {
+        this.showToast(this.tr("mini.open_ask_failed"));
+      }
     } finally {
       this.openingCardID = "";
     }

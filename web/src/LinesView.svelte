@@ -19,10 +19,19 @@
     fadeDuration: number;
     tr: Translate;
     openDetail: (id: string) => void;
+    expanded: Record<string, boolean>;
   }
 
-  let { home, now, lang, error, fadeDuration, tr, openDetail }: Props = $props();
-  let expanded = $state<Record<string, boolean>>({});
+  let {
+    home,
+    now,
+    lang,
+    error,
+    fadeDuration,
+    tr,
+    openDetail,
+    expanded = $bindable({}),
+  }: Props = $props();
   let quotaManual = $state<boolean | null>(null);
   const lines = $derived(home?.lines ?? []);
   const quota = $derived(home?.quota ?? []);

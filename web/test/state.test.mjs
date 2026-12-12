@@ -8,6 +8,7 @@ describe("mini back stack and toasts", () => {
 
   before(async () => {
     globalThis.window ??= {};
+    globalThis.window.location ??= { pathname: "/mini", search: "" };
     vite = await createServer({
       root: new URL("..", import.meta.url).pathname,
       logLevel: "silent",
@@ -60,5 +61,52 @@ describe("mini back stack and toasts", () => {
     assert.equal(s.toast, "note added");
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(s.toast, "");
+  });
+
+  function forbiddenFetch(calls) {
+    return async () => {
+      calls.count++;
+      return new Response(JSON.stringify({ error: "forbidden" }), {
+        status: 403,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+  }
+
+  test("a 403 write surfaces the expired banner without replaying the POST", async () => {
+    const calls = { count: 0 };
+    globalThis.fetch = forbiddenFetch(calls);
+    const s = new state.MiniState();
+    s.detailID = "b1";
+    s.detail = { id: "b1", revision: "r1" };
+    await s.writeBead({ kind: "advance", label: "Go", to: "next" }, "", "r1");
+    assert.equal(s.detailIssue, "expired");
+    assert.equal(s.issue, "expired");
+    assert.equal(s.writing, false);
+    assert.equal(calls.count, 1);
+  });
+
+  test("a 403 open-ask surfaces the expired banner without replaying the POST", async () => {
+    const calls = { count: 0 };
+    globalThis.fetch = forbiddenFetch(calls);
+    const s = new state.MiniState();
+    s.detailID = "b1";
+    s.detail = { id: "b1", revision: "r1" };
+    await s.openAsk("c1");
+    assert.equal(s.detailIssue, "expired");
+    assert.equal(s.issue, "expired");
+    assert.equal(s.openingAsk, false);
+    assert.equal(calls.count, 1);
+  });
+
+  test("goBack keeps LinesView backlog folds", () => {
+    const s = new state.MiniState();
+    assert.deepEqual(s.linesBacklog, {});
+    s.linesBacklog = { depot: true };
+    s.detailID = "b1";
+    s.detail = { id: "b1", revision: "r1" };
+    s.goBack();
+    assert.equal(s.detailID, "");
+    assert.deepEqual(s.linesBacklog, { depot: true });
   });
 });

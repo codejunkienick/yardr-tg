@@ -245,10 +245,11 @@ function apiBase(): string {
 }
 
 export function miniAPI(initData: string) {
-  async function request(
+  async function request<T>(
     path: string,
     options: RequestInit = {},
-  ): Promise<Response> {
+    read: (response: Response) => Promise<T>,
+  ): Promise<T> {
     const headers = new Headers(options.headers);
     headers.set("X-Telegram-Init-Data", initData);
     const retryable = (options.method ?? "GET") === "GET";
@@ -265,8 +266,18 @@ export function miniAPI(initData: string) {
           signal,
           redirect: "error",
         });
-        if (response.ok) return response;
-        error = new RequestError(response.status);
+        if (!response.ok) {
+          error = new RequestError(response.status);
+        } else {
+          // A drop after the headers surfaces as a body-read failure: read
+          // inside the retry loop so GET retries once and POSTs fail as 0.
+          try {
+            return await read(response);
+          } catch (err) {
+            if (options.signal?.aborted) throw err;
+            error = new RequestError(0);
+          }
+        }
       } catch (err) {
         if (options.signal?.aborted) throw err;
         error = new RequestError(0);
@@ -278,29 +289,32 @@ export function miniAPI(initData: string) {
 
   return {
     async json<T>(path: string, options?: RequestInit): Promise<T> {
-      return (await request(path, options)).json();
+      return request(path, options, (response) => response.json());
     },
     async media(
       bead: string,
       hash: string,
       signal: AbortSignal,
     ): Promise<Blob> {
-      return (
-        await request(
-          `/media/${encodeURIComponent(bead)}/${encodeURIComponent(hash)}`,
-          { signal },
-        )
-      ).blob();
+      return request(
+        `/media/${encodeURIComponent(bead)}/${encodeURIComponent(hash)}`,
+        { signal },
+        (response) => response.blob(),
+      );
     },
     async screen(bead: string, signal: AbortSignal): Promise<Screen> {
-      return (
-        await request(`/beads/${encodeURIComponent(bead)}/screen`, { signal })
-      ).json();
+      return request(
+        `/beads/${encodeURIComponent(bead)}/screen`,
+        { signal },
+        (response) => response.json(),
+      );
     },
     async interrupt(bead: string): Promise<void> {
-      await request(`/beads/${encodeURIComponent(bead)}/interrupt`, {
-        method: "POST",
-      });
+      await request(
+        `/beads/${encodeURIComponent(bead)}/interrupt`,
+        { method: "POST" },
+        () => Promise.resolve(),
+      );
     },
     async events(
       onTick: (tick: EventTick) => void,

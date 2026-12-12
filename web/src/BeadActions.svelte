@@ -35,7 +35,7 @@
 
   // A refresh that changes the revision or offered actions invalidates any open review panel.
   const stateKey = $derived(
-    `${revision}|${hold ? 1 : 0}|${canRelease ? 1 : 0}|${moves.map((m) => `${m.kind}:${m.outcome ?? ""}:${m.to}:${m.terminal ? 1 : 0}`).join("|")}`,
+    `${revision}|${hold ? 1 : 0}|${canRelease ? 1 : 0}|${moves.map((m) => `${m.kind}:${m.outcome ?? ""}:${m.to}:${m.note_required ? 1 : 0}:${m.terminal ? 1 : 0}:${m.label}`).join("|")}`,
   );
   $effect(() => {
     stateKey;

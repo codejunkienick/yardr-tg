@@ -95,7 +95,7 @@
         selectFilter={s.selectFilter} selectSort={s.selectSort} openDetail={s.openDetail}
         fadeDuration={viewFade.duration} error={!!s.homeIssue} />
     {:else}
-      <LinesView home={s.home} now={s.now} lang={s.lang} {tr} openDetail={s.openDetail} fadeDuration={viewFade.duration} error={!!s.homeIssue} />
+      <LinesView home={s.home} now={s.now} lang={s.lang} {tr} openDetail={s.openDetail} fadeDuration={viewFade.duration} error={!!s.homeIssue} bind:expanded={s.linesBacklog} />
     {/if}
 
     {#if s.toast}
