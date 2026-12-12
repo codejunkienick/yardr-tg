@@ -109,4 +109,29 @@ describe("mini back stack and toasts", () => {
     assert.equal(s.detailID, "");
     assert.deepEqual(s.linesBacklog, { depot: true });
   });
+
+  test("openDetail pushes parent onto back-stack and goBack unwinds to parent then list", async () => {
+    globalThis.fetch = async (url) => {
+      const id = decodeURIComponent(String(url).split("/").pop() ?? "");
+      return new Response(
+        JSON.stringify({ id, title: id, state: "idle", asks: [], stops: [] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+    const s = new state.MiniState();
+    await s.openDetail("epic-1");
+    assert.equal(s.detailID, "epic-1");
+    assert.deepEqual(s.detailStack, []);
+    await s.openDetail("child-1");
+    assert.equal(s.detailID, "child-1");
+    assert.deepEqual(s.detailStack, ["epic-1"]);
+    assert.equal(s.backLabel, "epic-1");
+    s.goBack();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(s.detailID, "epic-1");
+    assert.deepEqual(s.detailStack, []);
+    s.goBack();
+    assert.equal(s.detailID, "");
+    assert.equal(s.detail, undefined);
+  });
 });

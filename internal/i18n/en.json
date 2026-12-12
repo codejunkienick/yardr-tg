@@ -215,6 +215,8 @@
  "mini.attempt": "{stage} (attempt {n})",
  "mini.back_lines": "Lines",
  "mini.back_parcels": "Parcels",
+ "mini.children_heading": "Sub-beads",
+ "mini.children_progress": "{done}/{total} done",
  "mini.chip.held": "held",
  "mini.chip.in_transit": "in transit",
  "mini.chip.moving": "moving",

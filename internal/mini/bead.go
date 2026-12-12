@@ -64,22 +64,24 @@ type localHistory struct {
 type beadDetailResponse struct {
 	beadActions
 	beadChanges
-	ID       string         `json:"id"`
-	Title    string         `json:"title"`
-	Depot    string         `json:"depot,omitempty"`
-	Stage    string         `json:"stage"`
-	Status   string         `json:"status"`
-	Revision string         `json:"revision,omitempty"`
-	Hold     bool           `json:"hold,omitempty"`
-	HeldBy   string         `json:"held_by,omitempty"`
-	Working  bool           `json:"working,omitempty"`
-	State    string         `json:"state"`
-	ETA      string         `json:"eta,omitempty"`
-	Late     string         `json:"late,omitempty"`
-	Fallback bool           `json:"fallback,omitempty"`
-	Asks     []beadAskItem  `json:"asks"`
-	Stops    []timelineStop `json:"stops"`
-	Media    []mediaItem    `json:"media"`
+	ID           string         `json:"id"`
+	Title        string         `json:"title"`
+	Depot        string         `json:"depot,omitempty"`
+	Stage        string         `json:"stage"`
+	Status       string         `json:"status"`
+	Revision     string         `json:"revision,omitempty"`
+	Hold         bool           `json:"hold,omitempty"`
+	HeldBy       string         `json:"held_by,omitempty"`
+	Working      bool           `json:"working,omitempty"`
+	State        string         `json:"state"`
+	ETA          string         `json:"eta,omitempty"`
+	Late         string         `json:"late,omitempty"`
+	Fallback     bool           `json:"fallback,omitempty"`
+	Asks         []beadAskItem  `json:"asks"`
+	Stops        []timelineStop `json:"stops"`
+	Media        []mediaItem    `json:"media"`
+	Children     []relatedBead  `json:"children,omitempty"`
+	ChildSummary *childSummary  `json:"child_summary,omitempty"`
 }
 
 type askOptionItem struct {
@@ -126,11 +128,13 @@ func (s *Server) handleBead(w http.ResponseWriter, r *http.Request, id string) {
 		movesErr      error
 		depot         *yard.Depot
 		depotErr      error
+		children      []relatedBead
+		childSum      *childSummary
 		idWG          sync.WaitGroup
 		auxWG         sync.WaitGroup
 	)
-	// Bead identity first: Links and BeadMoves fly alongside but join
-	// later, so the depot read starts once the bead is known instead of
+	// Bead identity first: Links, BeadMoves and child beads fly alongside but
+	// join later, so the depot read starts once the bead is known instead of
 	// waiting them out.
 	idWG.Add(2)
 	go func() {
@@ -144,7 +148,7 @@ func (s *Server) handleBead(w http.ResponseWriter, r *http.Request, id string) {
 		defer idWG.Done()
 		local, localNotFound = s.fetchLocalBead(p1Ctx, id)
 	}()
-	auxWG.Add(2)
+	auxWG.Add(3)
 	go func() {
 		defer auxWG.Done()
 		links, _ = s.yard.Links(p1Ctx, id)
@@ -152,6 +156,10 @@ func (s *Server) handleBead(w http.ResponseWriter, r *http.Request, id string) {
 	go func() {
 		defer auxWG.Done()
 		movesRow, movesErr = s.yard.BeadMoves(p1Ctx, id)
+	}()
+	go func() {
+		defer auxWG.Done()
+		children, childSum = s.fetchBeadChildren(p1Ctx, id)
 	}()
 	defer auxWG.Wait()
 	idWG.Wait()
@@ -278,30 +286,32 @@ func (s *Server) handleBead(w http.ResponseWriter, r *http.Request, id string) {
 	var actions beadActions
 	var changes beadChanges
 	revision := bead.Revision
+	auxWG.Wait()
 	if viewErr == nil && view != nil && view.ID == id && bead.ID == id {
-		auxWG.Wait()
 		actions, revision = beadActionsFromRow(bead, movesRow, movesErr)
 		changes = s.beadChangesResolved(ctx, id, links, notes, depot, depotErr)
 	}
 	writeJSONWithETag(w, r, beadDetailResponse{
-		beadActions: actions,
-		beadChanges: changes,
-		ID:          bead.ID,
-		Title:       bead.Title,
-		Depot:       depotName,
-		Stage:       bead.Stage,
-		Status:      bead.Status,
-		Revision:    revision,
-		Hold:        bead.Hold,
-		HeldBy:      bead.HeldBy,
-		Working:     working,
-		State:       state,
-		ETA:         etaLine,
-		Late:        lateLine,
-		Fallback:    fallback,
-		Asks:        asks,
-		Stops:       stops,
-		Media:       beadMedia(attachments),
+		beadActions:  actions,
+		beadChanges:  changes,
+		ID:           bead.ID,
+		Title:        bead.Title,
+		Depot:        depotName,
+		Stage:        bead.Stage,
+		Status:       bead.Status,
+		Revision:     revision,
+		Hold:         bead.Hold,
+		HeldBy:       bead.HeldBy,
+		Working:      working,
+		State:        state,
+		ETA:          etaLine,
+		Late:         lateLine,
+		Fallback:     fallback,
+		Asks:         asks,
+		Stops:        stops,
+		Media:        beadMedia(attachments),
+		Children:     children,
+		ChildSummary: childSum,
 	})
 }
 

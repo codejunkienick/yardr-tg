@@ -68,6 +68,7 @@ export class MiniState {
   homeIssue = $state<Issue>();
   detail = $state<Detail>();
   detailID = $state("");
+  detailStack = $state<string[]>([]);
   detailLoading = $state(false);
   detailUpdatedAt = $state<number>();
   detailIssue = $state<Issue>();
@@ -130,7 +131,8 @@ export class MiniState {
     this.tr(this.tab === "parcels" ? "mini.parcels" : "mini.lines"),
   );
   backLabel = $derived(
-    this.tr(this.tab === "lines" ? "mini.back_lines" : "mini.back_parcels"),
+    this.detailStack.at(-1) ||
+      this.tr(this.tab === "lines" ? "mini.back_lines" : "mini.back_parcels"),
   );
   issue = $derived(this.detailID ? this.detailIssue : this.homeIssue);
   hasContent = $derived(Boolean(this.detailID ? this.detail : this.home));
@@ -362,6 +364,12 @@ export class MiniState {
     } else if (this.mediaIndex !== undefined) {
       this.mediaIndex = undefined;
     } else if (this.detailID) {
+      if (this.detailStack.length > 0) {
+        const prev = this.detailStack[this.detailStack.length - 1];
+        this.detailStack = this.detailStack.slice(0, -1);
+        void this.#loadDetail(prev, false);
+        return;
+      }
       clearTimeout(this.#detailRefreshTimer);
       this.#detailRefreshTimer = undefined;
       this.#detailRefreshDeadline = 0;
@@ -481,7 +489,10 @@ export class MiniState {
 
   openDetail = (id: string) => {
     haptic?.selectionChanged();
-    return this.#loadDetail(id, false);
+    if (this.detailID && this.detailID !== id) {
+      this.detailStack = [...this.detailStack, this.detailID];
+    }
+    return this.#loadDetail(id, this.detailID === id);
   };
 
   retry = () => {

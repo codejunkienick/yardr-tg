@@ -146,6 +146,19 @@ export interface BeadGate {
   exact_head: boolean;
 }
 
+export interface RelatedBead {
+  id: string;
+  title: string;
+  stage: string;
+  status: string;
+  state: Tone | "closed";
+}
+
+export interface ChildSummary {
+  done_count: number;
+  total_count: number;
+}
+
 export interface Detail {
   id: string;
   title: string;
@@ -170,6 +183,8 @@ export interface Detail {
   gate?: BeadGate;
   stops: Stop[] | null;
   media?: MediaItem[];
+  children?: RelatedBead[];
+  child_summary?: ChildSummary;
 }
 
 export interface Screen {

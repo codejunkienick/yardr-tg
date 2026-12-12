@@ -24,6 +24,7 @@
     openAsk,
     openingAsk,
     openingCardID = "",
+    openDetail,
     simple = false,
     mediaIndex = $bindable(),
     mediaCompare = $bindable(),
@@ -44,6 +45,7 @@
     openAsk: (cardID: string) => void;
     openingAsk: boolean;
     openingCardID?: string;
+    openDetail: (id: string) => void;
     simple?: boolean;
   } = $props();
 
@@ -131,6 +133,11 @@
   const hasChangeCard = $derived(Boolean(
     gateState || detail.commits?.length || detail.diff_stat || outboundLinks.length,
   ));
+  const children = $derived(detail.children ?? []);
+  const childDone = $derived(
+    detail.child_summary?.done_count ?? children.filter((c) => c.status === "closed").length,
+  );
+  const childTotal = $derived(detail.child_summary?.total_count ?? children.length);
 </script>
 
 {#snippet askPreview(item: BeadAsk)}
@@ -230,6 +237,32 @@
     </button>
   </div>
 {/each}
+
+{#if children.length}
+  <section class="children-card" aria-label={tr("mini.children_heading")}>
+    <div class="children-head">
+      <h3>{tr("mini.children_heading")}</h3>
+      <span class="children-progress">{tr("mini.children_progress", { done: childDone, total: childTotal })}</span>
+    </div>
+    <ul class="child-list">
+      {#each children as child (child.id)}
+        <li>
+          <button type="button" class="child-row" class:child-done={child.status === "closed"} onclick={() => openDetail(child.id)}>
+            <StatusDot tone={child.state} />
+            <span class="child-main">
+              <span class="child-top">
+                <code class="child-id">{child.id}</code>
+                {#if child.stage}<span class="child-stage">{child.stage}</span>{/if}
+              </span>
+              <span class="child-title">{child.title || child.id}</span>
+            </span>
+            <span class="child-chevron" aria-hidden="true">›</span>
+          </button>
+        </li>
+      {/each}
+    </ul>
+  </section>
+{/if}
 
 {#if hasChangeCard}
   <section class="change-card" aria-label={tr("mini.diff_summary")}>
@@ -481,7 +514,7 @@
     margin-bottom: 3px;
   }
 
-  .quiet-ask, .change-card {
+  .quiet-ask, .change-card, .children-card {
     min-width: 0;
     padding: 10px 12px;
     border: 1px solid var(--border-dim);
@@ -568,6 +601,99 @@
     border-color: rgba(211, 96, 47, 0.55);
     background: rgba(211, 96, 47, 0.16);
     color: var(--wait-text);
+  }
+
+  .children-card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .children-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .children-head h3 {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .children-progress {
+    font: 500 11px var(--mono);
+    color: var(--text-2);
+  }
+
+  .child-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .child-row {
+    width: 100%;
+    min-height: 42px;
+    padding: 7px 9px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface-2);
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .child-row.child-done {
+    opacity: 0.72;
+  }
+
+  .child-main {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .child-top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .child-id {
+    font: 500 11px var(--mono);
+    color: var(--text-2);
+    white-space: nowrap;
+  }
+
+  .child-stage {
+    font: 500 10.5px var(--mono);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .child-title {
+    font: 550 12.5px/1.3 var(--sans);
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .child-chevron {
+    color: var(--muted);
+    font-size: 15px;
+    flex-shrink: 0;
   }
 
   .change-card {

@@ -215,6 +215,8 @@
  "mini.attempt": "{stage} (попытка {n})",
  "mini.back_lines": "Линии",
  "mini.back_parcels": "Посылки",
+ "mini.children_heading": "Подзадачи",
+ "mini.children_progress": "{done}/{total} готово",
  "mini.chip.held": "на паузе",
  "mini.chip.in_transit": "в пути",
  "mini.chip.moving": "в работе",
