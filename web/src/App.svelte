@@ -71,7 +71,7 @@
       <main class="content" in:fade={viewFade}>
         {#if s.detail}
           <ParcelDetail detail={s.detail} {tr} loadMedia={s.api.media} loadScreen={s.api.screen} now={s.now} lang={s.lang}
-            writeBead={s.writeBead} writing={s.writing} openAsk={s.openAsk} openingAsk={s.openingAsk}
+            writeBead={s.writeBead} writing={s.writing} openAsk={s.openAsk} openingAsk={s.openingAsk} openingCardID={s.openingCardID}
             bind:mediaIndex={s.mediaIndex} reduceMotion={reduceMotion.matches} onToggle={() => haptic?.selectionChanged()} />
         {:else if !s.detailIssue}
           <div class="empty-card" role="status">{tr("mini.loading")}</div>
@@ -93,7 +93,13 @@
       <div class="actionbar">
         {#if s.firstAsk}
           {@const ask = s.firstAsk}
-          <button type="button" class="action-btn ask-wait" disabled={s.openingAsk} onclick={() => s.openAsk(ask.card_id)}>{tr(s.openingAsk ? "mini.opening_ask" : "mini.open_ask")}</button>
+          <button type="button" class="action-btn ask-wait" disabled={s.openingAsk} onclick={() => s.openAsk(ask.card_id)}>
+            {s.openingCardID === ask.card_id
+              ? tr("mini.opening_ask")
+              : s.openAsks.length > 1
+                ? tr("mini.open_ask_num", { n: ask.ask })
+                : tr("mini.open_ask")}
+          </button>
         {/if}
         <button type="button" class="action-btn" onclick={s.askYardmaster}>{tr("mini.ask_yardmaster")}</button>
       </div>

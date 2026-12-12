@@ -20,6 +20,7 @@ export interface Home {
   counts: Record<Filter | "blocking_asks", number>;
   parcels: Parcel[] | null;
   lines?: DepotLine[] | null;
+  moves_unavailable?: boolean;
 }
 
 export type LineBadge = "paused" | "unrouted" | "waits" | "your_turn" | "held";
@@ -71,6 +72,7 @@ export interface Parcel {
   held?: boolean;
   open_ask?: boolean;
   ask_number?: number;
+  ask_count?: number;
   parked_move?: boolean;
   default_at?: string;
   model?: string;
@@ -88,6 +90,7 @@ export interface Move {
   outcome?: string;
   to: string;
   note_required?: boolean;
+  terminal?: boolean;
 }
 
 export interface BeadAsk {
@@ -103,6 +106,7 @@ export interface Detail {
   id: string;
   title: string;
   depot?: string;
+  stage?: string;
   revision?: string;
   working?: boolean;
   state: Tone;

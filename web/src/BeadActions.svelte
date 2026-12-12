@@ -1,81 +1,142 @@
 <script lang="ts">
   import type { Move, Translate } from "./api";
 
-  let { moves, canRelease, busy, submit, tr }: {
+  let { stage = "", revision, moves, canRelease, busy, submit, tr }: {
+    stage?: string;
+    revision: string;
     moves: Move[];
     canRelease: boolean;
     busy: boolean;
-    submit: (move?: Move, note?: string) => void;
+    submit: (move?: Move, note?: string, revision?: string) => void;
     tr: Translate;
   } = $props();
 
   let picking = $state(false);
   let selected = $state<Move>();
+  let moreOpen = $state(false);
+  let confirmingRelease = $state(false);
   let note = $state("");
 
-  // A refresh that changes the offered moves invalidates any open picker.
-  const movesKey = $derived(moves.map((m) => `${m.kind}:${m.outcome ?? ""}:${m.to}`).join("|"));
+  // A refresh that changes the revision or offered actions invalidates any open review panel.
+  const stateKey = $derived(
+    `${revision}|${canRelease ? 1 : 0}|${moves.map((m) => `${m.kind}:${m.outcome ?? ""}:${m.to}:${m.terminal ? 1 : 0}`).join("|")}`,
+  );
   $effect(() => {
-    movesKey;
+    stateKey;
     picking = false;
     selected = undefined;
+    moreOpen = false;
+    confirmingRelease = false;
     note = "";
   });
 
-  function choose(move: Move) {
-    if (move.note_required) {
-      selected = move;
-      note = "";
-    } else {
-      submit(move);
-    }
-  }
+  const shortRev = $derived(revision.slice(0, 6));
 
   function toggleMoves() {
-    if (moves.length === 1 && !moves[0].note_required) {
-      choose(moves[0]);
-      return;
-    }
+    moreOpen = false;
+    confirmingRelease = false;
     picking = !picking;
     selected = picking && moves.length === 1 ? moves[0] : undefined;
     note = "";
+  }
+
+  function choose(move: Move) {
+    selected = move;
+    note = "";
+  }
+
+  function toggleMore() {
+    picking = false;
+    selected = undefined;
+    note = "";
+    if (moreOpen) {
+      moreOpen = false;
+      confirmingRelease = false;
+    } else {
+      moreOpen = true;
+    }
+  }
+
+  function cancelMove() {
+    selected = undefined;
+    note = "";
+    picking = moves.length > 1;
+  }
+
+  function cancelRelease() {
+    confirmingRelease = false;
+    moreOpen = false;
   }
 </script>
 
 <div class="actions">
   {#if moves.length}
-    <button type="button" disabled={busy} aria-expanded={moves.length > 1 || moves[0].note_required ? picking : undefined}
+    <button type="button" disabled={busy} aria-expanded={picking}
       onclick={toggleMoves}>{tr("mini.move_tag")}{moves.length > 1 ? " ▾" : ""}</button>
   {/if}
   {#if canRelease}
-    <button type="button" disabled={busy} onclick={() => submit()}>{tr("mini.release")}</button>
+    <button type="button" class="secondary-btn" disabled={busy} aria-expanded={moreOpen}
+      onclick={toggleMore}>{tr("mini.more_actions")} ▾</button>
   {/if}
 </div>
 
 {#if picking && !selected}
   <div class="picker">
     {#each moves as move (`${move.kind}:${move.outcome ?? move.to}`)}
-      <button type="button" disabled={busy} onclick={() => choose(move)}>{move.label}</button>
+      <button type="button" disabled={busy} onclick={() => choose(move)}>
+        <span>{move.label}</span>
+        <small class="dest-tag">{stage ? `${stage} → ${move.to}` : move.to}</small>
+      </button>
     {/each}
   </div>
 {:else if picking && selected}
   {@const move = selected}
-  <form class="picker" onsubmit={(event) => {
+  {@const needsNote = !!move.note_required}
+  <form class="picker review-panel" class:terminal-panel={move.terminal} onsubmit={(event) => {
     event.preventDefault();
-    if (note.trim() && !busy) submit(move, note.trim());
+    if (busy || (needsNote && !note.trim())) return;
+    submit(move, needsNote ? note.trim() : "", revision);
   }}>
-    <label>
-      {tr("mini.move_note")}
-      <textarea rows="2" maxlength="600" required disabled={busy} bind:value={note}></textarea>
-    </label>
+    <div class="review-head">
+      <strong>{move.label}</strong>
+      <span class="rev-pill">{tr("mini.revision", { value: shortRev })}</span>
+    </div>
+    <div class="review-dest">{tr("mini.move_destination", { from: stage || "—", to: move.to })}</div>
+    <p class="review-warn" class:terminal-warn={move.terminal}>
+      {tr(move.terminal ? "mini.move_terminal_warn" : "mini.move_effect_note", { to: move.to })}
+    </p>
+    {#if needsNote}
+      <label>
+        {tr("mini.move_note")}
+        <textarea rows="2" maxlength="600" required disabled={busy} bind:value={note}></textarea>
+      </label>
+    {/if}
     <div class="actions">
-      <button type="button" disabled={busy} onclick={() => {
-        selected = undefined;
-        picking = moves.length > 1;
-      }}>{tr("mini.cancel_action")}</button>
-      <button type="submit" disabled={busy || !note.trim()}>{move.label}</button>
+      <button type="button" disabled={busy} onclick={cancelMove}>{tr("mini.cancel_action")}</button>
+      <button type="submit" class="confirm-btn" class:terminal-btn={move.terminal} disabled={busy || (needsNote && !note.trim())}>
+        {tr("mini.confirm_move", { label: move.label })}
+      </button>
     </div>
   </form>
+{:else if moreOpen && !confirmingRelease}
+  <div class="picker">
+    <div class="review-note">{tr("mini.release_explain")}</div>
+    <button type="button" disabled={busy} onclick={() => { confirmingRelease = true; }}>{tr("mini.release")}</button>
+  </div>
+{:else if confirmingRelease}
+  <div class="picker review-panel">
+    <div class="review-head">
+      <strong>{tr("mini.release")}</strong>
+      <span class="rev-pill">{tr("mini.revision", { value: shortRev })}</span>
+    </div>
+    <p class="review-warn">{tr("mini.release_explain")}</p>
+    <div class="actions">
+      <button type="button" disabled={busy} onclick={cancelRelease}>{tr("mini.cancel_action")}</button>
+      <button type="button" class="confirm-btn" disabled={busy} onclick={() => submit(undefined, "", revision)}>
+        {tr("mini.confirm_release")}
+      </button>
+    </div>
+  </div>
 {/if}
 
 <style>
@@ -90,6 +151,45 @@
     background: var(--surface);
   }
 
+  .review-panel {
+    border-color: rgba(211, 96, 47, 0.45);
+  }
+
+  .terminal-panel {
+    border-color: var(--fault);
+  }
+
+  .review-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 13px;
+  }
+
+  .rev-pill, .dest-tag {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-2);
+  }
+
+  .review-dest {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text);
+  }
+
+  .review-warn, .review-note {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.38;
+    color: var(--text-2);
+  }
+
+  .terminal-warn {
+    color: var(--fault);
+  }
+
   button, textarea {
     min-height: 40px;
     padding: 7px 10px;
@@ -102,6 +202,32 @@
 
   button { cursor: pointer; }
   button:disabled { opacity: 0.6; cursor: default; }
+
+  .picker > button {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    text-align: left;
+  }
+
+  .secondary-btn {
+    background: transparent;
+    color: var(--text-2);
+  }
+
+  .confirm-btn {
+    border-color: rgba(211, 96, 47, 0.55);
+    background: rgba(211, 96, 47, 0.18);
+    color: #F4B39A;
+  }
+
+  .terminal-btn {
+    border-color: var(--fault);
+    background: rgba(220, 76, 76, 0.18);
+    color: #F7B4B4;
+  }
+
   label { display: grid; gap: 6px; color: var(--text-2); font-size: 12px; }
   textarea { width: 100%; resize: vertical; }
 </style>

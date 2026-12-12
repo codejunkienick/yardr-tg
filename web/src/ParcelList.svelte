@@ -37,9 +37,14 @@
     let tone = "";
     let tag = parcel.expected ? tr("mini.eta", { value: parcel.expected }) : "";
     if (parcel.open_ask) {
-      parts = [parcel.stage, parcel.ask_number ? tr("mini.ask_label", { n: parcel.ask_number }) : ""];
+      const askText = parcel.ask_number
+        ? parcel.ask_count && parcel.ask_count > 1
+          ? tr("mini.ask_label_more", { n: parcel.ask_number, more: parcel.ask_count - 1 })
+          : tr("mini.ask_label", { n: parcel.ask_number })
+        : "";
+      parts = [parcel.stage, askText];
       tone = "wait";
-      tag = tr("mini.status_your_turn");
+      tag = tr("mini.needs_answer");
     } else if (parcel.default_at) {
       parts = [parcel.stage, defaultCountdown(parcel.default_at, now, lang)];
       tag = tr("mini.will_default");
@@ -62,7 +67,7 @@
 
 <div class="chips" role="tablist" aria-label={tr("mini.parcels")}>
   {#each filters as id (id)}
-    {@const count = id === "your_turn" && blocking > 0 ? blocking : home?.counts?.[id] ?? 0}
+    {@const count = home?.counts?.[id] ?? 0}
     <button type="button" class="chip" role="tab" aria-selected={filter === id} onclick={() => selectFilter(id)}>
       {tr(`mini.chip.${id}`)}
       <span class="chip-count" class:loud-wait={id === "your_turn" && blocking > 0} class:loud-fault={id === "held" && count > 0}>{count}</span>
@@ -79,17 +84,28 @@
 </div>
 
 <main class="content" in:fade={{ duration: fadeDuration }}>
+  {#if home?.moves_unavailable}
+    <div class="partial-banner" role="status">{tr("mini.moves_unavailable")}</div>
+  {/if}
   {#if !home}
     {#if !error}
       <div class="empty-card" role="status">{tr("mini.loading")}</div>
     {/if}
   {:else if !items.length}
-    <div class="empty-card" role="status">{tr("mini.empty")}</div>
+    <div class="empty-card" role="status">
+      {tr(
+        filter === "your_turn"
+          ? home.moves_unavailable
+            ? "mini.your_turn_partial_empty"
+            : "mini.no_answers_needed"
+          : "mini.empty",
+      )}
+    </div>
   {:else}
     {#each items as parcel (parcel.id)}
       {@const st = status(parcel, now, lang)}
       {@const current = parcel.stage_dots?.current ?? 0}
-      <button type="button" class="parcel" class:attention-wait={parcel.state === "wait"} class:attention-fault={parcel.state === "fault"} onclick={() => openDetail(parcel.id)}>
+      <button type="button" class="parcel" class:attention-wait={parcel.state === "wait" || parcel.open_ask} class:attention-fault={parcel.state === "fault"} onclick={() => openDetail(parcel.id)}>
         <span class="parcel-top">
           <span class="parcel-id"><StatusDot tone={parcel.state} />{[parcel.id, parcel.depot].filter(Boolean).join(" · ")}</span>
           <span class="stage-bar" aria-hidden="true">
@@ -101,7 +117,7 @@
         <span class="parcel-title">{parcel.title || parcel.id}</span>
         <span class="parcel-status">
           <span class="parcel-status-left" class:wait-txt={st.tone === "wait"} class:fault-txt={st.tone === "fault"}>{st.label}</span>
-          {#if st.tag}<span class={parcel.default_at || (parcel.parked_move && !parcel.working && !st.tone) ? "quiet-tag" : "eta-pill"}>{st.tag}</span>{/if}
+          {#if st.tag}<span class={parcel.open_ask ? "urgent-pill" : parcel.default_at || (parcel.parked_move && !parcel.working && !st.tone) ? "quiet-tag" : "eta-pill"}>{st.tag}</span>{/if}
         </span>
       </button>
     {/each}
@@ -268,6 +284,29 @@
 
   .wait-txt { color: var(--wait); }
   .fault-txt { color: var(--fault); }
+
+  .partial-banner {
+    padding: 8px 11px;
+    border-radius: 9px;
+    background: rgba(211, 96, 47, 0.12);
+    border: 1px solid rgba(211, 96, 47, 0.4);
+    color: #F4B39A;
+    font-size: 12px;
+    line-height: 1.35;
+  }
+
+  .urgent-pill {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #F4B39A;
+    background: rgba(211, 96, 47, 0.18);
+    border: 1px solid rgba(211, 96, 47, 0.55);
+    padding: 1px 6px;
+    border-radius: 5px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
 
   .quiet-tag {
     font-family: var(--mono);

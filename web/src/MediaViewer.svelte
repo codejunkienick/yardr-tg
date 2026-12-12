@@ -49,6 +49,13 @@
     event.preventDefault();
     onStep(event.key === "ArrowLeft" ? -1 : 1);
   }
+  function releaseVideo(node: HTMLVideoElement) {
+    return () => {
+      node.pause();
+      node.removeAttribute("src");
+      node.load();
+    };
+  }
 </script>
 
 <dialog bind:this={dialog} aria-label={tr("mini.media_viewer")}
@@ -65,7 +72,7 @@
         {#if asset.video}
           <!-- svelte-ignore a11y_media_has_caption (attachments have no caption track) -->
           <!-- biome-ignore lint/a11y/useMediaCaption: attachments have no caption track -->
-          <video src={asset.url} aria-label={item.name || position} controls playsinline></video>
+          <video {@attach releaseVideo} src={asset.url} aria-label={item.name || position} preload="metadata" controls playsinline></video>
         {:else}
           <img src={asset.url} alt={item.name || position} />
         {/if}

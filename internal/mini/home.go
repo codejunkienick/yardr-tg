@@ -14,10 +14,11 @@ import (
 )
 
 type homeResponse struct {
-	Yard    string       `json:"yard"`
-	Counts  homeCounts   `json:"counts"`
-	Parcels []parcelItem `json:"parcels"`
-	Lines   []depotLine  `json:"lines"`
+	Yard             string       `json:"yard"`
+	Counts           homeCounts   `json:"counts"`
+	Parcels          []parcelItem `json:"parcels"`
+	Lines            []depotLine  `json:"lines"`
+	MovesUnavailable bool         `json:"moves_unavailable,omitempty"`
 }
 
 type homeCounts struct {
@@ -50,6 +51,7 @@ type parcelItem struct {
 	Held       bool          `json:"held,omitempty"`
 	OpenAsk    bool          `json:"open_ask,omitempty"`
 	AskNumber  uint64        `json:"ask_number,omitempty"`
+	AskCount   int           `json:"ask_count,omitempty"`
 	DefaultAt  *time.Time    `json:"default_at,omitempty"`
 	ParkedMove bool          `json:"parked_move,omitempty"`
 	Model      string        `json:"model,omitempty"`
@@ -119,16 +121,20 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 	}
 	if waitingErr != nil {
 		s.log.Warn("mini: waiting read failed", "err", waitingErr)
+		waiting = nil
 	}
 	if arrivalsErr != nil {
 		s.log.Warn("mini: arrivals read failed; keeping attention order", "err", arrivalsErr)
 		arrivals = nil
 	}
-	writeJSONWithETag(w, r, buildHome(s.yardName, board, openCards, waiting, arrivals, s.cardFilter))
+	resp := buildHome(s.yardName, board, openCards, waiting, arrivals, s.cardFilter)
+	resp.MovesUnavailable = waitingErr != nil
+	writeJSONWithETag(w, r, resp)
 }
 
 func buildHome(yardName string, board *yard.FlowsBoard, openCards []yard.Card, waiting []yard.WaitingBead, arrivals *yard.ArrivalBoard, filter config.CardFilter) homeResponse {
 	asksByBead := map[string]yard.Card{}
+	askCounts := map[string]int{}
 	defaultsByBead := map[string]yard.Card{}
 	movesByBead := map[string]yard.WaitingBead{}
 	for _, row := range waiting {
@@ -143,6 +149,8 @@ func buildHome(yardName string, board *yard.FlowsBoard, openCards []yard.Card, w
 		group := asksByBead
 		if len(c.Default) > 0 && c.DefaultAt != nil {
 			group = defaultsByBead
+		} else {
+			askCounts[c.Bead]++
 		}
 		if prev, exists := group[c.Bead]; !exists || (!c.Since.IsZero() && (prev.Since.IsZero() || c.Since.Before(prev.Since))) {
 			group[c.Bead] = c
@@ -198,6 +206,9 @@ func buildHome(yardName string, board *yard.FlowsBoard, openCards []yard.Card, w
 			Since:      b.EnteredStageAt,
 			StageDots:  dots,
 			Filters:    parcelFilters{InTransit: inTransit, Moving: moving, YourTurn: yourTurn, Held: held},
+		}
+		if blockingAsk && askCounts[b.Bead] > 1 {
+			p.AskCount = askCounts[b.Bead]
 		}
 		if !blockingAsk && hasDefault {
 			p.DefaultAt = defaultAsk.DefaultAt

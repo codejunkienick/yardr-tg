@@ -34,7 +34,7 @@ export class MiniState {
   detailID = $state("");
   detailIssue = $state<Issue>();
   mediaIndex = $state<number>();
-  openingAsk = $state(false);
+  openingCardID = $state("");
   writing = $state(false);
   now = $state(Date.now());
   toast = $state("");
@@ -51,9 +51,12 @@ export class MiniState {
     return text;
   };
 
-  firstAsk = $derived(
-    this.detail?.asks?.find((ask) => !ask.default_at && !ask.answered_at),
+  openingAsk = $derived(this.openingCardID !== "");
+  openAsks = $derived(
+    this.detail?.asks?.filter((ask) => !ask.default_at && !ask.answered_at) ??
+      [],
   );
+  firstAsk = $derived(this.openAsks[0]);
   lang = $derived(this.bootstrap?.lang || "en");
   eta = $derived(
     this.detail?.eta
@@ -224,7 +227,7 @@ export class MiniState {
 
   openAsk = async (cardID: string) => {
     if (!this.detail || this.openingAsk) return;
-    this.openingAsk = true;
+    this.openingCardID = cardID;
     try {
       await this.#post(
         `/beads/${encodeURIComponent(this.detail.id)}/open-ask`,
@@ -238,13 +241,14 @@ export class MiniState {
       haptic?.notificationOccurred("error");
       this.showToast(this.tr("mini.open_ask_failed"));
     } finally {
-      this.openingAsk = false;
+      this.openingCardID = "";
     }
   };
 
-  writeBead = async (move?: Move, note = "") => {
-    if (!this.detail?.revision || this.writing) return;
-    const { id, revision } = this.detail;
+  writeBead = async (move?: Move, note = "", expectedRevision?: string) => {
+    const revision = expectedRevision || this.detail?.revision;
+    if (!this.detail || !revision || this.writing) return;
+    const { id } = this.detail;
     this.writing = true;
     try {
       await this.#post(

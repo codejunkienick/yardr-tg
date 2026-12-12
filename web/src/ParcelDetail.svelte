@@ -6,19 +6,20 @@
   import TimelineStop from "./TimelineStop.svelte";
   import { webApp } from "./telegram";
 
-  let { detail, tr, reduceMotion, onToggle, loadMedia, loadScreen, now, lang, writeBead, writing, openAsk, openingAsk, mediaIndex = $bindable() }: {
+  let { detail, tr, reduceMotion, onToggle, loadMedia, loadScreen, now, lang, writeBead, writing, openAsk, openingAsk, openingCardID = "", mediaIndex = $bindable() }: {
     detail: Detail; tr: Translate; reduceMotion: boolean; onToggle: () => void;
     loadMedia: (bead: string, hash: string, signal: AbortSignal) => Promise<Blob>;
     loadScreen: (bead: string, signal: AbortSignal) => Promise<Screen>;
     mediaIndex: number | undefined;
     now: number;
     lang: string;
-    writeBead: (move?: Move, note?: string) => void;
+    writeBead: (move?: Move, note?: string, revision?: string) => void;
     writing: boolean;
     openAsk: (cardID: string) => void;
     openingAsk: boolean;
+    openingCardID?: string;
   } = $props();
-  const ask = $derived(detail.asks?.find((item) => !item.default_at && !item.answered_at));
+  const openAsks = $derived(detail.asks?.filter((item) => !item.default_at && !item.answered_at) ?? []);
   const defaults = $derived(detail.asks?.filter((item) => item.default_at ||
     (item.answered_at && now - Date.parse(item.answered_at) <= 72 * 60 * 60 * 1000)) ?? []);
   const stops = $derived(detail.stops ?? []);
@@ -31,16 +32,21 @@
   <div class="detail-meta"><StatusDot tone={detail.state} />{meta}</div>
   <h2>{detail.title || detail.id}</h2>
 
-  {#if ask}
+  {#each openAsks as item (item.card_id)}
     <div class="ask-banner">
-      <div class="ask-banner-meta">{[tr("mini.ask_label", { n: ask.ask }), ask.asker].filter(Boolean).join(" · ")}</div>
-      {#if ask.question}<div>{ask.question}</div>{/if}
+      <div class="ask-banner-body">
+        <div class="ask-banner-meta">{[tr("mini.ask_label", { n: item.ask }), item.asker].filter(Boolean).join(" · ")}</div>
+        {#if item.question}<div>{item.question}</div>{/if}
+      </div>
+      <button type="button" class="ask-open-btn" disabled={openingAsk} onclick={() => openAsk(item.card_id)}>
+        {tr(openingCardID === item.card_id ? "mini.opening_ask" : "mini.open_ask")}
+      </button>
     </div>
-  {/if}
+  {/each}
 </div>
 
 {#if detail.revision && (detail.moves?.length || detail.can_release)}
-  <BeadActions moves={detail.moves ?? []} canRelease={!!detail.can_release} busy={writing} submit={writeBead} {tr} />
+  <BeadActions stage={detail.stage} revision={detail.revision} moves={detail.moves ?? []} canRelease={!!detail.can_release} busy={writing} submit={writeBead} {tr} />
 {/if}
 
 {#each defaults as item (item.card_id)}
@@ -121,11 +127,36 @@
     background: rgba(211, 96, 47, 0.1);
     border: 1px solid rgba(211, 96, 47, 0.35);
     border-radius: 8px;
-    padding: 7px 9px;
+    padding: 8px 9px;
     font-size: 12px;
     color: var(--text);
     line-height: 1.35;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
   }
+
+  .ask-banner-body {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .ask-open-btn {
+    display: inline-flex;
+    align-items: center;
+    min-height: 36px;
+    padding: 6px 9px;
+    border: 1px solid rgba(211, 96, 47, 0.55);
+    border-radius: 8px;
+    background: rgba(211, 96, 47, 0.18);
+    color: #F4B39A;
+    font: 600 12px var(--sans);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .ask-open-btn:disabled { opacity: 0.6; cursor: default; }
 
   .ask-banner-meta {
     font-family: var(--mono);

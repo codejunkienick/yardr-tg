@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onDestroy } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import type { MediaItem, Translate } from "./api";
   import MediaViewer from "./MediaViewer.svelte";
@@ -14,63 +14,106 @@
 
   type Asset = { url: string; video: boolean };
   const assets = new SvelteMap<string, Asset | "loading" | "failed">();
-  const request = new AbortController();
+  let controller = new AbortController();
+  let activeBead = "";
   let grid: HTMLDivElement;
   const selected = $derived(index === undefined ? undefined : items[index]);
 
-  async function load(hash: string) {
-    if (request.signal.aborted || assets.has(hash)) return;
+  function revokeAsset(entry: Asset | "loading" | "failed" | undefined) {
+    if (typeof entry === "object") URL.revokeObjectURL(entry.url);
+  }
+
+  function clearAssets() {
+    controller.abort();
+    for (const entry of assets.values()) revokeAsset(entry);
+    assets.clear();
+  }
+
+  async function load(hash: string, expectedType = "") {
+    const req = controller;
+    if (req.signal.aborted || assets.has(hash)) return;
     assets.set(hash, "loading");
     try {
-      const blob = await loadMedia(bead, hash, request.signal);
-      if (!request.signal.aborted) {
-        assets.set(hash, { url: URL.createObjectURL(blob), video: blob.type === "video/mp4" });
-      }
+      const raw = await loadMedia(bead, hash, req.signal);
+      if (req.signal.aborted || !items.some((item) => item.hash === hash)) return;
+      const mime = raw.type && raw.type !== "application/octet-stream" ? raw.type : expectedType;
+      const blob = mime && raw.type !== mime ? new Blob([raw], { type: mime }) : raw;
+      revokeAsset(assets.get(hash));
+      assets.set(hash, {
+        url: URL.createObjectURL(blob),
+        video: mime.startsWith("video/"),
+      });
     } catch {
-      if (!request.signal.aborted) assets.set(hash, "failed");
+      if (!req.signal.aborted && items.some((item) => item.hash === hash)) {
+        assets.set(hash, "failed");
+      }
     }
   }
 
+  function seekPreview(event: Event) {
+    const video = event.currentTarget as HTMLVideoElement;
+    if (Number.isFinite(video.duration) && video.duration > 0.1 && video.currentTime === 0) {
+      try {
+        video.currentTime = 0.1;
+      } catch {
+        // Ignore seek errors on unbuffered streams; first frame still renders.
+      }
+    }
+  }
+
+  // Reset cache when switching beads, and prune/revoke URLs for removed items.
+  $effect(() => {
+    const currentBead = bead;
+    if (activeBead && activeBead !== currentBead) {
+      clearAssets();
+      controller = new AbortController();
+    }
+    activeBead = currentBead;
+    const valid = new Set(items.map((item) => item.hash));
+    for (const [hash, entry] of [...assets.entries()]) {
+      if (!valid.has(hash)) {
+        revokeAsset(entry);
+        assets.delete(hash);
+      }
+    }
+  });
+
   // Re-observes whenever the item list changes so refreshed tiles still load.
   $effect(() => {
-    void items;
+    const currentItems = items;
+    const types = new Map(currentItems.map((item) => [item.hash, item.type]));
     const observer = new IntersectionObserver((entries) => {
       for (const entry of entries) {
         if (!entry.isIntersecting) continue;
         observer.unobserve(entry.target);
         const hash = (entry.target as HTMLButtonElement).dataset.hash;
-        if (hash) void load(hash);
+        if (hash) void load(hash, types.get(hash) ?? "");
       }
     });
     for (const tile of grid.querySelectorAll("button")) observer.observe(tile);
     return () => observer.disconnect();
   });
 
-  onMount(() => {
-    return () => {
-      request.abort();
-      for (const asset of assets.values()) {
-        if (typeof asset === "object") URL.revokeObjectURL(asset.url);
-      }
-    };
+  onDestroy(() => {
+    clearAssets();
   });
 
   $effect(() => {
-    if (selected) void load(selected.hash);
+    if (selected) void load(selected.hash, selected.type);
   });
 </script>
 
 <section aria-labelledby="media-heading">
   <h3 id="media-heading">{tr("mini.media_count", { count: items.length })}</h3>
   <div class="grid" bind:this={grid}>
-    {#each items as item, i}
+    {#each items as item, i (`${item.note_seq}:${item.hash}:${i}`)}
       {@const asset = assets.get(item.hash)}
       <button class="tile" type="button" data-hash={item.hash}
         aria-label={item.name || tr("mini.media_position", { current: i + 1, count: items.length })}
         onclick={() => { index = i; }}>
         {#if typeof asset === "object"}
           {#if asset.video}
-            <video aria-hidden="true" src={`${asset.url}#t=0.1`} preload="metadata" muted playsinline></video>
+            <video aria-hidden="true" src={asset.url} preload="metadata" muted playsinline onloadedmetadata={seekPreview}></video>
             <span class="play" aria-hidden="true">▶</span>
           {:else}
             <img src={asset.url} alt="" />

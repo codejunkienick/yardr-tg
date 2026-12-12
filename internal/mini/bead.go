@@ -1,6 +1,7 @@
 package mini
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -336,12 +337,38 @@ func (s *Server) beadAsks(beadID string, view *yard.BeadView, open bool, now tim
 		switch {
 		case recent:
 			item.AnsweredAt = a.AnsweredAt
-		case len(a.Default) > 0:
+		case len(a.Default) > 0 && a.DefaultAt != nil:
 			item.DefaultAt = a.DefaultAt
 		}
 		asks = append(asks, item)
 	}
+	slices.SortFunc(asks, func(a, b beadAskItem) int {
+		if c := cmp.Compare(askRank(a), askRank(b)); c != 0 {
+			return c
+		}
+		if !a.Since.IsZero() && !b.Since.IsZero() {
+			if c := a.Since.Compare(b.Since); c != 0 {
+				return c
+			}
+		} else if !a.Since.IsZero() {
+			return -1
+		} else if !b.Since.IsZero() {
+			return 1
+		}
+		return cmp.Compare(a.Ask, b.Ask)
+	})
 	return asks
+}
+
+func askRank(a beadAskItem) int {
+	switch {
+	case a.DefaultAt == nil && a.AnsweredAt == nil:
+		return 0
+	case a.DefaultAt != nil:
+		return 1
+	default:
+		return 2
+	}
 }
 
 func localReadFailureKind(err error) string {

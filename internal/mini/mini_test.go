@@ -222,6 +222,7 @@ func TestMiniHome(t *testing.T) {
 	deadline := now.Add(time.Hour)
 	y.Result("Cards", []yard.Card{
 		{ID: "ask:yt-ask:10", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-ask", Ask: 10, Since: t30},
+		{ID: "ask:yt-ask:14", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-ask", Ask: 14, Since: t30.Add(time.Minute)},
 		{ID: "ask:yt-bl-ask:11", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-bl-ask", Ask: 11, Since: t10},
 		{ID: "ask:yt-default:12", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-default", Since: t30, Default: []int{1}, DefaultAt: &deadline},
 		{ID: "ask:yt-ask:13", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-ask", Since: t30.Add(-time.Minute), Default: []int{1}, DefaultAt: &deadline},
@@ -265,6 +266,9 @@ func TestMiniHome(t *testing.T) {
 			t.Errorf("quiet your-turn parcel %s: %+v", id, p)
 		}
 	}
+	if byID["yt-ask"].AskCount != 2 || got.MovesUnavailable {
+		t.Fatalf("multi-ask/complete: ask_count=%d moves_unavail=%v", byID["yt-ask"].AskCount, got.MovesUnavailable)
+	}
 	if byID["yt-run"].Model != "neon" || byID["yt-run"].StageDots != (stageDots{Total: 4, Current: 1}) {
 		t.Errorf("running parcel: %+v", byID["yt-run"])
 	}
@@ -289,6 +293,16 @@ func TestMiniHome(t *testing.T) {
 	s.ServeHTTP(wUnauth, rUnauth)
 	if wUnauth.Code != 403 {
 		t.Fatalf("home unauth etag: code=%d", wUnauth.Code)
+	}
+	y.Handle("Waiting", func(w http.ResponseWriter, _ *http.Request) {
+		testutil.JSON(w, 500, map[string]string{"error": "boom"})
+	})
+	wPart, rPart := httptest.NewRecorder(), httptest.NewRequest("GET", "/mini/api/home", nil)
+	rPart.Header.Set(initDataHeader, signInitData(now, 0, `{"id":7}`, ""))
+	s.ServeHTTP(wPart, rPart)
+	var part homeResponse
+	if wPart.Code != 200 || json.Unmarshal(wPart.Body.Bytes(), &part) != nil || !part.MovesUnavailable || part.Counts.YourTurn != 3 {
+		t.Fatalf("partial home: code=%d unavail=%v counts=%+v", wPart.Code, part.MovesUnavailable, part.Counts)
 	}
 }
 
@@ -445,6 +459,8 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 			{Ask: 41, To: "alice", Asker: "reviewer", Question: "Alice only?", State: yard.CardOpen, Since: t1},
 			{Ask: 43, To: "nick", Asker: "reviewer", Question: "Put aside?", State: "put aside", Since: t2},
 			{Ask: 44, To: "nick", Asker: "other-bot", Question: "Filtered?", State: yard.CardOpen, Since: t2},
+			{Ask: 47, To: "nick", Asker: "reviewer", Question: "Auto?", State: yard.CardOpen, Since: t1, Default: []int{1}, DefaultAt: &t3},
+			{Ask: 46, To: "nick", Asker: "reviewer", Question: "Second?", State: yard.CardOpen, Since: t3.Add(time.Minute)},
 			{Ask: 42, To: "nick", Asker: "reviewer", Question: "Ship it?", State: yard.CardOpen, Since: t3},
 			{Ask: 45, To: "nick", Asker: "reviewer", State: "answered", ByDefault: true, AnsweredAt: &t3},
 		},
@@ -504,7 +520,8 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 			}
 			var got beadDetailResponse
 			must0(t, json.Unmarshal(w.Body.Bytes(), &got))
-			if got.Fallback != tc.fallback || len(got.Asks) != 2 || got.Asks[0].CardID != "ask:yt-loop:42" || got.Asks[1].AnsweredAt == nil {
+			if got.Fallback != tc.fallback || len(got.Asks) != 4 || got.Asks[0].CardID != "ask:yt-loop:42" ||
+				got.Asks[1].CardID != "ask:yt-loop:46" || got.Asks[2].DefaultAt == nil || got.Asks[3].AnsweredAt == nil {
 				t.Fatalf("fallback=%v asks=%+v", got.Fallback, got.Asks)
 			}
 			if !got.CanRelease || got.Revision != bead.Revision || len(got.Moves) != 1 || !got.Moves[0].NoteRequired {
@@ -567,6 +584,7 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 		{"default ask", `{}`, 0, nil, 200},
 		{"debounced tap", `{"card_id":"ask:yt-loop:42"}`, time.Second, nil, 200},
 		{"explicit ask after window", `{"card_id":"ask:yt-loop:42"}`, openAskDebounce, nil, 200},
+		{"second open ask", `{"card_id":"ask:yt-loop:46"}`, 0, nil, 200},
 		{"change default", `{"card_id":"ask:yt-loop:45"}`, 0, nil, 200},
 		{"other recipient", `{"card_id":"ask:yt-loop:41"}`, 0, nil, 404},
 		{"put aside", `{"card_id":"ask:yt-loop:43"}`, 0, nil, 404},
@@ -586,7 +604,7 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 			}
 		})
 	}
-	if len(resurf.called) != 4 || resurf.called[0] != "ask:yt-loop:42" || resurf.called[1] != "ask:yt-loop:42" || resurf.called[2] != "ask:yt-loop:45" {
+	if !slices.Equal(resurf.called, []string{"ask:yt-loop:42", "ask:yt-loop:42", "ask:yt-loop:46", "ask:yt-loop:45", "ask:yt-loop:42"}) {
 		t.Fatalf("resurfaced=%v", resurf.called)
 	}
 }
