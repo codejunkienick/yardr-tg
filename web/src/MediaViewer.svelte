@@ -1,7 +1,17 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { MediaItem, Translate } from "./api";
-  import { clampPan, clampZoom, type MediaEntry, nextZoomLevel } from "./media";
+  import {
+    applyFeedbackChip,
+    clampPan,
+    clampZoom,
+    formatMediaNote,
+    type MediaEntry,
+    maxMediaFeedbackLength,
+    mediaNotePrefix,
+    nextZoomLevel,
+  } from "./media";
+  import { haptic } from "./telegram";
 
   let {
     item,
@@ -9,6 +19,8 @@
     index,
     count,
     tr,
+    addNote,
+    writing = false,
     onClose,
     onStep,
   }: {
@@ -17,17 +29,26 @@
     index: number;
     count: number;
     tr: Translate;
+    addNote?: (text: string) => Promise<boolean>;
+    writing?: boolean;
     onClose: () => void;
     onStep: (step: number) => void;
   } = $props();
 
   let dialog: HTMLDialogElement;
   let stage: HTMLDivElement;
+  let textarea = $state<HTMLTextAreaElement>();
 
   let scale = $state(1);
   let panX = $state(0);
   let panY = $state(0);
   let interacting = $state(false);
+  let noteOpen = $state(false);
+  let noteText = $state("");
+  let noteError = $state(false);
+  let viewerToast = $state("");
+  let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastItemKey = "";
 
   let swipeStart: Touch | undefined;
   let panTouch:
@@ -43,6 +64,14 @@
   const isImage = $derived(typeof asset === "object" && !asset.video);
   const position = $derived(tr("mini.media_position", { current: index + 1, count }));
   const date = $derived(new Date(item.at));
+  const contextTag = $derived(mediaNotePrefix(item));
+  const maxFeedbackLen = $derived(maxMediaFeedbackLength(item));
+  const chips = $derived([
+    { label: tr("mini.media_chip_spacing"), starter: `${tr("mini.media_chip_spacing")}: ` },
+    { label: tr("mini.media_chip_contrast"), starter: `${tr("mini.media_chip_contrast")}: ` },
+    { label: tr("mini.media_chip_copy"), starter: `${tr("mini.media_chip_copy")}: ` },
+    { label: tr("mini.media_chip_looks_good"), starter: tr("mini.media_chip_looks_good") },
+  ]);
   const metadata = $derived(
     [
       tr("mini.media_note", { seq: item.note_seq }),
@@ -55,14 +84,69 @@
 
   onMount(() => {
     dialog.showModal();
-    return () => dialog.close();
+    return () => {
+      clearTimeout(toastTimer);
+      dialog.close();
+    };
   });
 
   $effect(() => {
-    void item.hash;
-    void index;
+    const key = `${index}:${item.hash}`;
+    if (key === lastItemKey) return;
+    lastItemKey = key;
     resetZoom();
+    noteOpen = false;
+    noteText = "";
+    noteError = false;
   });
+
+  function showViewerToast(message: string) {
+    viewerToast = message;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      viewerToast = "";
+    }, 2_600);
+  }
+
+  function openNoteSheet() {
+    if (!addNote) return;
+    haptic?.selectionChanged();
+    noteError = false;
+    noteOpen = true;
+    queueMicrotask(() => textarea?.focus());
+  }
+
+  function closeNoteSheet() {
+    noteOpen = false;
+    noteError = false;
+  }
+
+  function pickChip(starter: string) {
+    haptic?.selectionChanged();
+    noteText = applyFeedbackChip(
+      noteText,
+      starter,
+      chips.map((c) => c.starter),
+    );
+    noteError = false;
+    textarea?.focus();
+  }
+
+  async function submitFeedback(event: SubmitEvent) {
+    event.preventDefault();
+    if (!addNote || writing) return;
+    const formatted = formatMediaNote(item, noteText);
+    if (!formatted) return;
+    noteError = false;
+    const ok = await addNote(formatted);
+    if (ok) {
+      noteText = "";
+      noteOpen = false;
+      showViewerToast(tr("mini.media_feedback_sent"));
+    } else {
+      noteError = true;
+    }
+  }
 
   function resetZoom() {
     scale = 1;
@@ -271,7 +355,14 @@
   }
 
   function moveWithKey(event: KeyboardEvent) {
-    if (event.target instanceof HTMLVideoElement) return;
+    if (
+      noteOpen ||
+      event.target instanceof HTMLVideoElement ||
+      event.target instanceof HTMLTextAreaElement ||
+      event.target instanceof HTMLInputElement
+    ) {
+      return;
+    }
     if (event.key === "0" && scale > 1) {
       event.preventDefault();
       resetZoom();
@@ -296,7 +387,11 @@
   aria-label={tr("mini.media_viewer")}
   oncancel={(event) => {
     event.preventDefault();
-    onClose();
+    if (noteOpen) {
+      closeNoteSheet();
+    } else {
+      onClose();
+    }
   }}
   onkeydown={moveWithKey}
   ontouchstart={handleTouchStart}
@@ -369,6 +464,17 @@
       {#if item.name}<strong>{item.name}</strong>{/if}
       <small>{metadata}</small>
     </div>
+    {#if addNote}
+      <button
+        type="button"
+        class="note-btn"
+        aria-expanded={noteOpen}
+        aria-controls="media-feedback-sheet"
+        onclick={openNoteSheet}
+      >
+        {tr("mini.media_feedback")}
+      </button>
+    {/if}
     <button
       type="button"
       disabled={index === count - 1}
@@ -378,6 +484,52 @@
       ›
     </button>
   </footer>
+
+  {#if viewerToast}
+    <div class="viewer-toast" role="status">{viewerToast}</div>
+  {/if}
+
+  {#if noteOpen && addNote}
+    <form id="media-feedback-sheet" class="feedback-sheet" onsubmit={submitFeedback}>
+      <div class="sheet-context" title={contextTag}>{contextTag}</div>
+      <div class="chip-row">
+        {#each chips as chip (chip.label)}
+          <button
+            type="button"
+            class="chip-btn"
+            disabled={writing}
+            onclick={() => pickChip(chip.starter)}
+          >
+            {chip.label}
+          </button>
+        {/each}
+      </div>
+      <textarea
+        bind:this={textarea}
+        rows="2"
+        maxlength={maxFeedbackLen}
+        required
+        disabled={writing}
+        placeholder={tr("mini.media_feedback_placeholder")}
+        bind:value={noteText}
+      ></textarea>
+      {#if noteError}
+        <p class="sheet-error" role="alert">{tr("mini.action_failed")}</p>
+      {/if}
+      <div class="sheet-actions">
+        <button type="button" class="sheet-btn" disabled={writing} onclick={closeNoteSheet}>
+          {tr("mini.cancel_action")}
+        </button>
+        <button
+          type="submit"
+          class="sheet-btn sheet-send"
+          disabled={writing || !noteText.trim()}
+        >
+          {tr("mini.send_note")}
+        </button>
+      </div>
+    </form>
+  {/if}
 </dialog>
 
 <style>
@@ -479,6 +631,8 @@
   }
 
   .caption {
+    flex: 1;
+    min-width: 0;
     display: grid;
     gap: 4px;
     text-align: center;
@@ -487,5 +641,100 @@
 
   small {
     color: #b9bdc8;
+  }
+
+  .note-btn {
+    padding: 0 11px;
+    font: 600 12.5px var(--sans);
+  }
+
+  .viewer-toast {
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: calc(70px + env(safe-area-inset-bottom));
+    z-index: 3;
+    pointer-events: none;
+    padding: 8px 12px;
+    border-radius: 8px;
+    border: 1px solid #3b3f49;
+    background: #23262ef0;
+    color: #f0f1f4;
+    font: 500 12.5px var(--sans);
+    text-align: center;
+  }
+
+  .feedback-sheet {
+    position: absolute;
+    inset-inline: 0;
+    bottom: 0;
+    z-index: 2;
+    display: grid;
+    gap: 8px;
+    padding: 12px 12px calc(12px + env(safe-area-inset-bottom));
+    border-top: 1px solid #3b3f49;
+    border-radius: 14px 14px 0 0;
+    background: #16181d;
+    box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.55);
+  }
+
+  .sheet-context {
+    font: 500 11px var(--mono);
+    color: #b9bdc8;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .chip-btn {
+    min-width: 0;
+    min-height: 32px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font: 500 12px var(--sans);
+  }
+
+  .feedback-sheet textarea {
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 58px;
+    padding: 8px 10px;
+    border: 1px solid #3b3f49;
+    border-radius: 8px;
+    background: #0c0d10;
+    color: #f0f1f4;
+    font: 500 13px var(--sans);
+    resize: vertical;
+  }
+
+  .sheet-error {
+    margin: 0;
+    color: #ff9c92;
+    font: 500 12px var(--sans);
+  }
+
+  .sheet-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  .sheet-btn {
+    min-width: 0;
+    min-height: 40px;
+    padding: 0 13px;
+    font: 550 12.5px var(--sans);
+  }
+
+  .sheet-send {
+    border-color: rgba(211, 96, 47, 0.65);
+    background: rgba(211, 96, 47, 0.24);
+    color: #ffd7c6;
   }
 </style>

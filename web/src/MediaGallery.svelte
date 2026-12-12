@@ -17,12 +17,16 @@
     items,
     tr,
     loadMedia,
+    addNote,
+    writing = false,
     index = $bindable(),
   }: {
     bead: string;
     items: MediaItem[];
     tr: Translate;
     loadMedia: (bead: string, hash: string, signal: AbortSignal) => Promise<Blob>;
+    addNote?: (text: string) => Promise<boolean>;
+    writing?: boolean;
     index: number | undefined;
   } = $props();
 
@@ -248,6 +252,8 @@
     {index}
     count={items.length}
     {tr}
+    {addNote}
+    {writing}
     onClose={() => {
       index = undefined;
     }}

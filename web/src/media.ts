@@ -15,6 +15,55 @@ const TAG_PRIORITY = [
 
 export const MIN_ZOOM = 1;
 export const MAX_ZOOM = 3;
+export const MAX_NOTE_RUNES = 1200;
+
+export function mediaNotePrefix(
+  item: Pick<MediaItem, "name" | "note_seq">,
+): string {
+  const name = item.name.trim().replace(/\s+/g, " ");
+  if (name && item.note_seq > 0) {
+    return `[media: ${name} (note #${item.note_seq})]`;
+  }
+  if (name) return `[media: ${name}]`;
+  if (item.note_seq > 0) return `[media: note #${item.note_seq}]`;
+  return "[media]";
+}
+
+export function maxMediaFeedbackLength(
+  item: Pick<MediaItem, "name" | "note_seq">,
+): number {
+  const prefixLen = [...mediaNotePrefix(item)].length + 1;
+  return Math.max(1, MAX_NOTE_RUNES - prefixLen);
+}
+
+export function formatMediaNote(
+  item: Pick<MediaItem, "name" | "note_seq">,
+  feedback: string,
+): string {
+  const trimmed = feedback.trim();
+  if (!trimmed) return "";
+  return `${mediaNotePrefix(item)} ${trimmed}`;
+}
+
+export function applyFeedbackChip(
+  current: string,
+  starter: string,
+  allStarters: readonly string[],
+): string {
+  const leading = current.trimStart();
+  if (!leading.trim()) return starter;
+  for (const s of allStarters) {
+    if (leading.trim() === s.trim()) return starter;
+    if (leading.startsWith(s)) {
+      const rest = leading.slice(s.length).trimStart();
+      if (!rest) return starter;
+      return starter.endsWith(" ") ? `${starter}${rest}` : `${starter} ${rest}`;
+    }
+  }
+  return starter.endsWith(" ")
+    ? `${starter}${leading}`
+    : `${starter} ${leading}`;
+}
 
 export function isImageItem(
   item: Pick<MediaItem, "type">,

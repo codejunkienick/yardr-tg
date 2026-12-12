@@ -71,4 +71,50 @@ describe("media compare and zoom helpers", () => {
     assert.equal(media.stepSlider(42, "End"), 100);
     assert.equal(media.stepSlider(42, "Escape"), undefined);
   });
+
+  test("mediaNotePrefix and formatMediaNote tag image context", () => {
+    const item = { name: "home-desktop.png", note_seq: 14 };
+    assert.equal(
+      media.mediaNotePrefix(item),
+      "[media: home-desktop.png (note #14)]",
+    );
+    assert.equal(
+      media.formatMediaNote(item, "  Spacing: tighten header  "),
+      "[media: home-desktop.png (note #14)] Spacing: tighten header",
+    );
+    assert.equal(media.formatMediaNote(item, "   "), "");
+    assert.equal(
+      media.mediaNotePrefix({ name: "", note_seq: 7 }),
+      "[media: note #7]",
+    );
+    assert.equal(
+      media.mediaNotePrefix({ name: "shot.png", note_seq: 0 }),
+      "[media: shot.png]",
+    );
+    assert.equal(
+      media.maxMediaFeedbackLength(item),
+      1200 - "[media: home-desktop.png (note #14)]".length - 1,
+    );
+  });
+
+  test("applyFeedbackChip inserts, swaps, or prepends starter cleanly", () => {
+    const all = ["Spacing: ", "Contrast: ", "Copy: ", "Looks good"];
+    assert.equal(media.applyFeedbackChip("", "Spacing: ", all), "Spacing: ");
+    assert.equal(
+      media.applyFeedbackChip("Spacing: ", "Contrast: ", all),
+      "Contrast: ",
+    );
+    assert.equal(
+      media.applyFeedbackChip("Spacing: tighten gap", "Contrast: ", all),
+      "Contrast: tighten gap",
+    );
+    assert.equal(
+      media.applyFeedbackChip("tighten gap", "Spacing: ", all),
+      "Spacing: tighten gap",
+    );
+    assert.equal(
+      media.applyFeedbackChip("Looks good", "Looks good", all),
+      "Looks good",
+    );
+  });
 });

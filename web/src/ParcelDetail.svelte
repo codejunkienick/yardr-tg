@@ -276,7 +276,7 @@
 {/if}
 
 {#if detail.media?.length}
-  <MediaGallery bead={detail.id} items={detail.media} {tr} {loadMedia} bind:index={mediaIndex} />
+  <MediaGallery bead={detail.id} items={detail.media} {tr} {loadMedia} {addNote} {writing} bind:index={mediaIndex} />
 {/if}
 
 <ol class="timeline">
