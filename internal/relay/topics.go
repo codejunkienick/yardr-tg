@@ -24,6 +24,7 @@ var (
 	ErrNoTopic      = errors.New("topic is not configured, created or served")
 	ErrTopicDeleted = errors.New("topic has been deleted")
 	ErrNotDynamic   = errors.New("topic must be a served dynamic topic")
+	ErrConflict     = errors.New("topic and conversation do not match")
 )
 
 // Topics maps the paired chat's forum topics: configured [[topic]] tables
@@ -142,11 +143,15 @@ func (t *Topics) crewRoutes(ctx context.Context, crew string) ([]Route, error) {
 
 // Resolve is the route a /v1 request names: topic by a served topic's
 // name, else conversation by id, else the paired chat. ErrUnresolved for
-// one this bridge does not serve.
+// one this bridge does not serve, ErrConflict for a general topic paired
+// with a non-general conversation.
 func (t *Topics) Resolve(ctx context.Context, topic, conversation string) (Route, error) {
 	if topic == "" || topic == "general" {
 		if conversation == "" || conversation == t.main().Conversation {
 			return t.main(), nil
+		}
+		if topic == "general" {
+			return Route{}, ErrConflict
 		}
 	}
 	served, err := t.Served(ctx)

@@ -87,7 +87,7 @@ func (s *Server) route(ctx context.Context, req request) (relay.Route, error) {
 		return relay.Route{}, err
 	}
 	rt, err := s.relay.Topics().Resolve(ctx, topic, conv)
-	if errors.Is(err, relay.ErrUnresolved) || errors.Is(err, relay.ErrNoTopic) {
+	if errors.Is(err, relay.ErrUnresolved) || errors.Is(err, relay.ErrNoTopic) || errors.Is(err, relay.ErrConflict) {
 		return rt, refuse("%s", err.Error())
 	}
 	return rt, err

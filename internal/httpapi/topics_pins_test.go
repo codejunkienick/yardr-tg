@@ -71,6 +71,7 @@ func TestTopicPin(t *testing.T) {
 	for name, sel := range map[string]map[string]any{
 		"thread vs topic": {"message_thread_id": 99, "topic": "ops"},
 		"topic vs conv":   {"topic": "ops", "conversation": "1001"},
+		"general vs conv": {"topic": "general", "conversation": "1001:topic:77"},
 		"unknown topic":   {"topic": "nope"},
 	} {
 		sel["slot"], sel["text"] = "status", "x"
@@ -261,6 +262,9 @@ func TestTopicRouting(t *testing.T) {
 	}
 	if c, _ := b.post(t, "/v1/send", secret, map[string]any{"text": "x", "key": "t2", "conversation": "1001:topic:99"}); c != 400 {
 		t.Fatalf("send to an unserved thread: %d", c)
+	}
+	if c, _ := b.post(t, "/v1/send", secret, map[string]any{"text": "x", "key": "t3", "topic": "general", "conversation": "1001:topic:77"}); c != 400 {
+		t.Fatalf("send with general topic and topic conversation: %d", c)
 	}
 	if c, _ := b.post(t, "/v1/topic-delete", secret, map[string]any{"topic": "Ops"}); c != 400 || len(b.called("deleteForumTopic")) != 0 {
 		t.Fatalf("delete configured topic: %d", c)
