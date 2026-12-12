@@ -441,6 +441,7 @@
  "mini.weight_reads": "widens what a standing grant of read reaches",
  "mini.weight_trust": "widens who the yard listens to",
  "mini.your_turn_partial_empty": "No open asks, but ready-to-move parcels could not be loaded.",
+ "mini.inbox_ask_sensitive": "Sensitive ask — open in Telegram chat",
  "nudge.button.cancel": "Cancel",
  "nudge.button.nudge": "Nudge",
  "nudge.button.other_member": "Other member",

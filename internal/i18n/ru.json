@@ -441,6 +441,7 @@
  "mini.weight_reads": "расширяет область постоянного доступа на чтение",
  "mini.weight_trust": "расширяет круг тех, кому доверяет yard",
  "mini.your_turn_partial_empty": "Открытых вопросов нет, но готовые к переносу посылки не удалось загрузить.",
+ "mini.inbox_ask_sensitive": "Важный вопрос — откройте в чате Telegram",
  "nudge.button.cancel": "Отмена",
  "nudge.button.nudge": "Толкнуть",
  "nudge.button.other_member": "Другой член crew",
