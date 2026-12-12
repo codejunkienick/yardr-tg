@@ -3,8 +3,14 @@ import {
   type Detail,
   type EventTick,
   type Filter,
+  filterInboxItems,
   formatDuration,
   type Home,
+  type InboxFilter,
+  type InboxItem,
+  type InboxMode,
+  type InboxResponse,
+  inboxFilterCounts,
   type Move,
   miniAPI,
   RequestError,
@@ -39,6 +45,8 @@ const ignoredEventKinds = new Set([
   "inbox_shown",
   "replied",
   "mail",
+  "mail_read",
+  "notifications_read",
   "peer_message_sent",
   "peer_message_failed",
   "crew_usage",
@@ -52,6 +60,50 @@ const ignoredEventKinds = new Set([
   "handoff",
   "nudge_held",
 ]);
+
+const inboxIgnoredEventKinds = new Set([
+  "inbox_shown",
+  "crew_usage",
+  "crew_status",
+  "crew_started",
+  "crew_stopped",
+  "crew_rotation_asked",
+  "crew_context_asked",
+  "crew_restart_requested",
+  "crew_switch_requested",
+  "handoff",
+  "nudge_held",
+]);
+
+function invalidatesInbox(kind: string): boolean {
+  if (!kind || inboxIgnoredEventKinds.has(kind)) return false;
+  return (
+    kind === "mail" ||
+    kind === "mail_read" ||
+    kind === "inbox_read" ||
+    kind === "replied" ||
+    kind === "hook" ||
+    kind === "notifications_read" ||
+    kind === "notification" ||
+    kind === "noted" ||
+    kind === "note" ||
+    kind === "ask" ||
+    kind === "asked" ||
+    kind === "answered" ||
+    kind === "peer_message_sent" ||
+    kind === "peer_message_failed" ||
+    kind.startsWith("mail_") ||
+    kind.startsWith("notification") ||
+    kind.startsWith("ask") ||
+    kind.startsWith("card") ||
+    kind.startsWith("note") ||
+    kind.startsWith("subscrib") ||
+    kind.startsWith("subscription") ||
+    kind.startsWith("hook") ||
+    kind.startsWith("bead_") ||
+    !ignoredEventKinds.has(kind)
+  );
+}
 
 export class MiniState {
   readonly initData = webApp?.initData ?? "";
@@ -72,6 +124,20 @@ export class MiniState {
   detailLoading = $state(false);
   detailUpdatedAt = $state<number>();
   detailIssue = $state<Issue>();
+  inboxOpen = $state(false);
+  inbox = $state<InboxResponse>();
+  inboxLoading = $state(false);
+  inboxUpdatedAt = $state<number>();
+  inboxIssue = $state<Issue>();
+  inboxStale = $state(false);
+  inboxStaleCards = $state<Record<string, number>>({});
+  inboxFilter = $state<InboxFilter>("all");
+  inboxMode = $state<InboxMode>("simple");
+  inboxSelectedKey = $state("");
+  inboxWide = $state(false);
+  inboxScrollTop = 0;
+  inboxFocusKey = "";
+  returnFocusInboxBtn = false;
   mediaIndex = $state<number>();
   mediaCompare = $state<[number, number]>();
   mediaNoteOpen = $state(false);
@@ -85,12 +151,17 @@ export class MiniState {
   #toastTimer: ReturnType<typeof setTimeout> | undefined;
   #homeRequest: AbortController | undefined;
   #detailRequest: AbortController | undefined;
+  #inboxRequest: AbortController | undefined;
   #eventsAbort: AbortController | undefined;
   #reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   #homeRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   #detailRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+  #inboxRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   #homeRefreshDeadline = 0;
   #detailRefreshDeadline = 0;
+  #inboxRefreshDeadline = 0;
+  #inboxRefreshPending = false;
+  #inboxStaleSeq = 0;
   #eventsBackoff = eventBackoffMinMs;
   #eventsExpired = false;
   #homeStale = false;
@@ -135,11 +206,45 @@ export class MiniState {
     this.detailStack.at(-1) ||
       this.tr(this.tab === "lines" ? "mini.back_lines" : "mini.back_parcels"),
   );
-  issue = $derived(this.detailID ? this.detailIssue : this.homeIssue);
-  hasContent = $derived(Boolean(this.detailID ? this.detail : this.home));
-  loading = $derived(this.detailID ? this.detailLoading : this.homeLoading);
+  inboxItems = $derived(this.inbox?.items ?? []);
+  inboxCounts = $derived(inboxFilterCounts(this.inboxItems));
+  inboxFiltered = $derived(filterInboxItems(this.inboxItems, this.inboxFilter));
+  inboxSelectedItem = $derived<InboxItem | undefined>(
+    this.inboxFiltered.find((item) => item.key === this.inboxSelectedKey),
+  );
+  inboxSelectedAskStale = $derived(
+    this.inboxStale ||
+      this.inboxIssue === "offline" ||
+      Boolean(
+        this.inboxSelectedItem?.card_id &&
+          this.inboxStaleCards[this.inboxSelectedItem.card_id],
+      ),
+  );
+  issue = $derived(
+    this.detailID
+      ? this.detailIssue
+      : this.inboxOpen
+        ? this.inboxIssue
+        : this.homeIssue,
+  );
+  hasContent = $derived(
+    Boolean(
+      this.detailID ? this.detail : this.inboxOpen ? this.inbox : this.home,
+    ),
+  );
+  loading = $derived(
+    this.detailID
+      ? this.detailLoading
+      : this.inboxOpen
+        ? this.inboxLoading
+        : this.homeLoading,
+  );
   updatedLabel = $derived.by(() => {
-    const at = this.detailID ? this.detailUpdatedAt : this.homeUpdatedAt;
+    const at = this.detailID
+      ? this.detailUpdatedAt
+      : this.inboxOpen
+        ? this.inboxUpdatedAt
+        : this.homeUpdatedAt;
     if (!at) return "";
     const seconds = Math.max(0, Math.floor((this.now - at) / 1000));
     if (seconds < 5) return this.tr("mini.updated_now");
@@ -166,6 +271,8 @@ export class MiniState {
       this.#clearRefreshTimers();
       this.#homeRequest?.abort();
       this.#detailRequest?.abort();
+      this.#inboxRequest?.abort();
+      this.#inboxRequest = undefined;
       clearTimeout(this.#toastTimer);
       clearInterval(clock);
     };
@@ -206,6 +313,9 @@ export class MiniState {
     if (this.detailID) {
       this.#homeStale = true;
       void this.#loadDetail(this.detailID, true);
+    } else if (this.inboxOpen) {
+      this.#homeStale = true;
+      void this.loadInbox();
     } else {
       void this.loadHome();
     }
@@ -240,6 +350,15 @@ export class MiniState {
     this.#eventsExpired = true;
     this.#stopEvents();
     this.#clearRefreshTimers();
+    this.#inboxRequest?.abort();
+    this.#inboxRequest = undefined;
+    this.inbox = undefined;
+    this.inboxSelectedKey = "";
+    this.inboxUpdatedAt = undefined;
+    this.inboxLoading = false;
+    this.inboxStale = false;
+    this.inboxStaleCards = {};
+    if (this.inboxOpen) this.inboxIssue = "expired";
   }
 
   #clearRefreshTimers() {
@@ -249,6 +368,10 @@ export class MiniState {
     clearTimeout(this.#detailRefreshTimer);
     this.#detailRefreshTimer = undefined;
     this.#detailRefreshDeadline = 0;
+    clearTimeout(this.#inboxRefreshTimer);
+    this.#inboxRefreshTimer = undefined;
+    this.#inboxRefreshDeadline = 0;
+    this.#inboxRefreshPending = false;
   }
 
   async #streamLoop(ctrl: AbortController) {
@@ -270,6 +393,7 @@ export class MiniState {
       if (err instanceof RequestError && err.expired) {
         this.#markExpired();
         if (this.detailID) this.detailIssue = "expired";
+        else if (this.inboxOpen) this.inboxIssue = "expired";
         else this.homeIssue = "expired";
         return;
       }
@@ -298,7 +422,19 @@ export class MiniState {
   }
 
   #onEvent(tick: EventTick) {
-    if (this.#stopped || document.hidden || ignoredEventKinds.has(tick.kind)) {
+    if (this.#stopped || document.hidden) {
+      return;
+    }
+    if (this.inboxOpen && !this.detailID) {
+      if (!ignoredEventKinds.has(tick.kind)) {
+        this.#homeStale = true;
+      }
+      if (invalidatesInbox(tick.kind)) {
+        this.#scheduleInboxRefresh();
+      }
+      return;
+    }
+    if (ignoredEventKinds.has(tick.kind)) {
       return;
     }
     if (this.detailID) {
@@ -320,9 +456,46 @@ export class MiniState {
     if (this.detailID) {
       this.#homeStale = true;
       if (!this.writing) this.#scheduleDetailRefresh();
+    } else if (this.inboxOpen) {
+      this.#homeStale = true;
+      this.#scheduleInboxRefresh();
     } else {
       this.#scheduleHomeRefresh();
     }
+  }
+
+  #scheduleInboxRefresh() {
+    if (this.#eventsExpired || !this.inboxOpen || this.detailID) return;
+    if (this.#inboxRequest) {
+      this.#inboxRefreshPending = true;
+      return;
+    }
+    const now = Date.now();
+    if (!this.#inboxRefreshDeadline) {
+      this.#inboxRefreshDeadline = now + eventMaxWaitMs;
+    }
+    const delay = Math.max(
+      0,
+      Math.min(eventDebounceMs, this.#inboxRefreshDeadline - now),
+    );
+    clearTimeout(this.#inboxRefreshTimer);
+    this.#inboxRefreshTimer = setTimeout(() => {
+      this.#inboxRefreshTimer = undefined;
+      this.#inboxRefreshDeadline = 0;
+      if (
+        !this.#stopped &&
+        !document.hidden &&
+        this.inboxOpen &&
+        !this.detailID &&
+        !this.#eventsExpired
+      ) {
+        if (this.#inboxRequest) {
+          this.#inboxRefreshPending = true;
+          return;
+        }
+        void this.loadInbox();
+      }
+    }, delay);
   }
 
   #scheduleHomeRefresh() {
@@ -339,7 +512,12 @@ export class MiniState {
     this.#homeRefreshTimer = setTimeout(() => {
       this.#homeRefreshTimer = undefined;
       this.#homeRefreshDeadline = 0;
-      if (!this.#stopped && !document.hidden && !this.detailID) {
+      if (
+        !this.#stopped &&
+        !document.hidden &&
+        !this.detailID &&
+        !this.inboxOpen
+      ) {
         void this.loadHome();
       }
     }, delay);
@@ -389,6 +567,26 @@ export class MiniState {
       this.detailLoading = false;
       this.detailUpdatedAt = undefined;
       this.detailIssue = undefined;
+      if (this.#homeStale) {
+        this.#homeStale = false;
+        void this.loadHome();
+      }
+    } else if (this.inboxOpen) {
+      if (this.inboxSelectedKey && !this.inboxWide) {
+        this.inboxFocusKey = this.inboxSelectedKey;
+        this.inboxSelectedKey = "";
+        return;
+      }
+      clearTimeout(this.#inboxRefreshTimer);
+      this.#inboxRefreshTimer = undefined;
+      this.#inboxRefreshDeadline = 0;
+      this.#inboxRefreshPending = false;
+      this.#inboxRequest?.abort();
+      this.#inboxRequest = undefined;
+      this.inboxOpen = false;
+      this.inboxSelectedKey = "";
+      this.inboxLoading = false;
+      this.returnFocusInboxBtn = true;
       if (this.#homeStale) {
         this.#homeStale = false;
         void this.loadHome();
@@ -506,13 +704,139 @@ export class MiniState {
     return this.#loadDetail(id, this.detailID === id);
   };
 
+  openInbox = () => {
+    if (this.inboxOpen) return;
+    haptic?.selectionChanged();
+    if (this.#homeRefreshTimer) {
+      clearTimeout(this.#homeRefreshTimer);
+      this.#homeRefreshTimer = undefined;
+      this.#homeRefreshDeadline = 0;
+      this.#homeStale = true;
+    }
+    this.inboxOpen = true;
+    this.inboxSelectedKey = "";
+    this.inboxScrollTop = 0;
+    this.inboxFocusKey = "";
+    if (this.#eventsExpired) {
+      this.inbox = undefined;
+      this.inboxIssue = "expired";
+      return;
+    }
+    return this.loadInbox();
+  };
+
+  selectInboxFilter = (next: InboxFilter) => {
+    if (this.inboxFilter === next) return;
+    this.inboxFilter = next;
+    this.inboxScrollTop = 0;
+    haptic?.selectionChanged();
+  };
+
+  selectInboxMode = (next: InboxMode) => {
+    if (this.inboxMode === next) return;
+    this.inboxMode = next;
+    haptic?.selectionChanged();
+  };
+
+  selectInboxItem = (key: string) => {
+    if (!key) return;
+    this.inboxSelectedKey = key;
+    this.inboxFocusKey = key;
+    haptic?.selectionChanged();
+  };
+
+  closeInboxItem = () => {
+    if (!this.inboxSelectedKey) return;
+    this.inboxFocusKey = this.inboxSelectedKey;
+    this.inboxSelectedKey = "";
+  };
+
+  loadInbox = async () => {
+    if (this.#eventsExpired) {
+      this.inbox = undefined;
+      this.inboxSelectedKey = "";
+      this.inboxIssue = "expired";
+      this.inboxStale = false;
+      this.inboxStaleCards = {};
+      return;
+    }
+    clearTimeout(this.#inboxRefreshTimer);
+    this.#inboxRefreshTimer = undefined;
+    this.#inboxRefreshDeadline = 0;
+    this.#inboxRefreshPending = false;
+    this.#inboxRequest?.abort();
+    const request = new AbortController();
+    this.#inboxRequest = request;
+    const startedSeq = this.#inboxStaleSeq;
+    this.inboxLoading = true;
+    this.inboxIssue = undefined;
+    try {
+      const result = await this.api.inbox(request.signal);
+      if (request.signal.aborted || !this.inboxOpen) return;
+      if (
+        !result ||
+        !Array.isArray(result.items) ||
+        !Array.isArray(result.unavailable) ||
+        !Array.isArray(result.limited)
+      ) {
+        throw new Error("Invalid Mini App inbox response");
+      }
+      this.inbox = result;
+      this.inboxUpdatedAt = Date.now();
+      this.inboxIssue = undefined;
+      this.inboxStale = false;
+      const nextStaleCards: Record<string, number> = {};
+      for (const [cardID, seq] of Object.entries(this.inboxStaleCards)) {
+        if (seq > startedSeq) nextStaleCards[cardID] = seq;
+      }
+      this.inboxStaleCards = nextStaleCards;
+      if (
+        this.inboxSelectedKey &&
+        !result.items.some((item) => item.key === this.inboxSelectedKey)
+      ) {
+        this.inboxSelectedKey = "";
+      }
+    } catch (err) {
+      if (!request.signal.aborted) {
+        const issue = issueOf(err);
+        if (issue === "expired") {
+          this.#markExpired();
+          this.inboxIssue = "expired";
+        } else {
+          this.inboxIssue = issue;
+          this.inboxStale = true;
+        }
+      }
+    } finally {
+      if (this.#inboxRequest === request) {
+        this.#inboxRequest = undefined;
+      }
+      if (!request.signal.aborted) {
+        this.inboxLoading = false;
+        if (
+          this.#inboxRefreshPending &&
+          !this.#stopped &&
+          !document.hidden &&
+          this.inboxOpen &&
+          !this.detailID &&
+          !this.#eventsExpired
+        ) {
+          this.#inboxRefreshPending = false;
+          this.#scheduleInboxRefresh();
+        }
+      }
+    }
+  };
+
   retry = () => {
+    if (this.#eventsExpired) return;
     haptic?.impactOccurred("light");
-    if (!this.#eventsExpired && !this.#eventsAbort && !document.hidden) {
+    if (!this.#eventsAbort && !document.hidden) {
       this.#eventsBackoff = eventBackoffMinMs;
       this.#startEvents();
     }
     if (this.detailID) return this.#loadDetail(this.detailID, true);
+    if (this.inboxOpen) return this.loadInbox();
     return this.loadHome();
   };
 
@@ -574,29 +898,64 @@ export class MiniState {
     }
   }
 
-  openAsk = async (cardID: string) => {
-    if (!this.detail || this.openingAsk) return;
-    this.openingCardID = cardID;
+  openAskFor = async (beadID: string, cardID: string) => {
+    const bead = beadID.trim();
+    const card = cardID.trim();
+    if (!bead || !card || this.openingAsk || this.#eventsExpired) return;
+    if (
+      this.inboxOpen &&
+      !this.detailID &&
+      (this.inboxStale ||
+        this.inboxIssue === "offline" ||
+        Boolean(this.inboxStaleCards[card]))
+    ) {
+      return;
+    }
+    this.openingCardID = card;
     try {
-      await this.#post(
-        `/beads/${encodeURIComponent(this.detail.id)}/open-ask`,
-        {
-          card_id: cardID,
-        },
-      );
+      await this.#post(`/beads/${encodeURIComponent(bead)}/open-ask`, {
+        card_id: card,
+      });
       haptic?.notificationOccurred("success");
       webApp?.close();
     } catch (err) {
       haptic?.notificationOccurred("error");
       if (err instanceof RequestError && err.expired) {
         this.#markExpired();
-        this.detailIssue = "expired";
+        if (this.detailID) this.detailIssue = "expired";
+        else if (this.inboxOpen) this.inboxIssue = "expired";
+        else this.homeIssue = "expired";
+      } else if (this.inboxOpen && !this.detailID) {
+        if (
+          err instanceof RequestError &&
+          (err.status === 404 || err.status === 409)
+        ) {
+          this.inboxStaleCards = {
+            ...this.inboxStaleCards,
+            [card]: ++this.#inboxStaleSeq,
+          };
+        }
+        const msgKey =
+          err instanceof RequestError && err.status === 404
+            ? "mini.inbox_ask_gone"
+            : err instanceof RequestError && err.status === 409
+              ? "mini.inbox_ask_unconfirmed"
+              : "mini.open_ask_failed";
+        this.showToast(this.tr(msgKey), {
+          label: this.tr("mini.refresh"),
+          run: () => void this.retry(),
+        });
       } else {
         this.showToast(this.tr("mini.open_ask_failed"));
       }
     } finally {
       this.openingCardID = "";
     }
+  };
+
+  openAsk = async (cardID: string) => {
+    if (!this.detail) return;
+    return this.openAskFor(this.detail.id, cardID);
   };
 
   writeBead = async (move?: Move, note = "", expectedRevision?: string) => {

@@ -238,6 +238,83 @@ export interface EventTick {
   bead?: string;
 }
 
+export type InboxKind =
+  | "ask"
+  | "mail"
+  | "reply"
+  | "timer"
+  | "peer"
+  | "mention"
+  | "note"
+  | "hook";
+export type InboxOrigin = "internal" | "external";
+export type InboxSection = "mail" | "notifications" | "asks";
+export type InboxFilter = "all" | "internal" | "external";
+export type InboxMode = "simple" | "detailed";
+
+export interface InboxItem {
+  key: string;
+  kind: InboxKind | string;
+  origin: InboxOrigin | string;
+  at: string;
+  sender?: string;
+  source?: string;
+  title?: string;
+  excerpt?: string;
+  reply_to?: string;
+  answered_preview?: string;
+  as?: string;
+  bead?: string;
+  card_id?: string;
+  default_at?: string;
+  hidden?: boolean;
+}
+
+export interface InboxResponse {
+  items: InboxItem[];
+  unavailable: InboxSection[];
+  limited: InboxSection[];
+}
+
+export function isExternalInboxItem(item: InboxItem): boolean {
+  return (
+    item.origin !== "internal" || item.kind === "peer" || item.kind === "hook"
+  );
+}
+
+export function isEligibleLocalAsk(item: InboxItem): boolean {
+  return (
+    item.kind === "ask" &&
+    item.origin === "internal" &&
+    Boolean(item.bead?.trim()) &&
+    Boolean(item.card_id?.trim()) &&
+    !item.sender?.includes("@")
+  );
+}
+
+export function filterInboxItems(
+  items: InboxItem[],
+  filter: InboxFilter,
+): InboxItem[] {
+  if (filter === "all") return items;
+  const wantExternal = filter === "external";
+  return items.filter((item) => isExternalInboxItem(item) === wantExternal);
+}
+
+export function inboxFilterCounts(
+  items: InboxItem[],
+): Record<InboxFilter, number> {
+  let external = 0;
+  for (const item of items) {
+    if (isExternalInboxItem(item)) external++;
+  }
+  return {
+    all: items.length,
+    internal: items.length - external,
+    external,
+  };
+}
+
 // status is the HTTP status, or 0 when no response arrived (offline, timeout).
 export class RequestError extends Error {
   constructor(readonly status: number) {
@@ -320,6 +397,9 @@ export function miniAPI(initData: string) {
   return {
     async json<T>(path: string, options?: RequestInit): Promise<T> {
       return request(path, options, (response) => response.json());
+    },
+    async inbox(signal?: AbortSignal): Promise<InboxResponse> {
+      return request("/inbox", { signal }, (response) => response.json());
     },
     async media(
       bead: string,

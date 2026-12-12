@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { fade } from "svelte/transition";
+  import InboxView from "./InboxView.svelte";
   import LinesView from "./LinesView.svelte";
   import ParcelDetail from "./ParcelDetail.svelte";
   import ParcelList from "./ParcelList.svelte";
@@ -13,10 +14,24 @@
   const { tr } = s;
   const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
   const viewFade = { duration: reduceMotion.matches ? 0 : 120 };
+  let inboxBtnEl = $state<HTMLButtonElement>();
 
   $effect(() => {
-    if (s.detailID || s.tab !== "parcels") backButton?.show();
+    if (s.detailID || s.inboxOpen || s.tab !== "parcels") backButton?.show();
     else backButton?.hide();
+  });
+
+  $effect(() => {
+    if (
+      !s.inboxOpen &&
+      !s.detailID &&
+      s.tab === "parcels" &&
+      s.returnFocusInboxBtn &&
+      inboxBtnEl
+    ) {
+      s.returnFocusInboxBtn = false;
+      void tick().then(() => inboxBtnEl?.focus({ preventScroll: true }));
+    }
   });
 
   onMount(() => {
@@ -59,7 +74,7 @@
           </button>
         </div>
       </header>
-    {:else}
+    {:else if !s.inboxOpen}
       <header class="topbar">
         <div class="topbar-title">
           <div class="topbar-row">
@@ -68,9 +83,24 @@
           </div>
           {#if s.updatedLabel}<span class="updated-meta">{s.updatedLabel}</span>{/if}
         </div>
-        <button type="button" class="icon-btn" class:spinning={s.loading} aria-label={tr("mini.refresh")} onclick={s.retry}>
-          <span class="spin-glyph" aria-hidden="true">↻</span>
-        </button>
+        <div class="topbar-actions">
+          {#if s.tab === "parcels"}
+            <button
+              type="button"
+              class="inbox-btn"
+              bind:this={inboxBtnEl}
+              onclick={() => s.openInbox()}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M2 13h6l2 3h4l2-3h6M3 11l3-7h12l4 9v7H2v-7l1-2Z" />
+              </svg>
+              <span>{tr("mini.inbox_title")}</span>
+            </button>
+          {/if}
+          <button type="button" class="icon-btn" class:spinning={s.loading} aria-label={tr("mini.refresh")} onclick={s.retry}>
+            <span class="spin-glyph" aria-hidden="true">↻</span>
+          </button>
+        </div>
       </header>
     {/if}
 
@@ -91,6 +121,39 @@
           <div class="empty-card" role="status">{tr("mini.loading")}</div>
         {/if}
       </main>
+    {:else if s.inboxOpen}
+      <InboxView
+        inbox={s.inbox}
+        filtered={s.inboxFiltered}
+        counts={s.inboxCounts}
+        filter={s.inboxFilter}
+        mode={s.inboxMode}
+        selectedKey={s.inboxSelectedKey}
+        selectedItem={s.inboxSelectedItem}
+        wide={s.inboxWide}
+        loading={s.inboxLoading}
+        issue={s.inboxIssue}
+        askStale={s.inboxSelectedAskStale}
+        updatedLabel={s.updatedLabel}
+        now={s.now}
+        lang={s.lang}
+        openingAsk={s.openingAsk}
+        openingCardID={s.openingCardID}
+        scrollTop={s.inboxScrollTop}
+        focusKey={s.inboxFocusKey}
+        fadeDuration={viewFade.duration}
+        {tr}
+        onWideChange={(next) => { s.inboxWide = next; }}
+        onScrollChange={(top) => { s.inboxScrollTop = top; }}
+        onFocusRestored={() => { s.inboxFocusKey = ""; }}
+        selectFilter={s.selectInboxFilter}
+        selectMode={s.selectInboxMode}
+        selectItem={s.selectInboxItem}
+        closeItem={s.closeInboxItem}
+        onBack={() => { haptic?.selectionChanged(); s.goBack(); }}
+        onRefresh={s.retry}
+        openAskFor={s.openAskFor}
+      />
     {:else if s.tab === "parcels"}
       <ParcelList home={s.home} now={s.now} lang={s.lang} filter={s.filter} sort={s.sort} {tr}
         selectFilter={s.selectFilter} selectSort={s.selectSort} openDetail={s.openDetail}
@@ -124,7 +187,7 @@
         {/if}
         <button type="button" class="action-btn" onclick={s.askYardmaster}>{tr("mini.ask_yardmaster")}</button>
       </div>
-    {:else}
+    {:else if !s.inboxOpen}
       <nav class="tabbar" aria-labelledby="view-title">
         <button type="button" class="tab" aria-current={s.tab === "parcels" ? "page" : undefined} onclick={() => s.selectTab("parcels")}>
           <span class="parcel-mark" aria-hidden="true"></span>{tr("mini.parcels")}
@@ -203,7 +266,7 @@
     text-overflow: ellipsis;
   }
 
-  .icon-btn, .back-btn {
+  .icon-btn, .back-btn, .inbox-btn {
     border: 1px solid var(--border);
     background: var(--surface);
     color: var(--text-2);
@@ -216,6 +279,23 @@
     align-items: center;
     justify-content: center;
     gap: 5px;
+    flex-shrink: 0;
+  }
+
+  .inbox-btn {
+    color: var(--text);
+    font-weight: 600;
+    gap: 6px;
+  }
+
+  .inbox-btn svg {
+    width: 17px;
+    height: 17px;
+    stroke: currentColor;
+    stroke-width: 1.85;
+    fill: none;
+    stroke-linecap: round;
+    stroke-linejoin: round;
     flex-shrink: 0;
   }
 

@@ -2,14 +2,18 @@ package mini
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	"yardr-tg/internal/cards"
 	"yardr-tg/internal/config"
+	"yardr-tg/internal/store"
 	"yardr-tg/internal/testutil"
 	"yardr-tg/internal/yard"
 )
@@ -17,24 +21,12 @@ import (
 func newInboxServer(t *testing.T, y *testutil.Yard, actor string, filter config.CardFilter) (*Server, string) {
 	t.Helper()
 	now := time.Date(2026, 12, 12, 10, 30, 0, 0, time.UTC)
-	cfg := config.Config{
-		Yard:     "fixture-yard",
-		Language: "en",
-		Bot:      config.Bot{UserID: 7},
-		Yardr:    config.Yardr{CardFilter: filter},
-		Mini:     config.Mini{Enabled: true, MaxAgeSeconds: 3600},
-	}
+	cfg := config.Config{Yard: "fixture-yard", Language: "en", Bot: config.Bot{UserID: 7}, Yardr: config.Yardr{CardFilter: filter}, Mini: config.Mini{Enabled: true, MaxAgeSeconds: 3600}}
 	var yc *yard.Client
 	if y != nil {
 		yc = y.Client(t, actor)
 	}
-	s, err := New(Options{
-		Config:    &cfg,
-		BotToken:  testToken,
-		HasSecret: func(str string) bool { return config.HasSecret(str, testToken) },
-		Yard:      yc,
-		Now:       func() time.Time { return now },
-	})
+	s, err := New(Options{Config: &cfg, BotToken: testToken, HasSecret: func(str string) bool { return config.HasSecret(str, testToken) }, Yard: yc, Now: func() time.Time { return now }})
 	must0(t, err)
 	return s, signInitData(now, 0, `{"id":7}`, "")
 }
@@ -42,17 +34,12 @@ func newInboxServer(t *testing.T, y *testutil.Yard, actor string, filter config.
 func TestMiniInboxMissingYardOrActor(t *testing.T) {
 	y := testutil.NewYard(t)
 	for _, tc := range []struct {
-		name  string
-		yard  *testutil.Yard
-		actor string
-	}{
-		{"nil yard", nil, ""},
-		{"empty actor", y, ""},
-	} {
+		name string
+		yard *testutil.Yard
+	}{{"nil yard", nil}, {"empty actor", y}} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, auth := newInboxServer(t, tc.yard, tc.actor, config.CardFilter{})
-			w := miniReq(s, "GET", "/mini/api/inbox?actor=other&seq=99", auth, "")
-			if w.Code != 503 || y.Len() != 0 {
+			s, auth := newInboxServer(t, tc.yard, "", config.CardFilter{})
+			if w := miniReq(s, "GET", "/mini/api/inbox?actor=other&seq=99", auth, ""); w.Code != 503 || y.Len() != 0 {
 				t.Fatalf("status=%d calls=%d body=%s", w.Code, y.Len(), w.Body.String())
 			}
 		})
@@ -157,28 +144,22 @@ func TestMiniInboxProjectionAndSecurity(t *testing.T) {
 	if it := byKey["mail:4"]; it.Kind != "timer" || it.Origin != "internal" {
 		t.Errorf("mail:4=%+v", it)
 	}
-	if it := byKey["mail:5"]; it.Origin != "external" || it.Kind != "peer" || it.As != "kai" || it.Sender != "kai@tanaki" {
-		t.Errorf("mail:5=%+v", it)
-	}
-	if it := byKey["mail:6"]; it.Origin != "external" || it.As != "kai" || it.Sender != "kai@tanaki-new" {
-		t.Errorf("mail:6=%+v", it)
-	}
-	if it := byKey["mail:7"]; it.Origin != "external" || it.As != "" {
-		t.Errorf("unlinked peer must drop mapping: %+v", it)
-	}
-	if it := byKey["mail:8"]; it.Origin != "external" || it.Sender != "alex@imd" || it.As != "" {
-		t.Errorf("local-looking peer must stay external with peer addr and no mapping: %+v", it)
-	}
-	if it := byKey["mail:9"]; it.Origin != "external" || it.As != "" {
-		t.Errorf("forged mapping in prose must not set As: %+v", it)
-	}
-	if it := byKey["mail:10"]; !it.Hidden || it.Excerpt != "" {
-		t.Errorf("secret after clip must withhold excerpt: %+v", it)
+	for _, tc := range []struct{ key, kind, sender, as string }{
+		{"mail:5", "peer", "kai@tanaki", "kai"},
+		{"mail:6", "peer", "kai@tanaki-new", "kai"},
+		{"mail:7", "peer", "", ""},
+		{"mail:8", "peer", "alex@imd", ""},
+		{"mail:9", "peer", "alex@imd", ""},
+	} {
+		it := byKey[tc.key]
+		if it.Origin != "external" || it.Kind != tc.kind || it.As != tc.as || (tc.sender != "" && it.Sender != tc.sender) {
+			t.Errorf("%s=%+v", tc.key, it)
+		}
 	}
 	if it := byKey["mail:11"]; it.Excerpt != "Clean ANSI bidi" || it.AnsweredPreview != "" {
 		t.Errorf("ANSI/bidi/quote secret handling: %+v", it)
 	}
-	for _, k := range []string{"mail:12", "mail:13", "mail:14", "mail:15", "mail:16", "mail:17"} {
+	for _, k := range []string{"mail:10", "mail:12", "mail:13", "mail:14", "mail:15", "mail:16", "mail:17"} {
 		if it := byKey[k]; !it.Hidden || it.Excerpt != "" || it.AnsweredPreview != "" {
 			t.Errorf("%s must withhold excluded content: %+v", k, it)
 		}
@@ -220,48 +201,81 @@ func TestMiniInboxProjectionAndSecurity(t *testing.T) {
 func TestMiniInboxCapsMalformedAndOutages(t *testing.T) {
 	base := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
 	y := testutil.NewYard(t)
-	letters := make([]yard.Letter, 41)
-	for i := range letters {
+	letters, cardList := make([]yard.Letter, 41), make([]yard.Card, 41)
+	for i := range 41 {
 		letters[i] = yard.Letter{Seq: uint64(i + 1), At: base.Add(time.Duration(i) * time.Second), From: "yor", To: "nick", Text: "m"}
-	}
-	cards := make([]yard.Card, 41)
-	for i := range cards {
 		seq := uint64(100 + i)
-		id := "ask:yt-1:" + strconv.FormatUint(seq, 10)
-		cards[i] = yard.Card{ID: id, Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-1", Ask: seq, To: "nick", Asker: "yardmaster", Since: base, Title: "q"}
+		cardList[i] = yard.Card{ID: "ask:yt-1:" + strconv.FormatUint(seq, 10), Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-1", Ask: seq, To: "nick", Asker: "yardmaster", Since: base, Title: "q"}
 	}
 	y.Result("UserInbox", yard.Mailbox{Unread: 50, Mail: letters})
 	y.Result("UserNotifications", yard.NotificationPage{Unread: 45, Notifications: []yard.Notification{{Seq: 200, At: base, Source: "yardr", Kind: "closed", Title: "ok"}}})
-	y.Result("Cards", cards)
+	y.Result("Cards", cardList)
 
 	s, auth := newInboxServer(t, y, "nick", config.CardFilter{})
-	w := miniReq(s, "GET", "/mini/api/inbox", auth, "")
-	if w.Code != 200 {
-		t.Fatalf("cap status=%d", w.Code)
-	}
 	var got inboxResponse
-	must0(t, json.Unmarshal(w.Body.Bytes(), &got))
-	if !slices.Equal(got.Limited, []string{"mail", "notifications", "asks"}) || len(got.Items) != 81 {
-		t.Fatalf("limited=%v len=%d", got.Limited, len(got.Items))
+	if w := miniReq(s, "GET", "/mini/api/inbox", auth, ""); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || !slices.Equal(got.Limited, []string{"mail", "notifications", "asks"}) || len(got.Items) != 81 {
+		t.Fatalf("cap limited=%v len=%d", got.Limited, len(got.Items))
 	}
-
 	// Malformed mail section (seq=0) fails independently; notifications refuses; asks survives.
 	y.Result("UserInbox", yard.Mailbox{Mail: []yard.Letter{{Seq: 0, At: base, From: "yor", To: "nick", Text: "bad"}}})
 	y.Refuse("UserNotifications", "internal")
-	w2 := miniReq(s, "GET", "/mini/api/inbox", auth, "")
-	if w2.Code != 200 {
-		t.Fatalf("partial status=%d", w2.Code)
-	}
 	var partial inboxResponse
-	must0(t, json.Unmarshal(w2.Body.Bytes(), &partial))
-	if !slices.Equal(partial.Unavailable, []string{"mail", "notifications"}) || len(partial.Items) != 40 {
+	if w := miniReq(s, "GET", "/mini/api/inbox", auth, ""); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &partial) != nil || !slices.Equal(partial.Unavailable, []string{"mail", "notifications"}) || len(partial.Items) != 40 {
 		t.Fatalf("partial=%+v len=%d", partial.Unavailable, len(partial.Items))
 	}
-
 	// Total outage -> 503.
 	y.Refuse("Cards", "internal")
-	w3 := miniReq(s, "GET", "/mini/api/inbox", auth, "")
-	if w3.Code != 503 {
-		t.Fatalf("total outage status=%d, want 503", w3.Code)
+	if w := miniReq(s, "GET", "/mini/api/inbox", auth, ""); w.Code != 503 {
+		t.Fatalf("total outage status=%d, want 503", w.Code)
+	}
+}
+
+func TestMiniInboxEmbeddedAndAskHandoff(t *testing.T) {
+	now := time.Date(2026, 12, 12, 10, 30, 0, 0, time.UTC)
+	y := testutil.NewYard(t)
+	askCard := yard.Card{ID: "ask:yt-1:7", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-1", Ask: 7, To: "nick", Asker: "yardmaster", Since: now.Add(-2 * time.Minute), Title: "Switch queues?"}
+	y.Result("UserInbox", yard.Mailbox{Mail: []yard.Letter{{Seq: 1, At: now.Add(-5 * time.Minute), From: "yor", To: "nick", Text: "Exports ready"}, {Seq: 2, At: now.Add(-4 * time.Minute), From: "kai@tanaki", To: "nick", As: "kai", Text: "Staging updated"}}})
+	y.Result("UserNotifications", yard.NotificationPage{})
+	y.Result("Cards", []yard.Card{askCard})
+	y.Result("GetCard", askCard)
+	y.Result("Bead", yard.BeadView{ID: "yt-1", Asks: []yard.BeadAsk{{Ask: 7, State: yard.CardOpen, To: "nick", Asker: "yardmaster", Since: now.Add(-2 * time.Minute), Question: "Switch queues?"}}})
+	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "bridge.db"))
+	must0(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	tgf, bot := testutil.NewTelegram(t)
+	svc, err := cards.New(y.Client(t, "nick"), bot, st, cards.Options{ChatID: 7, UserID: 7, Lang: "en", Now: func() time.Time { return now }})
+	must0(t, err)
+	s, auth := newInboxServer(t, y, "nick", config.CardFilter{})
+	s.cards = svc
+
+	if w := miniReq(s, "GET", "/mini", "", ""); w.Code != 200 || !strings.Contains(w.Body.String(), "mini.inbox_title") || w.Header().Get("Content-Security-Policy") == "" {
+		t.Fatalf("embedded shell status=%d csp=%q", w.Code, w.Header().Get("Content-Security-Policy"))
+	}
+	var got inboxResponse
+	if w := miniReq(s, "GET", "/mini/api/inbox", auth, ""); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got.Items) != 3 || len(tgf.Called("sendMessage")) != 0 {
+		t.Fatalf("inbox items=%d sends=%d", len(got.Items), len(tgf.Called("sendMessage")))
+	}
+	var (
+		wg     sync.WaitGroup
+		codes  [2]int
+		msgIDs [2]int64
+	)
+	for i := range 2 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			w := miniReq(s, "POST", "/mini/api/beads/yt-1/open-ask", auth, `{"card_id":"ask:yt-1:7"}`)
+			var res struct {
+				MessageID int64 `json:"message_id"`
+			}
+			_ = json.Unmarshal(w.Body.Bytes(), &res)
+			codes[idx], msgIDs[idx] = w.Code, res.MessageID
+		}(i)
+	}
+	wg.Wait()
+	bindings, err := st.CardMessages(t.Context(), "ask:yt-1:7")
+	must0(t, err)
+	if _, hasCur, _ := st.Cursor(t.Context(), "events"); hasCur || codes != [2]int{200, 200} || msgIDs[0] == 0 || msgIDs[0] != msgIDs[1] || len(tgf.Called("sendMessage")) != 1 || len(bindings) != 1 || len(y.Called("ActCard")) != 0 {
+		t.Fatalf("codes=%v msgIDs=%v sends=%d bindings=%d acts=%d", codes, msgIDs, len(tgf.Called("sendMessage")), len(bindings), len(y.Called("ActCard")))
 	}
 }

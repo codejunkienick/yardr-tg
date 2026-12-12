@@ -9,6 +9,7 @@ describe("mini back stack and toasts", () => {
   before(async () => {
     globalThis.window ??= {};
     globalThis.window.location ??= { pathname: "/mini", search: "" };
+    globalThis.document ??= { hidden: false };
     vite = await createServer({
       root: new URL("..", import.meta.url).pathname,
       logLevel: "silent",
@@ -138,5 +139,457 @@ describe("mini back stack and toasts", () => {
     s.goBack();
     assert.equal(s.detailID, "");
     assert.equal(s.detail, undefined);
+  });
+
+  test("inbox selection, filter, back unwind, and disappeared-row clearing", async () => {
+    let items = [
+      {
+        key: "ask:yt-1:1",
+        kind: "ask",
+        origin: "internal",
+        at: "2026-12-12T10:20:00Z",
+        sender: "yardmaster",
+        title: "Switch?",
+        bead: "yt-1",
+        card_id: "ask:yt-1:1",
+      },
+      {
+        key: "mail:2",
+        kind: "peer",
+        origin: "external",
+        at: "2026-12-12T10:10:00Z",
+        sender: "alex@imd",
+        excerpt: "<b>plain text</b>",
+      },
+    ];
+    globalThis.fetch = async (url) => {
+      assert.ok(String(url).endsWith("/inbox"));
+      return new Response(
+        JSON.stringify({ items, unavailable: [], limited: [] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+    const s = new state.MiniState();
+    await s.openInbox();
+    assert.equal(s.inboxOpen, true);
+    assert.equal(s.inboxMode, "simple");
+    assert.deepEqual(s.inboxCounts, { all: 2, internal: 1, external: 1 });
+
+    s.selectInboxFilter("external");
+    assert.equal(s.inboxFiltered.length, 1);
+    s.selectInboxItem("mail:2");
+    assert.equal(s.inboxSelectedItem?.key, "mail:2");
+
+    // Refresh keeps selection when key still exists, clears when it disappears.
+    await s.loadInbox();
+    assert.equal(s.inboxSelectedKey, "mail:2");
+    items = [items[0]];
+    await s.loadInbox();
+    assert.equal(s.inboxSelectedKey, "");
+
+    // Narrow goBack unwinds item first (preserving filter), then exits inbox.
+    s.selectInboxFilter("all");
+    s.selectInboxItem("ask:yt-1:1");
+    s.inboxWide = false;
+    s.goBack();
+    assert.equal(s.inboxOpen, true);
+    assert.equal(s.inboxSelectedKey, "");
+    assert.equal(s.inboxFocusKey, "ask:yt-1:1");
+    assert.equal(s.inboxFilter, "all");
+    s.goBack();
+    assert.equal(s.inboxOpen, false);
+    assert.equal(s.returnFocusInboxBtn, true);
+  });
+
+  test("late inbox response is ignored when superseded by a newer load", async () => {
+    let releaseFirst;
+    let call = 0;
+    globalThis.fetch = async (_url, init) => {
+      call++;
+      if (call === 1) {
+        return await new Promise((resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(new DOMException("aborted", "AbortError")),
+          );
+          releaseFirst = () =>
+            resolve(
+              new Response(
+                JSON.stringify({
+                  items: [
+                    {
+                      key: "mail:stale",
+                      kind: "mail",
+                      origin: "internal",
+                      at: "2026-12-12T10:00:00Z",
+                    },
+                  ],
+                  unavailable: [],
+                  limited: [],
+                }),
+                {
+                  status: 200,
+                  headers: { "Content-Type": "application/json" },
+                },
+              ),
+            );
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              key: "mail:fresh",
+              kind: "mail",
+              origin: "internal",
+              at: "2026-12-12T10:05:00Z",
+            },
+          ],
+          unavailable: [],
+          limited: [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+    const s = new state.MiniState();
+    const first = s.openInbox();
+    const second = s.loadInbox();
+    releaseFirst?.();
+    await Promise.all([first, second]);
+    assert.deepEqual(
+      s.inbox?.items.map((i) => i.key),
+      ["mail:fresh"],
+    );
+  });
+
+  test("403 clears inbox, disables actions and stops retries until relaunch", async () => {
+    let calls = 0;
+    let status = 200;
+    globalThis.fetch = async () => {
+      calls++;
+      if (status === 403) {
+        return new Response(JSON.stringify({ error: "forbidden" }), {
+          status: 403,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              key: "ask:yt-1:9",
+              kind: "ask",
+              origin: "internal",
+              at: "2026-12-12T10:00:00Z",
+              bead: "yt-1",
+              card_id: "ask:yt-1:9",
+            },
+          ],
+          unavailable: [],
+          limited: [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+    const s = new state.MiniState();
+    await s.openInbox();
+    s.selectInboxItem("ask:yt-1:9");
+    assert.equal(s.inbox?.items.length, 1);
+
+    status = 403;
+    await s.loadInbox();
+    assert.equal(s.inbox, undefined);
+    assert.equal(s.inboxSelectedKey, "");
+    assert.equal(s.inboxIssue, "expired");
+    const after403 = calls;
+    await s.loadInbox();
+    await s.retry();
+    await s.openAskFor("yt-1", "ask:yt-1:9");
+    assert.equal(calls, after403);
+  });
+
+  test("openAskFor prevents double tap and failed handoff keeps view with refresh offer and no auto-retry", async () => {
+    let posts = 0;
+    let closed = 0;
+    let releasePost;
+    let nextStatus = 200;
+    globalThis.window.Telegram = {
+      WebApp: {
+        initData: "user=1&hash=ok",
+        close() {
+          closed++;
+        },
+      },
+    };
+    globalThis.fetch = async (url, init) => {
+      assert.equal(init.method, "POST");
+      assert.equal(url, "/mini/api/beads/yt-1/open-ask");
+      assert.deepEqual(JSON.parse(init.body), { card_id: "ask:yt-1:5" });
+      posts++;
+      if (releasePost === "wait") {
+        await new Promise((resolve) => {
+          releasePost = resolve;
+        });
+      }
+      if (nextStatus !== 200) {
+        return new Response(JSON.stringify({ error: "gone" }), {
+          status: nextStatus,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+
+    const s = new state.MiniState();
+    s.inboxOpen = true;
+    // Empty args or stale inbox refuse to send.
+    await s.openAskFor("", "ask:yt-1:5");
+    await s.openAskFor("yt-1", "");
+    s.inboxIssue = "offline";
+    await s.openAskFor("yt-1", "ask:yt-1:5");
+    assert.equal(posts, 0);
+    s.inboxIssue = undefined;
+
+    // Overlapping double tap sends only once.
+    releasePost = "wait";
+    nextStatus = 404;
+    const p1 = s.openAskFor("yt-1", "ask:yt-1:5");
+    const p2 = s.openAskFor("yt-1", "ask:yt-1:5");
+    releasePost();
+    await Promise.all([p1, p2]);
+    assert.equal(posts, 1);
+    assert.equal(closed, 0);
+    assert.equal(s.inboxOpen, true);
+    assert.equal(s.openingAsk, false);
+    assert.ok(s.toastAction);
+  });
+
+  test("stale or 404 inbox ask stays disabled during pending retry and until revalidation", async () => {
+    let posts = 0;
+    let inboxMode = "ok";
+    let releaseRetry;
+    let postStatus = 404;
+
+    const askItem = {
+      key: "ask:yt-9:7",
+      kind: "ask",
+      origin: "internal",
+      at: "2026-12-12T10:00:00Z",
+      bead: "yt-9",
+      card_id: "ask:yt-9:7",
+      sender: "yor",
+      title: "Approve deploy?",
+    };
+
+    globalThis.fetch = async (url, init) => {
+      if (String(url).endsWith("/inbox")) {
+        if (inboxMode === "offline") {
+          return new Response(JSON.stringify({ error: "unavailable" }), {
+            status: 503,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (inboxMode === "hold") {
+          return await new Promise((resolve) => {
+            releaseRetry = () =>
+              resolve(
+                new Response(
+                  JSON.stringify({
+                    items: [askItem],
+                    unavailable: [],
+                    limited: [],
+                  }),
+                  {
+                    status: 200,
+                    headers: { "Content-Type": "application/json" },
+                  },
+                ),
+              );
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            items: [askItem],
+            unavailable: [],
+            limited: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (String(url).endsWith("/open-ask")) {
+        posts++;
+        assert.equal(init.method, "POST");
+        if (postStatus !== 200) {
+          return new Response(JSON.stringify({ error: "gone" }), {
+            status: postStatus,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    };
+
+    const s = new state.MiniState();
+    await s.openInbox();
+    s.selectInboxItem(askItem.key);
+    assert.equal(s.inboxSelectedAskStale, false);
+
+    // 503 marks the cached ask stale; tapping Retry must keep it disabled while GET is pending.
+    inboxMode = "offline";
+    await s.loadInbox();
+    assert.equal(s.inboxIssue, "offline");
+    assert.equal(s.inboxSelectedAskStale, true);
+
+    inboxMode = "hold";
+    const pendingRetry = s.retry();
+    assert.equal(s.inboxLoading, true);
+    assert.equal(s.inboxSelectedAskStale, true);
+    await s.openAskFor("yt-9", "ask:yt-9:7");
+    assert.equal(posts, 0);
+
+    // Successful revalidation re-enables the ask.
+    releaseRetry();
+    await pendingRetry;
+    assert.equal(s.inboxSelectedAskStale, false);
+
+    // A 404 on explicit tap disables that ask in UI/state until a successful refresh.
+    postStatus = 404;
+    await s.openAskFor("yt-9", "ask:yt-9:7");
+    assert.equal(posts, 1);
+    assert.equal(s.inboxSelectedAskStale, true);
+    await s.openAskFor("yt-9", "ask:yt-9:7");
+    assert.equal(posts, 1);
+
+    // Parcel detail openAsk wrapper still works independently.
+    s.detailID = "yt-9";
+    s.detail = { id: "yt-9", title: "T", state: "wait", asks: [], stops: [] };
+    postStatus = 200;
+    await s.openAsk("ask:yt-9:7");
+    assert.equal(posts, 2);
+
+    // Back in inbox, successful refresh clears the stale-card mark.
+    s.detailID = "";
+    s.detail = undefined;
+    inboxMode = "ok";
+    await s.loadInbox();
+    assert.equal(s.inboxSelectedAskStale, false);
+  });
+
+  test("stale-card mark survives an older in-flight GET until a post-rejection read succeeds", async () => {
+    let posts = 0;
+    let postStatus = 404;
+    const pendingInbox = [];
+
+    const askItem = {
+      key: "ask:yt-10:8",
+      kind: "ask",
+      origin: "internal",
+      at: "2026-12-12T10:00:00Z",
+      bead: "yt-10",
+      card_id: "ask:yt-10:8",
+      sender: "yor",
+      title: "Approve release?",
+    };
+
+    let holdNextInbox = false;
+    globalThis.fetch = async (url, init) => {
+      if (String(url).endsWith("/inbox")) {
+        if (holdNextInbox) {
+          return await new Promise((resolve) => {
+            pendingInbox.push((unavailable = []) =>
+              resolve(
+                new Response(
+                  JSON.stringify({
+                    items: [askItem],
+                    unavailable,
+                    limited: [],
+                  }),
+                  {
+                    status: 200,
+                    headers: { "Content-Type": "application/json" },
+                  },
+                ),
+              ),
+            );
+          });
+        }
+        return new Response(
+          JSON.stringify({ items: [askItem], unavailable: [], limited: [] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (String(url).endsWith("/open-ask")) {
+        posts++;
+        assert.equal(init.method, "POST");
+        return new Response(
+          JSON.stringify(
+            postStatus === 200 ? { ok: true } : { error: "stale" },
+          ),
+          {
+            status: postStatus,
+            headers: { "Content-Type": "application/json" },
+          },
+        );
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    };
+
+    const s = new state.MiniState();
+    await s.openInbox();
+    s.selectInboxItem(askItem.key);
+    assert.equal(s.inboxSelectedAskStale, false);
+
+    // 404 while an older GET is in flight: releasing that older partial response
+    // must keep the card stale and block a second POST until a post-rejection GET finishes.
+    holdNextInbox = true;
+    const olderGet404 = s.loadInbox();
+    assert.equal(pendingInbox.length, 1);
+
+    postStatus = 404;
+    await s.openAskFor("yt-10", "ask:yt-10:8");
+    assert.equal(posts, 1);
+    assert.equal(s.inboxSelectedAskStale, true);
+
+    pendingInbox.shift()(["mail"]);
+    await olderGet404;
+    assert.equal(s.inboxSelectedAskStale, true);
+
+    await s.openAskFor("yt-10", "ask:yt-10:8");
+    assert.equal(posts, 1);
+
+    // While a fresh follow-up GET started after the rejection is still pending,
+    // the ask stays disabled and sends no POST.
+    const freshGet = s.loadInbox();
+    assert.equal(pendingInbox.length, 1);
+    assert.equal(s.inboxSelectedAskStale, true);
+    await s.openAskFor("yt-10", "ask:yt-10:8");
+    assert.equal(posts, 1);
+
+    // Once the post-rejection GET succeeds, the stale mark clears.
+    pendingInbox.shift()([]);
+    await freshGet;
+    assert.equal(s.inboxSelectedAskStale, false);
+
+    // Same ordering for 409 without any follow-up GET.
+    const olderGet409 = s.loadInbox();
+    assert.equal(pendingInbox.length, 1);
+
+    postStatus = 409;
+    await s.openAskFor("yt-10", "ask:yt-10:8");
+    assert.equal(posts, 2);
+    assert.equal(s.inboxSelectedAskStale, true);
+
+    pendingInbox.shift()(["mail"]);
+    await olderGet409;
+    assert.equal(s.inboxSelectedAskStale, true);
+
+    await s.openAskFor("yt-10", "ask:yt-10:8");
+    assert.equal(posts, 2);
   });
 });

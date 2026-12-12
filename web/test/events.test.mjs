@@ -60,8 +60,10 @@ function sseResponse(signal, onStart) {
 function createMiniFetch({
   asks = () => 0,
   detailAsks = () => 0,
+  inbox = () => ({ items: [], unavailable: [], limited: [] }),
   onHome,
   onDetail,
+  onInbox,
   onEvents = (init) => sseResponse(init.signal),
 } = {}) {
   return async (url, init = {}) => {
@@ -102,6 +104,12 @@ function createMiniFetch({
         })),
         stops: [],
       });
+    }
+    if (path.endsWith("/inbox")) {
+      onInbox?.();
+      const body = await inbox(init);
+      if (body instanceof Response) return body;
+      return jsonResponse(body);
     }
     if (path.endsWith("/events")) {
       return onEvents(init);
@@ -405,6 +413,173 @@ describe("MiniState SSE catch-up", () => {
       );
       await waitFor(() => detailCalls > baseline);
       await waitFor(() => state.detail?.children?.[0]?.stage === "review");
+    } finally {
+      stop();
+    }
+  });
+
+  test("active Inbox invalidates on mail/hook/read/ask/subscription ticks, revalidates on resume, and keeps stale rows offline", async () => {
+    globalThis.document.hidden = false;
+    let homeCalls = 0;
+    let inboxCalls = 0;
+    let inboxOffline = false;
+    let rev = 1;
+    let sseController;
+
+    globalThis.fetch = createMiniFetch({
+      onHome: () => {
+        homeCalls++;
+      },
+      onInbox: () => {
+        inboxCalls++;
+      },
+      inbox: () => {
+        if (inboxOffline) return jsonResponse({ error: "unavailable" }, 503);
+        return {
+          items: [
+            {
+              key: `mail:${rev}`,
+              kind: "mail",
+              origin: "internal",
+              at: "2026-12-12T10:10:00Z",
+              sender: "yor",
+              excerpt: `rev ${rev}`,
+            },
+          ],
+          unavailable: [],
+          limited: [],
+        };
+      },
+      onEvents: (init) =>
+        sseResponse(init.signal, (controller) => {
+          sseController = controller;
+        }),
+    });
+
+    const state = new MiniState();
+    const stop = state.run();
+    try {
+      await waitFor(() => homeCalls === 2 && Boolean(sseController));
+      // Launch must not fetch /api/inbox while on Parcels.
+      assert.equal(inboxCalls, 0);
+
+      await state.openInbox();
+      assert.equal(inboxCalls, 1);
+      assert.equal(state.inbox?.items?.[0]?.key, "mail:1");
+      const homeBeforeInbox = homeCalls;
+
+      // Coalesced mail, hook, mail_read, notifications_read, ask, subscribed ticks refresh active Inbox without touching home.
+      rev = 2;
+      for (const [seq, kind] of [
+        [10, "mail"],
+        [11, "hook"],
+        [12, "mail_read"],
+        [13, "notifications_read"],
+        [14, "ask"],
+        [15, "subscribed"],
+      ]) {
+        sseController.enqueue(
+          encoder.encode(`data: {"seq":${seq},"kind":"${kind}"}\n\n`),
+        );
+      }
+      await waitFor(() => state.inbox?.items?.[0]?.key === "mail:2");
+      assert.equal(inboxCalls, 2);
+      assert.equal(homeCalls, homeBeforeInbox);
+
+      // Hidden tab skips reads; resume revalidates Inbox only.
+      rev = 3;
+      setHidden(true);
+      await sleep(30);
+      assert.equal(inboxCalls, 2);
+      setHidden(false);
+      await waitFor(() => state.inbox?.items?.[0]?.key === "mail:3");
+      assert.equal(homeCalls, homeBeforeInbox);
+
+      // Offline refresh failure retains same-session stale rows.
+      inboxOffline = true;
+      await state.loadInbox();
+      assert.equal(state.inboxIssue, "offline");
+      assert.equal(state.inbox?.items?.[0]?.key, "mail:3");
+    } finally {
+      stop();
+    }
+  });
+
+  test("sustained SSE ticks do not starve a slow partial Inbox read and coalesce into one follow-up", async () => {
+    globalThis.document.hidden = false;
+    let inboxStarts = 0;
+    let inboxAborts = 0;
+    let sseController;
+
+    globalThis.fetch = createMiniFetch({
+      onInbox: () => {
+        inboxStarts++;
+      },
+      inbox: (init) => {
+        const call = inboxStarts;
+        return new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            resolve({
+              items: [
+                {
+                  key: `mail:partial-${call}`,
+                  kind: "mail",
+                  origin: "internal",
+                  at: "2026-12-12T10:10:00Z",
+                  sender: "yor",
+                  excerpt: `partial ${call}`,
+                },
+              ],
+              unavailable: ["mail"],
+              limited: [],
+            });
+          }, 900);
+          init?.signal?.addEventListener("abort", () => {
+            clearTimeout(timer);
+            inboxAborts++;
+            reject(new DOMException("aborted", "AbortError"));
+          });
+        });
+      },
+      onEvents: (init) =>
+        sseResponse(init.signal, (controller) => {
+          sseController = controller;
+        }),
+    });
+
+    const state = new MiniState();
+    const stop = state.run();
+    try {
+      await waitFor(() => Boolean(sseController));
+      const opening = state.openInbox();
+      // Emit sustained noted ticks faster than the slow partial response.
+      let seq = 100;
+      const ticks = setInterval(() => {
+        sseController.enqueue(
+          encoder.encode(`data: {"seq":${seq++},"kind":"noted"}\n\n`),
+        );
+      }, 200);
+      try {
+        await opening;
+        assert.equal(inboxAborts, 0);
+        assert.equal(state.inbox?.items?.[0]?.key, "mail:partial-1");
+        assert.deepEqual(state.inbox?.unavailable, ["mail"]);
+      } finally {
+        clearInterval(ticks);
+      }
+      // Intervening ticks coalesce into one follow-up read that also completes.
+      await waitFor(
+        () => state.inbox?.items?.[0]?.key === "mail:partial-2",
+        2_500,
+      );
+      assert.equal(inboxStarts, 2);
+      assert.equal(inboxAborts, 0);
+
+      // Leaving Inbox still aborts an obsolete in-flight read.
+      void state.loadInbox();
+      await waitFor(() => inboxStarts === 3);
+      state.goBack();
+      assert.equal(inboxAborts, 1);
     } finally {
       stop();
     }

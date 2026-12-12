@@ -22,6 +22,9 @@
   --run: #4cc38a; /* running dot ONLY */
   --wait: #d3602f; /* waiting-on-you ONLY */
   --wait-text: #f4b39a;
+  --wait-tint: #32231e;
+  --wait-surface: #503022;
+  --wait-border: #68422e;
   --fault: #e5675a; /* fault / held ONLY */
   --fault-text: #f6b8b1;
   --dot-idle: #30343a;
@@ -57,6 +60,9 @@
   );
   --muted: var(--tg-theme-hint-color, #6f7782);
   --wait-text: #a2431a;
+  --wait-tint: #fff4ed;
+  --wait-surface: #ffe2d0;
+  --wait-border: #f6cfb5;
   --fault-text: #b83b2f;
   --dot-idle: #cfd5dc;
   --dot-past: #8c95a0;
