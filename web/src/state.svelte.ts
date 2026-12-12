@@ -300,7 +300,12 @@ export class MiniState {
     }
     if (this.detailID) {
       this.#homeStale = true;
-      if (!this.writing && (!tick.bead || tick.bead === this.detailID)) {
+      if (
+        !this.writing &&
+        (!tick.bead ||
+          tick.bead === this.detailID ||
+          this.detail?.children?.some((child) => child.id === tick.bead))
+      ) {
         this.#scheduleDetailRefresh();
       }
       return;

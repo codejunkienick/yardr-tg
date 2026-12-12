@@ -318,4 +318,95 @@ describe("MiniState SSE catch-up", () => {
       stop();
     }
   });
+
+  test("refreshes open epic detail when a displayed child bead moves", async () => {
+    globalThis.document.hidden = false;
+    let detailCalls = 0;
+    let childStage = "new";
+    let sseController;
+
+    globalThis.fetch = async (url, init = {}) => {
+      const path = String(url);
+      if (path.endsWith("/bootstrap")) {
+        return jsonResponse({
+          ok: true,
+          lang: "en",
+          strings: {},
+          yard: "test",
+          bot_username: "",
+        });
+      }
+      if (path.endsWith("/home")) {
+        return jsonResponse({
+          yard: "test",
+          counts: {
+            in_transit: 1,
+            moving: 0,
+            your_turn: 0,
+            held: 0,
+            blocking_asks: 0,
+          },
+          parcels: [],
+        });
+      }
+      if (path.endsWith("/beads/epic-1")) {
+        detailCalls++;
+        return jsonResponse({
+          id: "epic-1",
+          title: "Epic 1",
+          state: "run",
+          asks: [],
+          stops: [],
+          children: [
+            {
+              id: "child-1",
+              title: "Child 1",
+              stage: childStage,
+              status: "open",
+              state: "run",
+            },
+          ],
+          child_summary: { done_count: 0, total_count: 1 },
+        });
+      }
+      if (path.endsWith("/events")) {
+        return sseResponse(init.signal, (controller) => {
+          sseController = controller;
+        });
+      }
+      throw new Error(`unexpected request: ${path}`);
+    };
+
+    const state = new MiniState();
+    const stop = state.run();
+    try {
+      await state.openDetail("epic-1");
+      await waitFor(() => Boolean(sseController));
+      // Absorb any launch catch-up refresh before taking the baseline.
+      await sleep(600);
+      assert.equal(state.detail?.children?.[0]?.stage, "new");
+      const baseline = detailCalls;
+
+      // An unrelated bead's move must not refresh the open epic.
+      sseController.enqueue(
+        encoder.encode(
+          'data: {"seq":1,"kind":"bead_moved","bead":"other-9"}\n\n',
+        ),
+      );
+      await sleep(500);
+      assert.equal(detailCalls, baseline);
+
+      // A displayed child's move refreshes the epic (stage and done count).
+      childStage = "review";
+      sseController.enqueue(
+        encoder.encode(
+          'data: {"seq":2,"kind":"bead_moved","bead":"child-1"}\n\n',
+        ),
+      );
+      await waitFor(() => detailCalls > baseline);
+      await waitFor(() => state.detail?.children?.[0]?.stage === "review");
+    } finally {
+      stop();
+    }
+  });
 });
