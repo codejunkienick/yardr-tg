@@ -4,79 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
 
+	"yardr-tg/internal/testutil"
 	"yardr-tg/internal/tg"
 )
-
-// fakeBotAPI serves getFile and file downloads for a real tg.Client.
-type fakeBotAPI struct {
-	mu        sync.Mutex
-	files     map[string][]byte // file_id -> content
-	sizes     map[string]int64  // file_id -> getFile's file_size (0: none)
-	getFiles  int
-	downloads int
-	failGet   bool
-	// noLength streams without Content-Length, so the cap trips in flight.
-	noLength bool
-}
-
-func newFakeBotAPI(t *testing.T) (*fakeBotAPI, *tg.Client) {
-	f := &fakeBotAPI{files: map[string][]byte{}, sizes: map[string]int64{}}
-	srv := httptest.NewServer(f)
-	t.Cleanup(srv.Close)
-	c := &tg.Client{BaseURL: srv.URL, Token: "123:secret", HTTP: srv.Client(), RequestTimeout: 5 * time.Second}
-	return f, c
-}
-
-func (f *fakeBotAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	switch {
-	case strings.HasSuffix(r.URL.Path, "/getFile"):
-		f.getFiles++
-		var req struct {
-			FileID string `json:"file_id"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		if _, ok := f.files[req.FileID]; !ok || f.failGet {
-			w.WriteHeader(400)
-			fmt.Fprint(w, `{"ok":false,"error_code":400,"description":"Bad Request: invalid file_id"}`)
-			return
-		}
-		res := map[string]any{"file_id": req.FileID, "file_unique_id": "u", "file_path": "voice/" + req.FileID + ".oga"}
-		if s := f.sizes[req.FileID]; s != 0 {
-			res["file_size"] = s
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": res})
-	case strings.Contains(r.URL.Path, "/file/bot"):
-		f.downloads++
-		id := strings.TrimSuffix(filepath.Base(r.URL.Path), ".oga")
-		body := f.files[id]
-		if f.noLength {
-			w.Header().Set("Content-Type", "application/octet-stream")
-			w.WriteHeader(200)
-			for i := 0; i < len(body); i += 1 << 20 {
-				_, _ = w.Write(body[i:min(i+1<<20, len(body))])
-				w.(http.Flusher).Flush()
-			}
-			return
-		}
-		w.Header().Set("Content-Length", fmt.Sprint(len(body)))
-		_, _ = w.Write(body)
-	default:
-		http.NotFound(w, r)
-	}
-}
 
 var fixedNow = time.Date(2026, 12, 2, 23, 30, 0, 0, time.UTC)
 
@@ -87,8 +25,8 @@ func newTestMedia(t *testing.T, api Telegram) *Media {
 }
 
 func TestFetchSavesOwnerOnlyUnderDateDirectory(t *testing.T) {
-	api, client := newFakeBotAPI(t)
-	api.files["F1"] = []byte("PDFDATA")
+	api, client := testutil.NewTelegram(t)
+	api.Files["F1"] = []byte("PDFDATA")
 	m := newTestMedia(t, client)
 	a := Attachment{Kind: "document", FileID: "F1", Name: "../../etc/Quarterly report (final).pdf", Duration: -1}
 	s := m.Fetch(context.Background(), a, 42)
@@ -114,15 +52,15 @@ func TestFetchSavesOwnerOnlyUnderDateDirectory(t *testing.T) {
 }
 
 func TestFetchRefusesOverFiftyMiB(t *testing.T) {
-	api, client := newFakeBotAPI(t)
-	api.files["BIG"] = []byte("x")
+	api, client := testutil.NewTelegram(t)
+	api.Files["BIG"] = []byte("x")
 	m := newTestMedia(t, client)
 
 	// Telegram's own size on the message: skipped, nothing fetched.
 	a := Attachment{Kind: "video", FileID: "BIG", KnownSize: MaxInboundBytes + 1, Duration: -1}
 	s := m.Fetch(context.Background(), a, 7)
-	if s.Failure != FailOversize || s.Size != MaxInboundBytes+1 || api.getFiles != 0 {
-		t.Fatalf("known oversize: %+v getFile calls %d", s, api.getFiles)
+	if s.Failure != FailOversize || s.Size != MaxInboundBytes+1 || api.GetFiles() != 0 {
+		t.Fatalf("known oversize: %+v getFile calls %d", s, api.GetFiles())
 	}
 	if got := FormatAttachment(a, s, "", ""); got !=
 		"[attachment skipped: exceeds 52428800 byte limit (52428801 bytes) | video | file_id: BIG | caption: (none)]" {
@@ -130,22 +68,22 @@ func TestFetchRefusesOverFiftyMiB(t *testing.T) {
 	}
 
 	// getFile's size: skipped before any download.
-	api.sizes["BIG"] = 60 << 20
+	api.FileSizes["BIG"] = 60 << 20
 	s = m.Fetch(context.Background(), Attachment{Kind: "video", FileID: "BIG", Duration: -1}, 8)
-	if s.Failure != FailOversize || s.Size != 60<<20 || api.downloads != 0 {
-		t.Fatalf("getFile oversize: %+v downloads %d", s, api.downloads)
+	if s.Failure != FailOversize || s.Size != 60<<20 || api.Downloads() != 0 {
+		t.Fatalf("getFile oversize: %+v downloads %d", s, api.Downloads())
 	}
 }
 
 func TestFetchOverrunInFlightNeverLands(t *testing.T) {
-	api, client := newFakeBotAPI(t)
-	api.files["LIE"] = make([]byte, MaxInboundBytes+10)
-	api.noLength = true
+	api, client := testutil.NewTelegram(t)
+	api.Files["LIE"] = make([]byte, MaxInboundBytes+10)
+	api.NoContentLength.Store(true)
 	m := newTestMedia(t, client)
 	a := Attachment{Kind: "document", FileID: "LIE", Name: "small.bin", Duration: -1}
 	s := m.Fetch(context.Background(), a, 9)
-	if s.Failure != FailFetchFailed || api.downloads != DownloadAttempts {
-		t.Fatalf("Fetch = %+v after %d downloads", s, api.downloads)
+	if s.Failure != FailFetchFailed || api.Downloads() != DownloadAttempts {
+		t.Fatalf("Fetch = %+v after %d downloads", s, api.Downloads())
 	}
 	day := filepath.Join(m.stateDir, "telegram-inbound", "20261202")
 	entries, _ := os.ReadDir(day)
@@ -161,8 +99,8 @@ func TestFetchOverrunInFlightNeverLands(t *testing.T) {
 func TestFetchRefusesSymlinkedInboundDirectories(t *testing.T) {
 	for _, which := range []string{"root", "day"} {
 		t.Run(which, func(t *testing.T) {
-			api, client := newFakeBotAPI(t)
-			api.files["F"] = []byte("data")
+			api, client := testutil.NewTelegram(t)
+			api.Files["F"] = []byte("data")
 			m := newTestMedia(t, client)
 			outside := t.TempDir()
 			link := filepath.Join(m.stateDir, "telegram-inbound")
@@ -187,8 +125,8 @@ func TestFetchRefusesSymlinkedInboundDirectories(t *testing.T) {
 }
 
 func TestFetchReplacesSymlinkAtDestinationWithoutFollowingIt(t *testing.T) {
-	api, client := newFakeBotAPI(t)
-	api.files["F"] = []byte("new")
+	api, client := testutil.NewTelegram(t)
+	api.Files["F"] = []byte("new")
 	m := newTestMedia(t, client)
 	day := filepath.Join(m.stateDir, "telegram-inbound", "20261202")
 	if err := os.MkdirAll(day, 0o700); err != nil {
@@ -235,13 +173,13 @@ func TestAtomicWriteFailureLeavesNothing(t *testing.T) {
 }
 
 func TestFetchGivesUpAfterThreeAttempts(t *testing.T) {
-	api, client := newFakeBotAPI(t)
-	api.files["F"] = []byte("x")
-	api.failGet = true
+	api, client := testutil.NewTelegram(t)
+	api.Files["F"] = []byte("x")
+	api.FailGetFile.Store(true)
 	m := newTestMedia(t, client)
 	s := m.Fetch(context.Background(), Attachment{Kind: "photo", FileID: "F", Duration: -1}, 3)
-	if s.Failure != FailFetchFailed || api.getFiles != 3 {
-		t.Fatalf("Fetch = %+v after %d getFile calls", s, api.getFiles)
+	if s.Failure != FailFetchFailed || api.GetFiles() != 3 {
+		t.Fatalf("Fetch = %+v after %d getFile calls", s, api.GetFiles())
 	}
 }
 

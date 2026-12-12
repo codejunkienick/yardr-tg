@@ -235,9 +235,7 @@ func TestGetUpdatesLongPollOutlastsTheRequestTimeout(t *testing.T) {
 	})
 	c.RequestTimeout = 100 * time.Millisecond
 	ups, err := c.GetUpdates(context.Background(), GetUpdatesParams{Offset: 10, Timeout: 1, AllowedUpdates: []string{"message"}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must0(t, err)
 	if len(ups) != 3 || ups[0].Message.Text != "hi" || ups[1].UpdateID != 11 || !strings.Contains(string(ups[1].Raw), "some_future_kind") {
 		t.Fatalf("updates %+v", ups)
 	}
@@ -333,9 +331,7 @@ func TestMediaGroupAttachesUploadsByName(t *testing.T) {
 		t.Fatalf("album parts %+v", r.Files)
 	}
 	var media []map[string]any
-	if err := json.Unmarshal([]byte(r.Fields["media"]), &media); err != nil {
-		t.Fatal(err)
-	}
+	must0(t, json.Unmarshal([]byte(r.Fields["media"]), &media))
 	if media[0]["media"] != "attach://file0" || media[1]["media"] != "EXISTING" || media[2]["media"] != "attach://file2" ||
 		media[0]["caption"] != "<i>album</i>" || media[2]["type"] != "document" ||
 		media[0]["has_spoiler"] != true || media[1]["has_spoiler"] != true || media[2]["has_spoiler"] != nil {
@@ -585,9 +581,7 @@ func TestParseEntitiesFallsBackToPlainOnceWhenOptedIn(t *testing.T) {
 // unreachable is a loopback address nothing listens on.
 func unreachable(t *testing.T) string {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must0(t, err)
 	addr := l.Addr().String()
 	l.Close()
 	return "http://" + addr
@@ -802,18 +796,14 @@ func TestReactionsOnOneMessageAreSerialized(t *testing.T) {
 func TestReactionWaitHonoursTheContext(t *testing.T) {
 	_, c := newFake(t, func(r recorded, w http.ResponseWriter) { reply(w, 200, `{"ok":true,"result":true}`) })
 	unlock, err := c.reactions.lock(context.Background(), callKey{42, 1})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must0(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	if err := c.SetMessageReaction(ctx, 42, 1, EmojiReaction("👀")); !IsNotSent(err) {
 		t.Fatalf("waiting reaction: %v", err)
 	}
 	unlock()
-	if err := c.SetMessageReaction(context.Background(), 42, 1, EmojiReaction("👀")); err != nil {
-		t.Fatal(err)
-	}
+	must0(t, c.SetMessageReaction(context.Background(), 42, 1, EmojiReaction("👀")))
 }
 
 func TestDownloadFile(t *testing.T) {
@@ -868,9 +858,7 @@ func TestWidgetPassthroughSizeGuardAndSettings(t *testing.T) {
 	if err != nil || m.MessageID != 8 {
 		t.Fatalf("sendWidget %+v %v", m, err)
 	}
-	if err := c.SetMySettings(ctx, true); err != nil {
-		t.Fatal(err)
-	}
+	must0(t, c.SetMySettings(ctx, true))
 	seen := f.seen()
 	if j := seen[0].JSON; j["html"] != "<b>hi</b>" || j["message_thread_id"] != 3.0 || j["allow_queries"] != true || j["public_data"].(map[string]any)["n"] != 1.0 {
 		t.Fatalf("sendWidget body %v", j)
@@ -953,5 +941,12 @@ func TestSendRichMessagePassthroughAndGuard(t *testing.T) {
 	var ve *ValidationError
 	if _, err := c.SendRichMessage(context.Background(), SendRichMessageParams{ChatID: 42, RichMessage: rich, Attachments: []RichAttachment{{Name: "x", File: InputFile{FileID: "f"}}}}); !errors.As(err, &ve) || len(f.seen()) != 2 {
 		t.Fatalf("non-upload attachment: %v", err)
+	}
+}
+
+func must0(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
 	}
 }

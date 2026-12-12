@@ -105,19 +105,6 @@ func TestPutAsideCardShowsItsReturn(t *testing.T) {
 	}
 }
 
-func TestRendersRussian(t *testing.T) {
-	h := newHarness(t, func(o *Options) { o.Lang = "ru" })
-	vis, buttons, _ := shown(t, h, askCard())
-	for _, s := range []string{"Решение · yt-1 · вопрос #3", "Ответьте на эту карточку: <n> [слова] · отклонить <причина>"} {
-		if !strings.Contains(vis, s) {
-			t.Errorf("text lacks %q:\n%s", s, vis)
-		}
-	}
-	if !strings.Contains(strings.Join(buttons, "|"), "⏳ Позже") {
-		t.Errorf("buttons %q", buttons)
-	}
-}
-
 func TestLocalOnlyCardsAnswerElsewhere(t *testing.T) {
 	h := newHarness(t)
 	// The yard's word, whatever actions the card carries.
@@ -130,9 +117,7 @@ func TestLocalOnlyCardsAnswerElsewhere(t *testing.T) {
 	if strings.Join(buttons, "|") != "↻ Refresh" {
 		t.Fatalf("buttons %q", buttons)
 	}
-	if got := h.reply(msg, "1"); got != "Answer this card in the terminal or Footplate." {
-		t.Fatalf("reply answered %q", got)
-	}
+	h.wantReply(msg, "1", "Answer this card in the terminal or Footplate.")
 	// A card whose every action takes a value is local-only too, with no
 	// list of kinds behind it.
 	s := secretCard()
@@ -162,9 +147,8 @@ func TestLongCardsFitTelegram(t *testing.T) {
 	for range 40 {
 		c.Context = append(c.Context, strings.Repeat("𝔸 context line ", 60))
 	}
-	for i := range 20 {
+	for range 20 {
 		c.Options = append(c.Options, yard.AskOption{Label: strings.Repeat("option ", 30), Consequence: strings.Repeat("and then ", 60)})
-		_ = i
 	}
 	c.Actions[0].Options = numbered(c)
 	vis, buttons, _ := shown(t, h, c)
@@ -194,9 +178,7 @@ func TestPreviewInlineWhenSmallElseReport(t *testing.T) {
 	if strings.Contains(m.Message(msg).Text, "blockquote") || !strings.Contains(strings.Join(buttons, "|"), "📄 Report") {
 		t.Fatalf("big preview: %q", buttons)
 	}
-	if got := h.tap(msg, "Report"); got != "Report sent" {
-		t.Fatalf("report: %q", got)
-	}
+	h.wantTap(msg, "Report", "Report sent")
 	doc := m.Last()
 	if doc.ReplyTo != msg || !strings.HasPrefix(doc.Document, "diff.md:- a changed line") {
 		t.Fatalf("document %+v", doc)

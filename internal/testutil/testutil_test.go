@@ -97,3 +97,18 @@ func TestTelegramCanceledAndMalformedBodies(t *testing.T) {
 		})
 	}
 }
+
+func TestTelegramRecordsGetFile(t *testing.T) {
+	f, c := NewTelegram(t)
+	f.Files["known"] = []byte("ok")
+	if _, err := c.GetFile(context.Background(), "known"); err != nil {
+		t.Fatalf("known GetFile: %v", err)
+	}
+	if _, err := c.GetFile(context.Background(), "missing"); err == nil {
+		t.Fatal("missing GetFile unexpectedly succeeded")
+	}
+	got := f.Called("getFile")
+	if len(got) != 2 || got[0].Body["file_id"] != "known" || got[1].Body["file_id"] != "missing" {
+		t.Fatalf("recorded getFile calls = %+v, want [known missing]", got)
+	}
+}

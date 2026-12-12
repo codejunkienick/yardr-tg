@@ -297,21 +297,18 @@ func TestTellPrefixKeepsDeliveryIdentity(t *testing.T) {
 // confirmation's replay.
 func TestPeerMailMirror(t *testing.T) {
 	b := startWith(t, "[yardr.peer_mail]\ncrew = [\"yardmaster\"]", func(f *fakes) { flaky(f.y, "Head", "18") })
-	line := func(seq int, kind, actor, data string) string {
-		return `{"seq":` + strconv.Itoa(seq) + `,"kind":"` + kind + `","actor":"` + actor + `","at":"2026-12-01T10:00:00Z","data":` + data + `}`
-	}
-	out := line(21, "mail", "yardmaster", `{"to":"clerk","to_peer":"north","id":"w2","text":"Closed?"}`)
+	out := eventAs(21, "mail", "yardmaster", `{"to":"clerk","to_peer":"north","id":"w2","text":"Closed?"}`)
 	flaky(b.y, "EventsSince", "["+out+"]")
 	b.tg.Cut.Store(true)
-	b.y.Events <- line(19, "mail", "clerk@north", `{"to":"yardmaster","from":"clerk","from_peer":"north","id":"w0","text":"lost"}`)
+	b.y.Events <- eventAs(19, "mail", "clerk@north", `{"to":"yardmaster","from":"clerk","from_peer":"north","id":"w0","text":"lost"}`)
 	testutil.Wait(t, "cut send", func() bool { return len(b.called("sendMessage")) == 1 })
 	b.tg.Cut.Store(false)
-	b.y.Events <- line(20, "mail", "clerk@north", `{"to":"yardmaster","from":"clerk","from_peer":"north","id":"w1","text":"Ledger closed.","later":true}`)
-	b.y.Events <- line(20, "mail", "clerk@north", `{"to":"yardmaster","from":"clerk","from_peer":"north","id":"w1","text":"Ledger closed."}`)
+	b.y.Events <- eventAs(20, "mail", "clerk@north", `{"to":"yardmaster","from":"clerk","from_peer":"north","id":"w1","text":"Ledger closed.","later":true}`)
+	b.y.Events <- eventAs(20, "mail", "clerk@north", `{"to":"yardmaster","from":"clerk","from_peer":"north","id":"w1","text":"Ledger closed."}`)
 	b.y.Events <- out
-	b.y.Events <- line(22, "mail", "clerk@north", `{"to":"jo","from":"clerk","from_peer":"north","id":"w3","text":"not listed"}`)
-	b.y.Events <- line(23, "peer_message_sent", "yard", `{"peer":"north","kind":"mail","id":"w2","way":"push"}`)
-	b.y.Events <- line(24, "peer_message_sent", "yard", `{"peer":"north","kind":"mail","id":"w2","way":"push"}`)
+	b.y.Events <- eventAs(22, "mail", "clerk@north", `{"to":"jo","from":"clerk","from_peer":"north","id":"w3","text":"not listed"}`)
+	b.y.Events <- eventAs(23, "peer_message_sent", "yard", `{"peer":"north","kind":"mail","id":"w2","way":"push"}`)
+	b.y.Events <- eventAs(24, "peer_message_sent", "yard", `{"peer":"north","kind":"mail","id":"w2","way":"push"}`)
 	testutil.Wait(t, "outgoing mirror", func() bool { return len(b.called("sendMessage")) == 3 })
 	sent := b.called("sendMessage")[1:]
 	if sent[0].Body["text"] != "Incoming · clerk@north → yardmaster\n<blockquote>Ledger closed.</blockquote>" ||

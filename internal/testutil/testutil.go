@@ -26,9 +26,21 @@ import (
 	"testing"
 	"time"
 
+	"yardr-tg/internal/store"
 	"yardr-tg/internal/tg"
 	"yardr-tg/internal/yard"
 )
+
+// OpenStore opens a store in a fresh temp dir, closed with t.
+func OpenStore(t testing.TB) *store.Store {
+	t.Helper()
+	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "bridge.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return st
+}
 
 // JSON answers v with status.
 func JSON(w http.ResponseWriter, status int, v any) {
@@ -66,6 +78,7 @@ type Call struct {
 	Raw    string
 	Body   map[string]any
 	Params Params
+	Header http.Header
 }
 
 // Log is a fake's calls.
@@ -150,8 +163,13 @@ type Yard struct {
 	Log
 	Socket string
 	Events chan string
-	mu     sync.Mutex
-	on     map[string]http.HandlerFunc
+	// EventsFunc, when set, serves GET /events itself (after is the
+	// cursor asked for) instead of streaming Events.
+	EventsFunc func(w http.ResponseWriter, r *http.Request, after string)
+	mu         sync.Mutex
+	on         map[string]http.HandlerFunc
+	queued     map[string][]http.HandlerFunc
+	opened     []string
 }
 
 // NewYard listens on a socket in a short temp dir: a unix socket path
@@ -162,7 +180,7 @@ func NewYard(t testing.TB) *Yard {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	y := &Yard{Socket: filepath.Join(dir, "yard.sock"), Events: make(chan string, 16), on: map[string]http.HandlerFunc{}}
+	y := &Yard{Socket: filepath.Join(dir, "yard.sock"), Events: make(chan string, 16), on: map[string]http.HandlerFunc{}, queued: map[string][]http.HandlerFunc{}}
 	ln, err := net.Listen("unix", y.Socket)
 	if err != nil {
 		t.Fatal(err)
@@ -182,6 +200,21 @@ func (y *Yard) Handle(method string, fn http.HandlerFunc) {
 	y.mu.Lock()
 	defer y.mu.Unlock()
 	y.on[method] = fn
+}
+
+// Queue answers method's next calls with fns in order, the last for good;
+// once drained, Handle's answer applies again.
+func (y *Yard) Queue(method string, fns ...http.HandlerFunc) {
+	y.mu.Lock()
+	defer y.mu.Unlock()
+	y.queued[method] = append(y.queued[method], fns...)
+}
+
+// OpenedAfter is the cursor of each GET /events so far.
+func (y *Yard) OpenedAfter() []string {
+	y.mu.Lock()
+	defer y.mu.Unlock()
+	return slices.Clone(y.opened)
 }
 
 // Result answers method with v; a string is raw JSON.
@@ -207,10 +240,15 @@ func (y *Yard) call(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
 	raw = bytes.TrimSpace(raw)
 	r.Body = io.NopCloser(bytes.NewReader(raw))
-	y.Record(Call{Method: m, Raw: string(raw), Body: decode(raw)})
+	y.Record(Call{Method: m, Raw: string(raw), Body: decode(raw), Header: r.Header.Clone()})
 	y.mu.Lock()
-	fn, ok := y.on[m]
-	if !ok {
+	var fn http.HandlerFunc
+	if q := y.queued[m]; len(q) > 0 {
+		fn = q[0]
+		if len(q) > 1 {
+			y.queued[m] = q[1:]
+		}
+	} else if fn = y.on[m]; fn == nil {
 		fn = y.on["*"]
 	}
 	y.mu.Unlock()
@@ -222,6 +260,14 @@ func (y *Yard) call(w http.ResponseWriter, r *http.Request) {
 }
 
 func (y *Yard) events(w http.ResponseWriter, r *http.Request) {
+	after := r.URL.Query().Get("after")
+	y.mu.Lock()
+	y.opened = append(y.opened, after)
+	y.mu.Unlock()
+	if y.EventsFunc != nil {
+		y.EventsFunc(w, r, after)
+		return
+	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.WriteHeader(200)
 	w.(http.Flusher).Flush()
@@ -272,11 +318,57 @@ type Telegram struct {
 	Reply func(http.ResponseWriter, Call) bool
 	// Strict fails the test on a method the fake does not model.
 	Strict bool
+	// Files are file contents by file_id for getFile and /file/bot...;
+	// FileSizes the file_size getFile reports (absent: none); FailGetFile
+	// refuses getFile; NoContentLength streams downloads unsized.
+	Files           map[string][]byte
+	FileSizes       map[string]int64
+	FailGetFile     atomic.Bool
+	NoContentLength atomic.Bool
+	getFiles        atomic.Int64
+	downloads       atomic.Int64
+}
+
+// GetFiles and Downloads count getFile calls and file downloads served.
+func (f *Telegram) GetFiles() int  { return int(f.getFiles.Load()) }
+func (f *Telegram) Downloads() int { return int(f.downloads.Load()) }
+
+// serveFile answers a getFile call or a /file/bot... download.
+func (f *Telegram) serveFile(w http.ResponseWriter, r *http.Request, method string, id string) {
+	f.mu.Lock()
+	body, ok := f.Files[id]
+	size := f.FileSizes[id]
+	f.mu.Unlock()
+	if method == "getFile" {
+		f.getFiles.Add(1)
+		if !ok || f.FailGetFile.Load() {
+			JSON(w, 400, failure(400, "Bad Request: invalid file_id"))
+			return
+		}
+		res := map[string]any{"file_id": id, "file_unique_id": "u", "file_path": "voice/" + id + ".oga"}
+		if size != 0 {
+			res["file_size"] = size
+		}
+		JSON(w, 200, map[string]any{"ok": true, "result": res})
+		return
+	}
+	f.downloads.Add(1)
+	if f.NoContentLength.Load() {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.WriteHeader(200)
+		for i := 0; i < len(body); i += 1 << 20 {
+			_, _ = w.Write(body[i:min(i+1<<20, len(body))])
+			w.(http.Flusher).Flush()
+		}
+		return
+	}
+	w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+	_, _ = w.Write(body)
 }
 
 // NewTelegram is the fake and a client of it.
 func NewTelegram(t testing.TB) (*Telegram, *tg.Client) {
-	f := &Telegram{t: t, msgs: map[int64]*Message{}, Updates: make(chan []map[string]any, 8)}
+	f := &Telegram{t: t, Files: map[string][]byte{}, FileSizes: map[string]int64{}, msgs: map[int64]*Message{}, Updates: make(chan []map[string]any, 8)}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 	c := tg.New("123:secret")
@@ -304,6 +396,10 @@ func (f *Telegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	method := r.URL.Path[strings.LastIndexByte(r.URL.Path, '/')+1:]
+	if strings.Contains(r.URL.Path, "/file/bot") {
+		f.serveFile(w, r, "download", strings.TrimSuffix(method, ".oga"))
+		return
+	}
 	c := Call{Method: method, Body: map[string]any{}}
 	doc := ""
 	if ct, params, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct == "multipart/form-data" {
@@ -367,6 +463,10 @@ func (f *Telegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	f.Record(c)
 	if f.Reply != nil && f.Reply(w, c) {
+		return
+	}
+	if method == "getFile" {
+		f.serveFile(w, r, method, fmt.Sprint(c.Body["file_id"]))
 		return
 	}
 	if f.Cut.Load() && (method == "sendMessage" || method == "editMessageText") {

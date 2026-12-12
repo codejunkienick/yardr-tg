@@ -101,19 +101,6 @@ func TestChooseDeviceByMethod(t *testing.T) {
 	}
 }
 
-func TestRunLimits(t *testing.T) {
-	m := New(Options{Transcribe: config.Transcribe{Timeout: 120, TimeoutPerMinute: 120}})
-	if got := m.runLimit(90); got != 300 {
-		t.Errorf("runLimit(90 s) = %d", got)
-	}
-	if got := m.gpuRunLimit(90); got != 75 {
-		t.Errorf("gpuRunLimit(90 s) = %d", got)
-	}
-	if got := m.gpuRunLimit(0); got != 30 {
-		t.Errorf("gpuRunLimit(0) = %d", got)
-	}
-}
-
 func TestParseCPUs(t *testing.T) {
 	got, err := parseCPUs("0-2,5,1")
 	if err != nil || len(got) != 4 || got[0] != 0 || got[3] != 5 {

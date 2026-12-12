@@ -59,14 +59,8 @@ func TestReconcileDrawsWhatWasDecidedElsewhere(t *testing.T) {
 				t.Errorf("message %d lacks %q:\n%s", msg, w, m.Text)
 			}
 		}
-		if len(m.Keyboard) != 0 {
-			t.Errorf("message %d keeps buttons %q", msg, testutil.Labels(m.Keyboard))
-		}
-		if r := h.row(msg); r.State != store.CardClosed {
-			t.Errorf("message %d row %+v", msg, r)
-		}
-		if bs, _ := h.st.CardButtons(h.ctx(), msg); len(bs) != 0 {
-			t.Errorf("message %d keeps %d tokens", msg, len(bs))
+		if bs, _ := h.st.CardButtons(h.ctx(), msg); len(m.Keyboard) != 0 || len(bs) != 0 || h.row(msg).State != store.CardClosed {
+			t.Errorf("message %d keeps buttons %q or %d tokens, row %+v", msg, testutil.Labels(m.Keyboard), len(bs), h.row(msg))
 		}
 	}
 	// A turn that moved on an open card redraws it once.
@@ -81,24 +75,6 @@ func TestReconcileDrawsWhatWasDecidedElsewhere(t *testing.T) {
 	h.s.Reconcile(h.ctx())
 	if n := len(h.tgf.Called("editMessageText")); n != edits {
 		t.Fatalf("redrawn again: %d", n-edits)
-	}
-}
-
-func TestReconcileTakesOffAStepLostToARestart(t *testing.T) {
-	h := newHarness(t)
-	h.y.put(runCard())
-	msg := h.publish("ask:yt-3:7")
-	h.tap(msg, "Approve")
-	s2, err := New(h.y.Client(t, "operator"), h.s.bot, h.st, h.s.opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.s = s2
-	if err := h.s.Reconcile(h.ctx()); err != nil {
-		t.Fatal(err)
-	}
-	if got := testutil.Labels(h.tgf.Message(msg).Keyboard); strings.Join(got, "|") != "✓ Approve|⏳ Later|↻ Refresh" {
-		t.Fatalf("keyboard %q", got)
 	}
 }
 
@@ -159,28 +135,27 @@ func TestPushSendsCardsOpenedSinceArmedOnce(t *testing.T) {
 // Move cards are strictly opt-in: the default push sends decision and run
 // cards only; with PushKinds ["move"], the move goes and the ask stays.
 func TestPushSkipsMoveByDefault(t *testing.T) {
-	h := newHarness(t, func(o *Options) { o.Push = true })
-	h.s.armedAt = t0
-	h.y.put(askCard())
-	h.y.put(routineRunCard())
-	h.y.put(moveCard())
-	if err := h.s.Reconcile(h.ctx()); err != nil {
-		t.Fatal(err)
-	}
-	sent := h.tgf.Called("sendMessage")
-	if len(sent) != 2 || !strings.Contains(sent[0].Params.Text, "Which database?") ||
-		!strings.Contains(sent[1].Params.Text, "Nudge the builder") {
-		t.Fatalf("default push sent %+v", sent)
-	}
-	m := newHarness(t, func(o *Options) { o.Push, o.PushKinds = true, []string{"move"} })
-	m.s.armedAt = t0
-	m.y.put(askCard())
-	m.y.put(moveCard())
-	if err := m.s.Reconcile(m.ctx()); err != nil {
-		t.Fatal(err)
-	}
-	if sent := m.tgf.Called("sendMessage"); len(sent) != 1 || !strings.Contains(sent[0].Params.Text, "Fix it") {
-		t.Fatalf("move-only push sent %+v", sent)
+	for _, tc := range []struct {
+		kinds []string
+		want  []string
+	}{{nil, []string{"Which database?", "Nudge the builder"}}, {[]string{"move"}, []string{"Fix it"}}} {
+		h := newHarness(t, func(o *Options) { o.Push, o.PushKinds = true, tc.kinds })
+		h.s.armedAt = t0
+		h.y.put(askCard())
+		h.y.put(routineRunCard())
+		h.y.put(moveCard())
+		if err := h.s.Reconcile(h.ctx()); err != nil {
+			t.Fatal(err)
+		}
+		sent := h.tgf.Called("sendMessage")
+		if len(sent) != len(tc.want) {
+			t.Fatalf("%v pushed %d cards", tc.kinds, len(sent))
+		}
+		for i, w := range tc.want {
+			if !strings.Contains(sent[i].Params.Text, w) {
+				t.Fatalf("%v push %d lacks %q", tc.kinds, i, w)
+			}
+		}
 	}
 }
 
@@ -243,9 +218,7 @@ func TestReopenedCardIsShownAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	list := h.tgf.Last()
-	if got := h.tap(list.ID, "1. Fix it"); got != "Card sent" {
-		t.Fatalf("open %q", got)
-	}
+	h.wantTap(list.ID, "1. Fix it", "Card sent")
 	opened := h.tgf.Last()
 	// decide -> plan: the bead moves on and its card goes.
 	h.y.remove("move:yt-8")
@@ -273,9 +246,7 @@ func TestReopenedCardIsShownAgain(t *testing.T) {
 		t.Fatalf("pushed again %+v", again)
 	}
 	h.tap(list.ID, "Refresh")
-	if got := h.tap(list.ID, "1. Fix it"); got != "Card sent" {
-		t.Fatalf("open reopened %q", got)
-	}
+	h.wantTap(list.ID, "1. Fix it", "Card sent")
 	fresh := h.tgf.Last()
 	if fresh.ID == opened.ID || fresh.Thread != 3 || h.row(fresh.ID).State != store.CardOpen {
 		t.Fatalf("opened again %+v", fresh)
@@ -380,7 +351,6 @@ func TestResurface(t *testing.T) {
 	if msg := h.tgf.Message(pub.MessageID); len(msg.Keyboard) != 0 {
 		t.Fatal("changed card kept its buttons")
 	}
-
 }
 
 func TestCardOwnershipFilters(t *testing.T) {
@@ -457,8 +427,7 @@ func TestDecidePagesAndOpensCards(t *testing.T) {
 	if err := h.s.HandleDecide(h.ctx(), cmd); !errors.Is(err, ErrNotOperator) {
 		t.Fatalf("no sender: %v", err)
 	}
-	cmd = operatorMessage(3)
-	if err := h.s.HandleDecide(h.ctx(), cmd); err != nil {
+	if err := h.s.HandleDecide(h.ctx(), operatorMessage(3)); err != nil {
 		t.Fatal(err)
 	}
 	list := h.tgf.Last()
@@ -469,9 +438,7 @@ func TestDecidePagesAndOpensCards(t *testing.T) {
 	if got := testutil.Labels(list.Keyboard); got[6] != "↻ Refresh" || got[7] != "Next ›" || len(got) != 8 {
 		t.Fatalf("page 1 buttons %q", got)
 	}
-	if got := h.tap(list.ID, "Next"); got != "" {
-		t.Fatalf("next %q", got)
-	}
+	h.wantTap(list.ID, "Next", "")
 	page := h.tgf.Message(list.ID)
 	if !strings.Contains(page.Text, "page 2/2") || !strings.Contains(page.Text, "2. Decision: Question 8") {
 		t.Fatalf("page 2:\n%s", page.Text)
@@ -479,9 +446,7 @@ func TestDecidePagesAndOpensCards(t *testing.T) {
 	if got := testutil.Labels(page.Keyboard); strings.Join(got, "|") != "1. Question 7|2. Question 8|‹ Prev|↻ Refresh" {
 		t.Fatalf("page 2 buttons %q", got)
 	}
-	if got := h.tap(list.ID, "2. Question 8"); got != "Card sent" {
-		t.Fatalf("open %q", got)
-	}
+	h.wantTap(list.ID, "2. Question 8", "Card sent")
 	card := h.tgf.Last()
 	if card.Thread != 3 || !strings.Contains(card.Text, "Question 8") || h.row(card.ID).CardID != "ask:yt-8:1" {
 		t.Fatalf("card %+v", card)

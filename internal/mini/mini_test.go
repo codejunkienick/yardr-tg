@@ -227,9 +227,7 @@ func TestMiniHome(t *testing.T) {
 	cfg := config.Config{Yard: "example", Language: "en", Bot: config.Bot{UserID: 7},
 		Mini: config.Mini{Enabled: true, MaxAgeSeconds: 3600}}
 	s, err := New(Options{Config: &cfg, BotToken: testToken, Yard: y.Client(t, "nick"), Now: func() time.Time { return now }})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must0(t, err)
 	w, r := httptest.NewRecorder(), httptest.NewRequest("GET", "/mini/api/home", nil)
 	r.Header.Set(initDataHeader, signInitData(now, 0, `{"id":7}`, ""))
 	s.ServeHTTP(w, r)
@@ -240,9 +238,7 @@ func TestMiniHome(t *testing.T) {
 		t.Fatalf("unexpected RPC calls: %+v", y.Called("Flows", "Cards", "Arrivals", "ListBeads", "UserAsks"))
 	}
 	var got homeResponse
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
+	must0(t, json.Unmarshal(w.Body.Bytes(), &got))
 	// Ordinary backlog bead excluded; held & asked backlog beads included.
 	if got.Counts != (homeCounts{InTransit: 8, Moving: 1, YourTurn: 5, BlockingAsks: 2, Held: 1}) {
 		t.Fatalf("counts=%+v", got.Counts)
@@ -481,9 +477,7 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 			}
 			var got beadDetailResponse
-			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
-				t.Fatal(err)
-			}
+			must0(t, json.Unmarshal(w.Body.Bytes(), &got))
 			if got.Fallback != tc.fallback || len(got.Asks) != 2 || got.Asks[0].CardID != "ask:yt-loop:42" || got.Asks[1].AnsweredAt == nil {
 				t.Fatalf("fallback=%v asks=%+v", got.Fallback, got.Asks)
 			}
@@ -561,26 +555,20 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 func TestMiniMedia(t *testing.T) {
 	now, home := time.Now().UTC(), t.TempDir()
 	blobs := filepath.Join(home, "blobs")
-	if err := os.Mkdir(blobs, 0700); err != nil {
-		t.Fatal(err)
-	}
+	must0(t, os.Mkdir(blobs, 0700))
 	hash := func(i int) string { return strings.Repeat(strconv.FormatInt(int64(i), 16), 64) }
 	png := "\x89PNG\r\n\x1a\n"
 	y := testutil.NewYard(t)
 	cfg := config.Config{Language: "en", Bot: config.Bot{UserID: 7}, Yardr: config.Yardr{Home: home},
 		Path: filepath.Join(blobs, hash(7)), Mini: config.Mini{Enabled: true, MaxAgeSeconds: 3600}}
 	s, err := New(Options{Config: &cfg, BotToken: testToken, Yard: y.Client(t, "nick")})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must0(t, err)
 	hdr := signInitData(now, 0, `{"id":7}`, "")
 	samples := []struct{ data, mime string }{{png, "image/png"}, {"\xff\xd8\xff", "image/jpeg"}, {"\x00\x00\x00\x10ftypmp42\x00\x00\x00\x00", "video/mp4"}, {"<html>", "text/html"}, {"<svg/>", "image/svg+xml"}, {"", ""}, {"", ""}, {png, ""}, {png, ""}, {png, ""}}
 	note := yard.BeadNote{Seq: 42, Author: "reviewer", At: now}
 	for i, sample := range samples {
 		if sample.data != "" {
-			if err := os.WriteFile(filepath.Join(blobs, hash(i)), []byte(sample.data), 0600); err != nil {
-				t.Fatal(err)
-			}
+			must0(t, os.WriteFile(filepath.Join(blobs, hash(i)), []byte(sample.data), 0600))
 		}
 		note.Files = append(note.Files, yard.BlobRef{Hash: hash(i), Type: sample.mime, Name: "capture", Bytes: int64(len(sample.data))})
 	}
@@ -702,9 +690,7 @@ func TestMiniDiffStat(t *testing.T) {
 	git("commit", "--allow-empty", "-m", "base")
 	git("checkout", "-b", "yard/yt-one")
 	for i := range 350 {
-		if err := os.WriteFile(filepath.Join(dir, strconv.Itoa(i)+"-"+strings.Repeat("path", 12)), []byte("payload line\n"), 0600); err != nil {
-			t.Fatal(err)
-		}
+		must0(t, os.WriteFile(filepath.Join(dir, strconv.Itoa(i)+"-"+strings.Repeat("path", 12)), []byte("payload line\n"), 0600))
 	}
 	git("add", ".")
 	git("commit", "-m", "change")
@@ -757,9 +743,7 @@ func TestMiniScreen(t *testing.T) {
 	y.Result("SessionScreen", map[string]string{"screen": "\x1b[32mhi\x1b[0m"})
 	cfg := config.Config{Yard: "example", Language: "en", Bot: config.Bot{UserID: 7}, Mini: config.Mini{Enabled: true, MaxAgeSeconds: 3600}}
 	s, err := New(Options{Config: &cfg, BotToken: testToken, Yard: y.Client(t, "nick"), Now: func() time.Time { return now }})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must0(t, err)
 	hdr := signInitData(now, 0, `{"id":7}`, "")
 	get := func(path, auth string) *httptest.ResponseRecorder {
 		w, r := httptest.NewRecorder(), httptest.NewRequest("GET", path, nil)
@@ -820,9 +804,7 @@ func TestMiniBasePath(t *testing.T) {
 	cfg := config.Config{Yard: "fixture-yard", Language: "en", Bot: config.Bot{UserID: 7},
 		Mini: config.Mini{Enabled: true, BasePath: "/example", LocalReadURL: "http://127.0.0.1:8793", MaxAgeSeconds: 3600}}
 	s, err := New(Options{Config: &cfg, BotToken: testToken, BotUsername: "fixture_bot"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must0(t, err)
 	valid := signInitData(time.Now(), 0, `{"id":7}`, "")
 	for _, tc := range []struct {
 		name, path, auth string
@@ -847,5 +829,12 @@ func TestMiniBasePath(t *testing.T) {
 				t.Fatalf("GET %s: %d, want %d", tc.path, w.Code, tc.want)
 			}
 		})
+	}
+}
+
+func must0(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
 	}
 }

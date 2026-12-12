@@ -78,15 +78,11 @@ func TestMenu(t *testing.T) {
 		Menu:     []config.MenuEntry{{Command: "help", Description: "h"}},
 		Commands: []config.Command{{Name: "quota", Description: "q", Menu: &shown}, {Name: "go", Description: "g", Menu: new(true)}}}
 	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "s.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must0(t, err)
 	defer st.Close()
 	yc, _ := yard.NewClient(yard.Options{Socket: "/y/yard.sock"})
 	h, err := hubs.New(hubs.Options{Config: cfg, Yard: yc, Bot: tg.New("t"), Store: st})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must0(t, err)
 	var got []string
 	for _, c := range (&daemon{cfg: cfg, hubs: h}).menu() {
 		got = append(got, c.Command)
@@ -112,9 +108,7 @@ func TestSetMenuWithoutHubs(t *testing.T) {
 		t.Fatalf("got %d setMyCommands calls, want 1", len(calls))
 	}
 	var params tg.SetMyCommandsParams
-	if err := json.Unmarshal([]byte(calls[0].Raw), &params); err != nil {
-		t.Fatal(err)
-	}
+	must0(t, json.Unmarshal([]byte(calls[0].Raw), &params))
 	if len(params.Commands) != 1 || params.Commands[0].Command != "decide" {
 		t.Fatalf("registered commands %+v, want /decide", params.Commands)
 	}
@@ -132,9 +126,7 @@ func TestSetMenuWithoutHubs(t *testing.T) {
 	}
 	for i, c := range scoped {
 		var p tg.SetMyCommandsParams
-		if err := json.Unmarshal([]byte(c.Raw), &p); err != nil {
-			t.Fatal(err)
-		}
+		must0(t, json.Unmarshal([]byte(c.Raw), &p))
 		if len(p.Commands) != 1 || p.Commands[0].Command != "decide" {
 			t.Fatalf("call %d commands %+v, want /decide", i, p.Commands)
 		}
@@ -148,5 +140,12 @@ func TestSetMenuWithoutHubs(t *testing.T) {
 				t.Fatalf("second call scope %+v, want chat 2", p.Scope)
 			}
 		}
+	}
+}
+
+func must0(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
 	}
 }

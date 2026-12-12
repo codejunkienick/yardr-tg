@@ -46,14 +46,10 @@ func TestCheckYardHookListenerGate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			yh := t.TempDir()
 			if tc.pidFile != "" {
-				if err := os.WriteFile(filepath.Join(yh, "server.pid"), []byte(tc.pidFile+"\n"), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				must0(t, os.WriteFile(filepath.Join(yh, "server.pid"), []byte(tc.pidFile+"\n"), 0o600))
 			}
 			if tc.state != "" {
-				if err := os.WriteFile(filepath.Join(yh, "hooks.state"), []byte(tc.state), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				must0(t, os.WriteFile(filepath.Join(yh, "hooks.state"), []byte(tc.state), 0o600))
 			}
 			got, err := resolveYardHookURL(yh, tc.hookURL)
 			if tc.wantErr == "" {
@@ -141,12 +137,8 @@ func TestHookEnv(t *testing.T) {
 	}
 	f1 := filepath.Join(dir, "tgbridge.env")
 	f2 := filepath.Join(dir, "tgops.env")
-	if err := os.WriteFile(f1, []byte("TGBRIDGE_SECRET=bearer_one\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(f2, []byte(opsKey+"=bearer_two\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	must0(t, os.WriteFile(f1, []byte("TGBRIDGE_SECRET=bearer_one\n"), 0o600))
+	must0(t, os.WriteFile(f2, []byte(opsKey+"=bearer_two\n"), 0o600))
 	var out, errs bytes.Buffer
 	if code := runHookEnv([]string{"--file", f1, "--file", f2}, &out, &errs); code != 0 {
 		t.Fatalf("hook-env exit %d: %s", code, errs.String())
@@ -166,9 +158,7 @@ func TestHookEnv(t *testing.T) {
 
 	// Terminal (character-device) stdout is refused without leaking bearers.
 	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must0(t, err)
 	t.Cleanup(func() { devNull.Close() })
 	errs.Reset()
 	if code := runHookEnv([]string{"--file", f1}, devNull, &errs); code != exitFail || !strings.Contains(errs.String(), "terminal") {
@@ -178,9 +168,7 @@ func TestHookEnv(t *testing.T) {
 
 	// Redirected file stdout still works.
 	captured, err := os.Create(filepath.Join(dir, "captured.env"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must0(t, err)
 	errs.Reset()
 	if code := runHookEnv([]string{"--file", f1}, captured, &errs); code != 0 {
 		t.Fatalf("file stdout refused: exit %d: %s", code, errs.String())

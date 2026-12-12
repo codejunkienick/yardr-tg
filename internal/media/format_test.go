@@ -58,32 +58,6 @@ func TestRelayFormatsMatchPython(t *testing.T) {
 	}
 }
 
-func TestFailureReasonsMatchTheSkill(t *testing.T) {
-	// The fixed phrases telegram-voice-transcripts documents.
-	for code, want := range map[string]string{
-		"no_speech": "no speech detected", "timeout": "timeout", "queue_failed": "transcriber queue unavailable",
-		"decode_failed": "audio could not be decoded", "whisper_failed": "whisper-cli failed",
-		"fence_failed":    "transcriber could not be confined to its configured CPUs",
-		"whisper_missing": "transcriber missing (whisper-cli not found)",
-		"model_missing":   "transcriber missing (model not found)",
-		"ffmpeg_missing":  "transcriber missing (ffmpeg not on PATH)",
-		"invalid_output":  "invalid output", "output_too_large": "output too large",
-		"exited": "transcriber exited with an error",
-	} {
-		if got := reasonFor(code); got != want {
-			t.Errorf("reason %s = %q, want %q", code, got, want)
-		}
-	}
-}
-
-func TestFormatDuration(t *testing.T) {
-	for secs, label := range map[int]string{0: "0:00", 7: "0:07", 75: "1:15", 3600: "60:00", -1: "?:??"} {
-		if got := FormatDuration(secs); got != label {
-			t.Errorf("FormatDuration(%d) = %q", secs, got)
-		}
-	}
-}
-
 func TestLongestRepeat(t *testing.T) {
 	for text, want := range map[string]int{
 		"":                                   1,

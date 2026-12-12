@@ -396,19 +396,13 @@ func TestInitEndToEnd(t *testing.T) {
 func TestInitNoClobberAndForce(t *testing.T) {
 	home := t.TempDir()
 	cfgDir := filepath.Join(home, ".config", "myyard-telegram")
-	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	must0(t, os.MkdirAll(cfgDir, 0o700))
 	settingsPath := filepath.Join(cfgDir, "telegram-bridge.toml")
-	if err := os.WriteFile(settingsPath, []byte("# existing\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	must0(t, os.WriteFile(settingsPath, []byte("# existing\n"), 0o600))
 	// Pre-existing shared env file in configDir: the bridge file is rotated to
 	// 0600 on --force while unrelated keys are preserved next to it.
 	envPath := filepath.Join(cfgDir, "tgbridge.env")
-	if err := os.WriteFile(envPath, []byte("OLD=1\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	must0(t, os.WriteFile(envPath, []byte("OLD=1\n"), 0o644))
 
 	fake, deps := initTestDeps(t, home)
 	var out, errs bytes.Buffer
@@ -450,13 +444,9 @@ func TestInitNoClobberAndForce(t *testing.T) {
 	}
 	// Separate yardr-owned crew env_file must remain untouched across init --force.
 	crewEnvPath := filepath.Join(home, ".yardr", "crew", "yardmaster.env")
-	if err := os.MkdirAll(filepath.Dir(crewEnvPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	must0(t, os.MkdirAll(filepath.Dir(crewEnvPath), 0o700))
 	const otherSecret = "LINEAR_SECRET_DO_NOT_WIPE"
-	if err := os.WriteFile(crewEnvPath, []byte("LINEAR_API_KEY="+otherSecret+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	must0(t, os.WriteFile(crewEnvPath, []byte("LINEAR_API_KEY="+otherSecret+"\n"), 0o600))
 	out.Reset()
 	errs.Reset()
 	code = runInit(context.Background(), []string{"--user-id", "123", "--operator", "alice", "--timezone", "UTC", "--force"},
@@ -502,13 +492,9 @@ func TestInitDefersCrewEnvUntilStep3(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			cfgDir := filepath.Join(home, ".config", "myyard-telegram")
-			if err := os.MkdirAll(cfgDir, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			must0(t, os.MkdirAll(cfgDir, 0o700))
 			envPath := filepath.Join(cfgDir, "tgbridge.env")
-			if err := os.WriteFile(envPath, []byte("OLD=1\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
+			must0(t, os.WriteFile(envPath, []byte("OLD=1\n"), 0o644))
 			preserved := filepath.Join(cfgDir, "tgbridge.crew.env")
 			args := []string{"--user-id", "123", "--operator", "alice", "--timezone", "UTC"}
 
@@ -639,18 +625,12 @@ func TestInitHookListenerAndYardHomePinning(t *testing.T) {
 				y.Result("GetCrew", map[string]any{"name": "yardmaster", "config": map[string]any{"env_file": "/existing/ym.env"}})
 			}
 			if tc.hooksState != "" {
-				if err := os.WriteFile(filepath.Join(yardHome, "hooks.state"), []byte(tc.hooksState), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				must0(t, os.WriteFile(filepath.Join(yardHome, "hooks.state"), []byte(tc.hooksState), 0o600))
 			}
 			// Pre-existing shared env file in yardHome/sources must remain untouched.
 			otherEnv := filepath.Join(yardHome, "sources", "tgbridge.env")
-			if err := os.MkdirAll(filepath.Dir(otherEnv), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(otherEnv, []byte("OTHER_KEY=keep\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
+			must0(t, os.MkdirAll(filepath.Dir(otherEnv), 0o700))
+			must0(t, os.WriteFile(otherEnv, []byte("OTHER_KEY=keep\n"), 0o644))
 
 			_, deps := initTestDeps(t, home)
 			deps.getenv = func(k string) string {
@@ -809,12 +789,8 @@ func TestInitYardGuards(t *testing.T) {
 			var yardHome string
 			if tc.stoppedDB {
 				yardHome = filepath.Join(home, "stopped-yard")
-				if err := os.MkdirAll(yardHome, 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(yardHome, "yard.db"), []byte("sqlite"), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				must0(t, os.MkdirAll(yardHome, 0o700))
+				must0(t, os.WriteFile(filepath.Join(yardHome, "yard.db"), []byte("sqlite"), 0o600))
 			} else {
 				y := testutil.NewYard(t)
 				yardHome = filepath.Dir(y.Socket)
@@ -843,9 +819,7 @@ func TestInitYardGuards(t *testing.T) {
 					y.Result("GetCrew", map[string]any{"name": crewName, "config": crewCfg})
 				}
 				if tc.state != "" {
-					if err := os.WriteFile(filepath.Join(yardHome, "hooks.state"), []byte(tc.state), 0o600); err != nil {
-						t.Fatal(err)
-					}
+					must0(t, os.WriteFile(filepath.Join(yardHome, "hooks.state"), []byte(tc.state), 0o600))
 				}
 			}
 			fake, deps := initTestDeps(t, home)

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"yardr-tg/internal/config"
+	"yardr-tg/internal/testutil"
 )
 
 // fakeWhisper is a whisper-cli stand-in: it logs one line per call to
@@ -87,7 +88,7 @@ type rig struct {
 	m     *Media
 	bin   string
 	relay *relayLog
-	api   *fakeBotAPI
+	api   *testutil.Telegram
 }
 
 func newRig(t *testing.T, mode string, tune func(*config.Transcribe)) *rig {
@@ -111,8 +112,8 @@ func newRig(t *testing.T, mode string, tune func(*config.Transcribe)) *rig {
 	if tune != nil {
 		tune(&cfg)
 	}
-	api, client := newFakeBotAPI(t)
-	api.files["VOICE"] = []byte("OggS-voice")
+	api, client := testutil.NewTelegram(t)
+	api.Files["VOICE"] = []byte("OggS-voice")
 	r := &rig{bin: bin, relay: newRelayLog(), api: api}
 	r.m = r.media(t, cfg, filepath.Join(t.TempDir(), "q"), t.TempDir(), client)
 	return r
@@ -296,7 +297,10 @@ func TestPendingSurvivesInterruptionAndResumesOnRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	cancel, done := run(t, r.m)
-	waitFile(t, filepath.Join(r.bin, "grandchild"))
+	testutil.Wait(t, "grandchild", func() bool {
+		b, err := os.ReadFile(filepath.Join(r.bin, "grandchild"))
+		return err == nil && len(b) > 0
+	})
 	cancel() // the bridge stops mid-transcription
 	<-done
 	assertGrandchildGone(t, r.bin)
@@ -493,20 +497,6 @@ func writeAudio(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return p
-}
-
-func waitFile(t *testing.T, p string) {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if b, err := os.ReadFile(p); err == nil && len(b) > 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s never appeared", p)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 }
 
 func TestRelayFailingAtShutdownCountsNoAttempt(t *testing.T) {

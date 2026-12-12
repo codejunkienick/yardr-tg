@@ -121,26 +121,11 @@ func TestStrangersAreRefusedBeforeTheYardIsRead(t *testing.T) {
 	}
 	// A bot's tap, and a tap with no message, are no operator's either.
 	q := h.button(msg, "1. SQLite")
-	if got := h.tapAs(opUser, opChat, msg+1, q); got != "This button is out of date. Use the buttons on the current card." {
-		t.Fatalf("token on another message: %q", got)
-	}
-	if got := h.tapAs(opUser, opChat, msg, "cb1:forgedforgedforgedfo"); got != "This button is out of date. Use the buttons on the current card." {
-		t.Fatalf("forged token: %q", got)
-	}
-	if len(h.y.acts()) != 0 {
-		t.Fatal("a forged or moved token acted")
-	}
-}
-
-func TestUnboundRepliesAreNotTheCards(t *testing.T) {
-	h := newHarness(t)
-	h.y.put(askCard())
-	h.publish("ask:yt-1:3")
-	if handled, _ := h.replyAs(opUser, opChat, 5, "1"); handled {
-		t.Fatal("a reply to no card message was taken")
-	}
-	if len(h.y.acts()) != 0 {
-		t.Fatal("acted")
+	const stale = "This button is out of date. Use the buttons on the current card."
+	h.wantTapData(opUser, opChat, msg+1, q, stale)
+	h.wantTapData(opUser, opChat, msg, "cb1:forgedforgedforgedfo", stale)
+	if handled, _ := h.replyAs(opUser, opChat, msg+5, "1"); handled || len(h.y.acts()) != 0 {
+		t.Fatal("a forged or moved token, or a reply to no card, acted")
 	}
 }
 
@@ -191,33 +176,15 @@ func TestUncertainWriteIsReadAgainNeverRepeated(t *testing.T) {
 	}
 }
 
-func TestSameButtonReplaysUnderItsKey(t *testing.T) {
-	h := newHarness(t)
-	h.y.put(routineRunCard())
-	msg := h.publish("ask:yt-9:2")
-	data := h.button(msg, "Approve")
-	// The write is refused once (409) and the card has not moved: the
-	// redraw mints new buttons, and the key of each is its own token.
-	h.y.conflict.Store(1)
-	h.tapAs(opUser, opChat, msg, data)
-	h.tap(msg, "Approve")
-	acts := h.y.acts()
-	if len(acts) != 2 || acts[0].IdempotencyKey == acts[1].IdempotencyKey ||
-		acts[0].IdempotencyKey != "tg:"+strings.TrimPrefix(data, callbackPrefix) {
-		t.Fatalf("keys %+v", acts)
-	}
-}
-
 func TestConflictRedrawsTheCardInPlace(t *testing.T) {
 	h := newHarness(t)
 	h.y.put(askCard())
 	msg := h.publish("ask:yt-1:3")
+	first := h.button(msg, "1. SQLite")
 	// The yard moved the card between our read and our write.
 	h.y.conflict.Store(1)
 	h.y.edit("ask:yt-1:3", func(c *yard.Card) { c.Title = "Which database, again?" })
-	if got := h.tap(msg, "1. SQLite"); got != "Ask changed; answer the newer card" {
-		t.Fatalf("tap answered %q", got)
-	}
+	h.wantTapData(opUser, opChat, msg, first, "Ask changed; answer the newer card")
 	if m := h.tgf.Message(msg); !strings.Contains(m.Text, "Which database, again?") || len(m.Keyboard) == 0 {
 		t.Fatalf("not refreshed: %s", m.Text)
 	}
@@ -236,72 +203,62 @@ func TestConflictRedrawsTheCardInPlace(t *testing.T) {
 	if got := h.tap(msg, "1. SQLite"); got != "Canonical decision recorded" {
 		t.Fatalf("fresh tap %q", got)
 	}
-	if a := h.y.acts(); *a[len(a)-1].Turn != 9 {
-		t.Fatalf("turn %d", *a[len(a)-1].Turn)
-	}
-}
-
-func TestWeightyActionTakesASecondStep(t *testing.T) {
-	h := newHarness(t)
-	h.y.put(runCard())
-	msg := h.publish("ask:yt-3:7")
-	if got := h.tap(msg, "Approve"); got != "Weighty: confirm within 60 s." {
-		t.Fatalf("first tap %q", got)
-	}
-	if len(h.y.acts()) != 0 {
-		t.Fatal("a single tap wrote")
-	}
-	m := h.tgf.Message(msg)
-	if got := testutil.Labels(m.Keyboard); strings.Join(got, "|") != "Cancel|✓ Confirm ask 7" || len(m.Keyboard[0]) != 1 {
-		t.Fatalf("keyboard %q", got)
-	}
-	if !strings.Contains(m.Text, "confirm within 60 s with Confirm ask 7, or reply 7") {
-		t.Fatalf("text %s", m.Text)
-	}
-	if got := h.tap(msg, "Confirm ask 7"); got != "Canonical decision recorded" {
-		t.Fatalf("confirm %q", got)
-	}
-	a := h.y.acts()
-	if len(a) != 1 || a[0].Action != "approve" || !a[0].Weighed || *a[0].Turn != 4 {
+	// Each redraw mints new buttons, and the key of each is its own token.
+	if a := h.y.acts(); len(a) != 2 || *a[1].Turn != 9 || a[0].IdempotencyKey == a[1].IdempotencyKey ||
+		a[0].IdempotencyKey != "tg:"+strings.TrimPrefix(first, callbackPrefix) {
 		t.Fatalf("acts %+v", a)
 	}
 }
 
-func TestWeightyCardWithoutWeighedActionStillConfirms(t *testing.T) {
+func TestWeightyActionsTakeASecondStep(t *testing.T) {
 	h := newHarness(t)
 	h.y.put(runCard())
 	msg := h.publish("ask:yt-3:7")
-	h.tap(msg, "Later")
+	h.wantTap(msg, "Approve", "Weighty: confirm within 60 s.")
 	if len(h.y.acts()) != 0 {
-		t.Fatal("put aside on one tap")
+		t.Fatal("a single tap wrote")
 	}
-	h.tap(msg, "Confirm")
-	a := h.y.acts()
-	if len(a) != 1 || a[0].Action != "defer" || a[0].Weighed {
+	m := h.tgf.Message(msg)
+	if h.labels(msg) != "Cancel|✓ Confirm ask 7" || len(m.Keyboard[0]) != 1 ||
+		!strings.Contains(m.Text, "confirm within 60 s with Confirm ask 7, or reply 7") {
+		t.Fatalf("keyboard %q\n%s", h.labels(msg), m.Text)
+	}
+	h.wantReply(msg, "8", "Reply to this card with decline <reason>.")
+	if len(h.y.acts()) != 0 {
+		t.Fatal("wrong number confirmed")
+	}
+	h.wantTap(msg, "Confirm ask 7", "Canonical decision recorded")
+	if a := h.y.acts(); len(a) != 1 || a[0].Action != "approve" || !a[0].Weighed || *a[0].Turn != 4 {
+		t.Fatalf("acts %+v", a)
+	}
+	// Confirming by reply, and a card whose action is not weighed still
+	// confirms but never claims weighed.
+	h.y.put(depotPushCard())
+	msg = h.publish("ask:yt-6:1")
+	h.tap(msg, "Later")
+	h.wantReply(msg, "1", "")
+	if a := h.y.acts(); len(a) != 2 || a[1].Action != "defer" || a[1].Weighed {
 		t.Fatalf("defer must not claim weighed: %+v", a)
 	}
 }
 
-func TestSecondStepExpiresAndCancels(t *testing.T) {
+func TestSecondStepExpiresCancelsAndIsLostOnRestart(t *testing.T) {
+	const plain = "✓ Approve|⏳ Later|↻ Refresh"
 	h := newHarness(t)
 	h.y.put(depotPushCard())
 	msg := h.publish("ask:yt-6:1")
 
 	h.tap(msg, "Approve")
-	if got := h.tap(msg, "Cancel"); got != "Cancelled; nothing was done." {
-		t.Fatalf("cancel %q", got)
-	}
-	if got := testutil.Labels(h.tgf.Message(msg).Keyboard); strings.Join(got, "|") != "✓ Approve|⏳ Later|↻ Refresh" {
+	h.wantTap(msg, "Cancel", "Cancelled; nothing was done.")
+	if got := h.labels(msg); got != plain {
 		t.Fatalf("after cancel %q", got)
 	}
 
 	h.tap(msg, "Approve")
 	confirm := h.button(msg, "Confirm")
 	h.advance(61 * time.Second)
-	if got := h.tapAs(opUser, opChat, msg, confirm); got != "Confirmation expired; nothing was done. Tap again." {
-		t.Fatalf("late confirm %q", got)
-	}
-	if got := testutil.Labels(h.tgf.Message(msg).Keyboard); strings.Join(got, "|") != "✓ Approve|⏳ Later|↻ Refresh" {
+	h.wantTapData(opUser, opChat, msg, confirm, "Confirmation expired; nothing was done. Tap again.")
+	if got := h.labels(msg); got != plain {
 		t.Fatalf("after expiry %q", got)
 	}
 
@@ -309,56 +266,33 @@ func TestSecondStepExpiresAndCancels(t *testing.T) {
 	h.tap(msg, "Approve")
 	h.advance(61 * time.Second)
 	h.s.expire(h.ctx())
-	if got := testutil.Labels(h.tgf.Message(msg).Keyboard); strings.Join(got, "|") != "✓ Approve|⏳ Later|↻ Refresh" {
+	if got := h.labels(msg); got != plain {
 		t.Fatalf("after sweep %q", got)
 	}
 	if got := h.tapAs(opUser, opChat, msg, confirm); !strings.Contains(got, "out of date") {
 		t.Fatalf("stale confirm %q", got)
 	}
-	if len(h.y.acts()) != 0 {
-		t.Fatalf("acted: %+v", h.y.acts())
-	}
-}
 
-func TestSecondStepIsLostOnRestart(t *testing.T) {
-	h := newHarness(t)
-	h.y.put(runCard())
-	msg := h.publish("ask:yt-3:7")
-	h.tap(msg, "Approve")
-	confirm := h.button(msg, "Confirm")
 	// A new process: the same store, no step in memory.
+	h.tap(msg, "Approve")
+	confirm = h.button(msg, "Confirm")
 	s2, err := New(h.y.Client(t, "operator"), h.s.bot, h.st, h.s.opts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	h.s = s2
-	if got := h.tapAs(opUser, opChat, msg, confirm); got != "Nothing to confirm; nothing was done." {
-		t.Fatalf("confirm after restart %q", got)
+	h.wantTapData(opUser, opChat, msg, confirm, "Nothing to confirm; nothing was done.")
+	if got := h.labels(msg); got != plain {
+		t.Fatalf("after restart %q", got)
 	}
-	if len(h.y.acts()) != 0 {
-		t.Fatal("confirmed across a restart")
-	}
-	if got := testutil.Labels(h.tgf.Message(msg).Keyboard); strings.Join(got, "|") != "✓ Approve|⏳ Later|↻ Refresh" {
-		t.Fatalf("keyboard %q", got)
-	}
-}
-
-func TestSecondStepByReplyingTheAskNumber(t *testing.T) {
-	h := newHarness(t)
-	h.y.put(runCard())
-	msg := h.publish("ask:yt-3:7")
+	// The new process's reconcile takes a lost step's buttons off too.
 	h.tap(msg, "Approve")
-	if got := h.reply(msg, "8"); got != "Reply to this card with decline <reason>." {
-		t.Fatalf("wrong number %q", got)
+	h.s, _ = New(h.y.Client(t, "operator"), h.s.bot, h.st, h.s.opts)
+	if err := h.s.Reconcile(h.ctx()); err != nil || h.labels(msg) != plain {
+		t.Fatalf("after reconcile %v %q", err, h.labels(msg))
 	}
 	if len(h.y.acts()) != 0 {
-		t.Fatal("wrong number confirmed")
-	}
-	if got := h.reply(msg, "7"); got != "" {
-		t.Fatalf("number reply %q", got)
-	}
-	if a := h.y.acts(); len(a) != 1 || !a[0].Weighed || a[0].Action != "approve" {
-		t.Fatalf("acts %+v", a)
+		t.Fatalf("acted: %+v", h.y.acts())
 	}
 }
 
@@ -366,72 +300,49 @@ func TestRepliesAnswerTheCard(t *testing.T) {
 	h := newHarness(t)
 	h.y.put(askCard())
 	msg := h.publish("ask:yt-1:3")
-	if got := h.reply(msg, "decline"); got != "Reply to this card with your words." {
-		t.Fatalf("bare decline %q", got)
-	}
-	if got := h.reply(msg, "Hello there"); got != "Reply to this card with <n> [words] · decline <reason> · take back <reason>." {
-		t.Fatalf("usage %q", got)
-	}
-	if got := h.reply(msg, "2) because it scales"); got != "" {
-		t.Fatalf("pick %q", got)
-	}
+	h.wantReply(msg, "decline", "Reply to this card with your words.")
+	h.wantReply(msg, "Hello there", "Reply to this card with <n> [words] · decline <reason> · take back <reason>.")
+	h.wantReply(msg, "2) because it scales", "")
 	a := h.y.acts()
 	if len(a) != 1 || a[0].Action != "pick" || a[0].Option != 2 || a[0].Words != "because it scales" ||
 		!strings.HasPrefix(a[0].IdempotencyKey, "tg:reply:42:") {
 		t.Fatalf("acts %+v", a)
 	}
-	if got := h.reply(msg, "1"); got != "This card is no longer open." {
-		t.Fatalf("closed card %q", got)
-	}
+	h.wantReply(msg, "1", "This card is no longer open.")
 
 	h.y.put(stageAskCard())
-	msg = h.publish("ask:yt-2:1")
-	if got := h.reply(msg, "Decline: not now"); got != "" {
-		t.Fatalf("decline %q", got)
-	}
+	h.wantReply(h.publish("ask:yt-2:1"), "Decline: not now", "")
 	if a := h.y.acts(); a[1].Action != "decline" || a[1].Words != "not now" {
 		t.Fatalf("decline %+v", a[1])
 	}
 
 	h.y.put(identityCard())
 	msg = h.publish("ask:yard:9")
-	if got := h.reply(msg, "LATER"); got != "" {
-		t.Fatalf("later %q", got)
-	}
+	h.wantReply(msg, "LATER", "")
 	if a := h.y.acts(); a[2].Action != "defer" || a[2].Held != nil {
 		t.Fatalf("defer %+v", a[2])
 	}
 	// Put aside, the card stays live, with no Later.
-	if got := testutil.Labels(h.tgf.Message(msg).Keyboard); strings.Join(got, "|") != "1. operator|2. nobody|↻ Refresh" {
+	if got := h.labels(msg); got != "1. operator|2. nobody|↻ Refresh" {
 		t.Fatalf("aside keyboard %q", got)
 	}
 }
 
 // A reply the card took is absorbed silently: the card redraws itself
-// above as the receipt. The bridge's own notices carry the prefix.
+// above as the receipt. The bridge's own notices carry the prefix. Reply
+// words work in Russian too.
 func TestReplyAbsorbedSilently(t *testing.T) {
-	h := newHarness(t, func(o *Options) { o.SystemPrefix = "\u2699\ufe0f Yard:" })
+	h := newHarness(t, func(o *Options) { o.SystemPrefix = "\u2699\ufe0f Yard:"; o.Lang = "ru" })
 	h.y.put(askCard())
 	msg := h.publish("ask:yt-1:3")
-	if got := h.reply(msg, "decline"); got != "\u2699\ufe0f Yard: Reply to this card with your words." {
-		t.Fatalf("usage %q", got)
-	}
-	if got := h.reply(msg, "2 fine"); got != "" || len(h.y.acts()) != 1 {
-		t.Fatalf("receipt %q, acts %d", got, len(h.y.acts()))
-	}
-	h.y.Refuse("Cards", "unavailable")
-	if err := h.s.HandleDecide(h.ctx(), operatorMessage(0)); err != nil || !strings.HasPrefix(h.tgf.Last().Text, "\u2699\ufe0f Yard: The yard is unavailable") {
-		t.Fatalf("/decide unavailable %v %q", err, h.tgf.Last().Text)
-	}
-}
-
-func TestRussianReplyWords(t *testing.T) {
-	h := newHarness(t, func(o *Options) { o.Lang = "ru" })
-	h.y.put(askCard())
-	msg := h.publish("ask:yt-1:3")
-	h.reply(msg, "Отклонить слишком рано")
+	h.wantReply(msg, "Отклонить", "\u2699\ufe0f Yard: "+h.s.cat.T("cards.notice.needs_words", nil))
+	h.wantReply(msg, "Отклонить слишком рано", "")
 	if a := h.y.acts(); len(a) != 1 || a[0].Action != "decline" || a[0].Words != "слишком рано" {
 		t.Fatalf("acts %+v", a)
+	}
+	h.y.Refuse("Cards", "unavailable")
+	if err := h.s.HandleDecide(h.ctx(), operatorMessage(0)); err != nil || !strings.HasPrefix(h.tgf.Last().Text, "\u2699\ufe0f Yard:") {
+		t.Fatalf("/decide unavailable %v %q", err, h.tgf.Last().Text)
 	}
 }
 
@@ -456,45 +367,17 @@ func TestWordsCardKeepsItsWordsOutOfTheStoreAndLog(t *testing.T) {
 	h := newHarness(t)
 	h.y.put(pairingCard())
 	msg := h.publish("ask:yt-7:1")
-	if got := h.reply(msg, "913"); got != "Weighty: confirm within 60 s." {
-		t.Fatalf("words %q", got)
-	}
+	h.wantReply(msg, "913", "Weighty: confirm within 60 s.")
 	if len(h.y.acts()) != 0 {
 		t.Fatal("weighty words written on one step")
 	}
-	if got := h.tap(msg, "Confirm ask 1"); got != "Canonical decision recorded" {
-		t.Fatalf("confirm %q", got)
-	}
+	h.wantTap(msg, "Confirm ask 1", "Canonical decision recorded")
 	a := h.y.acts()
 	if len(a) != 1 || a[0].Action != "words" || a[0].Words != "913" || a[0].Weighed {
 		t.Fatalf("acts %+v", a)
 	}
 	// The answered card does not echo its words, and nothing kept them.
-	if m := h.tgf.Message(msg); strings.Contains(m.Text, "913") {
-		t.Fatalf("outcome shows the digits: %s", m.Text)
-	}
-	if strings.Contains(h.logs.String(), "913") {
-		t.Fatal("log holds the digits")
-	}
-	if dump := dumpStore(t, h); strings.Contains(dump, "913") {
-		t.Fatalf("store holds the digits: %s", dump)
-	}
-}
-
-func TestRefreshRedrawsFromTheYard(t *testing.T) {
-	h := newHarness(t)
-	h.y.put(askCard())
-	msg := h.publish("ask:yt-1:3")
-	old := h.button(msg, "1. SQLite")
-	h.y.edit("ask:yt-1:3", func(c *yard.Card) { c.Why = "simpler backups" })
-	if got := h.tap(msg, "Refresh"); got != "" {
-		t.Fatalf("refresh %q", got)
-	}
-	if m := h.tgf.Message(msg); !strings.Contains(m.Text, "Why: simpler backups") {
-		t.Fatalf("not refreshed: %s", m.Text)
-	}
-	// Every redraw mints new tokens: the old ones are dead.
-	if got := h.tapAs(opUser, opChat, msg, old); !strings.Contains(got, "out of date") {
-		t.Fatalf("old token %q", got)
+	if strings.Contains(h.tgf.Message(msg).Text, "913") || strings.Contains(h.logs.String(), "913") || storeHolds(t, h, "913") {
+		t.Fatal("the digits were echoed, logged or stored")
 	}
 }

@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"yardr-tg/internal/testutil"
 )
 
 const testPoll = 10 * time.Millisecond
@@ -85,17 +87,8 @@ func goContender(t *testing.T, dir string) *contender {
 
 func waitTickets(t *testing.T, dir string, n int) []string {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		names := ticketNames(dir)
-		if len(names) >= n {
-			return names
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("waited for %d tickets, have %v", n, names)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	testutil.Wait(t, fmt.Sprintf("%d tickets", n), func() bool { return len(ticketNames(dir)) >= n })
+	return ticketNames(dir)
 }
 
 func ticketNames(dir string) []string {
@@ -208,19 +201,11 @@ func TestQueueFIFOAcrossProcessesAndGoroutines(t *testing.T) {
 			c.leave()
 			continue
 		}
-		deadline := time.Now().Add(5 * time.Second)
-		for {
+		testutil.Wait(t, name+" to run", func() bool {
 			mu.Lock()
-			ran := len(order) > 0 && order[len(order)-1] == name
-			mu.Unlock()
-			if ran {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("%s never ran; order %v", name, order)
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
+			defer mu.Unlock()
+			return len(order) > 0 && order[len(order)-1] == name
+		})
 		for later, c := range procs {
 			if later > name {
 				select {

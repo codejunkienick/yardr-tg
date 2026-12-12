@@ -349,31 +349,61 @@ func callbackQuery(from, chat, msg int64, data string) *tg.CallbackQuery {
 		Message: &tg.Message{MessageID: msg, Chat: tg.Chat{ID: chat, Type: "private"}}, Data: data}
 }
 
-// dumpStore is every row of the bridge's tables, as text.
-func dumpStore(t *testing.T, h *harness) string {
+// labels are message msg's button texts, joined by "|".
+func (h *harness) labels(msg int64) string {
+	return strings.Join(testutil.Labels(h.tgf.Message(msg).Keyboard), "|")
+}
+
+// wantTap taps the labelled button and fails unless the notice is want.
+func (h *harness) wantTap(msg int64, label, want string) {
+	h.t.Helper()
+	if got := h.tap(msg, label); got != want {
+		h.t.Fatalf("tap %q answered %q, want %q", label, got, want)
+	}
+}
+
+// wantTapData is wantTap for a token already in hand, as who.
+func (h *harness) wantTapData(from, chat, msg int64, data, want string) {
+	h.t.Helper()
+	if got := h.tapAs(from, chat, msg, data); got != want {
+		h.t.Fatalf("tap answered %q, want %q", got, want)
+	}
+}
+
+// wantReply replies as the operator and fails unless the notice is want.
+func (h *harness) wantReply(msg int64, text, want string) {
+	h.t.Helper()
+	if got := h.reply(msg, text); got != want {
+		h.t.Fatalf("reply %q answered %q, want %q", text, got, want)
+	}
+}
+
+// storeHolds says whether any row of the bridge's tables shows needle.
+func storeHolds(t *testing.T, h *harness, needle string) bool {
 	t.Helper()
 	db, err := sql.Open("sqlite", h.db)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	var b strings.Builder
 	for _, table := range []string{"cards", "card_buttons", "deliveries", "cursor", "messages"} {
 		rows, err := db.Query("SELECT * FROM " + table)
 		if err != nil {
 			t.Fatal(err)
 		}
 		cols, _ := rows.Columns()
+		vals, ptrs := make([]any, len(cols)), make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
 		for rows.Next() {
-			vals := make([]any, len(cols))
-			ptrs := make([]any, len(cols))
-			for i := range vals {
-				ptrs[i] = &vals[i]
-			}
 			rows.Scan(ptrs...)
-			fmt.Fprintln(&b, table, vals)
+			if strings.Contains(fmt.Sprint(vals), needle) {
+				rows.Close()
+				return true
+			}
 		}
 		rows.Close()
 	}
-	return b.String()
+	return false
 }

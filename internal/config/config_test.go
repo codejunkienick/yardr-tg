@@ -604,15 +604,11 @@ func TestErrorsNeverEchoValues(t *testing.T) {
 func TestLoadFileChecks(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "telegram-bridge.toml")
-	if err := os.WriteFile(path, []byte(base), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	must0(t, os.WriteFile(path, []byte(base), 0o600))
 	if _, err := Load(path, home); err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if err := os.Chmod(path, 0o640); err != nil {
-		t.Fatal(err)
-	}
+	must0(t, os.Chmod(path, 0o640))
 	if _, err := Load(path, home); err == nil || !strings.Contains(err.Error(), "owner-only") {
 		t.Fatalf("group-readable accepted: %v", err)
 	}
@@ -623,9 +619,7 @@ func TestLoadFileChecks(t *testing.T) {
 		t.Fatalf("missing: %v", err)
 	}
 	big := filepath.Join(dir, "big.toml")
-	if err := os.WriteFile(big, []byte(base+"#"+strings.Repeat("x", MaxBytes)), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	must0(t, os.WriteFile(big, []byte(base+"#"+strings.Repeat("x", MaxBytes)), 0o600))
 	if _, err := Load(big, home); err == nil || !strings.Contains(err.Error(), "larger than") {
 		t.Fatalf("big: %v", err)
 	}
@@ -656,32 +650,20 @@ func TestIsProtectedPath(t *testing.T) {
 	t.Setenv("HOME", h)
 	write := func(rel string) string {
 		p := filepath.Join(h, rel)
-		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		must0(t, os.MkdirAll(filepath.Dir(p), 0o700))
+		must0(t, os.WriteFile(p, []byte("x"), 0o600))
 		return p
 	}
 	plain := write("work/report.pdf")
 	key := write(".ssh/id_ed25519")
 	link := filepath.Join(h, "work/innocent.txt")
-	if err := os.Symlink(key, link); err != nil {
-		t.Fatal(err)
-	}
+	must0(t, os.Symlink(key, link))
 	dirLink := filepath.Join(h, "work/dotssh")
-	if err := os.Symlink(filepath.Join(h, ".ssh"), dirLink); err != nil {
-		t.Fatal(err)
-	}
+	must0(t, os.Symlink(filepath.Join(h, ".ssh"), dirLink))
 	dangling := filepath.Join(h, "work/dangling")
-	if err := os.Symlink(filepath.Join(h, "nowhere"), dangling); err != nil {
-		t.Fatal(err)
-	}
+	must0(t, os.Symlink(filepath.Join(h, "nowhere"), dangling))
 	hard := filepath.Join(h, "work/copy.txt")
-	if err := os.Link(write("work/orig.txt"), hard); err != nil {
-		t.Fatal(err)
-	}
+	must0(t, os.Link(write("work/orig.txt"), hard))
 
 	allowed := []string{plain, filepath.Join(h, "work/not-yet-written.pdf"), "/usr/share/doc/readme"}
 	for _, p := range allowed {
@@ -715,17 +697,11 @@ func TestConfigIsProtectedPathCoversConfiguredFiles(t *testing.T) {
 	h := t.TempDir()
 	t.Setenv("HOME", h)
 	dir := filepath.Join(h, "creds")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	must0(t, os.MkdirAll(dir, 0o700))
 	bot := filepath.Join(dir, "tg-a")
-	if err := os.WriteFile(bot, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	must0(t, os.WriteFile(bot, []byte("x"), 0o600))
 	alias := filepath.Join(h, "alias")
-	if err := os.Symlink(bot, alias); err != nil {
-		t.Fatal(err)
-	}
+	must0(t, os.Symlink(bot, alias))
 	c := &Config{Path: filepath.Join(h, "settings.conf"), TokenFile: bot, CallbackSecretFile: filepath.Join(dir, "cb"),
 		Yardr: Yardr{SwitchModel: &SwitchModel{Picks: []SwitchPick{{EnvFile: filepath.Join(h, "crew.vars")}}}}}
 	for _, p := range []string{bot, alias, c.Path, c.CallbackSecretFile, filepath.Join(h, "crew.vars")} {
@@ -761,5 +737,12 @@ func TestSecrets(t *testing.T) {
 	os.WriteFile(p, []byte("two words"), 0o600)
 	if _, err := ReadSecret(p); err == nil || strings.Contains(err.Error(), "words") {
 		t.Fatalf("a malformed secret: %v", err)
+	}
+}
+
+func must0(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
 	}
 }

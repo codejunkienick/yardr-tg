@@ -29,9 +29,7 @@ func TestValidateHTMLAcceptsEveryAllowedTag(t *testing.T) {
 		`<blockquote>q</blockquote><blockquote expandable>q</blockquote><tg-spoiler>sp</tg-spoiler>` +
 		`&lt;&gt;&amp;&quot;&#33;&#x41;`
 	visible, err := VisibleText(text)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must0(t, err)
 	if want := `bsieunskdcpx = 1lthqqsp<>&"!A`; visible != want {
 		t.Fatalf("visible %q, want %q", visible, want)
 	}
@@ -112,9 +110,7 @@ func TestVisibleTextCountsAgainstTelegramLimits(t *testing.T) {
 func checkParts(t *testing.T, source string, parts []string, limit int) {
 	t.Helper()
 	whole, err := VisibleText(source)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must0(t, err)
 	var joined strings.Builder
 	for i, p := range parts {
 		v, err := VisibleText(p)
@@ -134,9 +130,7 @@ func checkParts(t *testing.T, source string, parts []string, limit int) {
 func TestSplitHTMLKeepsTagsBalancedAndPrefersNewlines(t *testing.T) {
 	src := `<b>aaaa` + "\n" + `bbbb <i>cccc dddd</i></b> eeee`
 	parts, err := SplitHTML(src, 8)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must0(t, err)
 	want := []string{"<b>aaaa</b>", "<b>bbbb <i>ccc</i></b>", "<b><i>c dddd</i></b> e", "eee"}
 	if strings.Join(parts, "|") != strings.Join(want, "|") {
 		t.Fatalf("parts %q, want %q", parts, want)
@@ -163,9 +157,7 @@ func TestSplitHTMLNeverCutsASurrogatePairOrEntity(t *testing.T) {
 	src := "<i>" + strings.Repeat("😀", 5) + "&amp;" + strings.Repeat("😀", 3) + "</i>"
 	for limit := 2; limit <= 9; limit++ {
 		parts, err := SplitHTML(src, limit)
-		if err != nil {
-			t.Fatal(err)
-		}
+		must0(t, err)
 		checkParts(t, src, parts, limit)
 		for _, p := range parts {
 			if strings.ContainsRune(p, '�') || strings.Contains(p, "&am<") {
@@ -216,9 +208,7 @@ func FuzzSplitHTML(f *testing.F) {
 		}
 		limit := 2 + int(n)%60
 		parts, err := SplitHTML(html, limit)
-		if err != nil {
-			t.Fatal(err)
-		}
+		must0(t, err)
 		checkParts(t, html, parts, limit)
 	})
 }

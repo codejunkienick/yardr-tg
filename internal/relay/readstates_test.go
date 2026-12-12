@@ -28,11 +28,7 @@ type testRelay struct {
 
 func newTestRelay(t *testing.T, withYard bool) *testRelay {
 	t.Helper()
-	st, err := store.Open(t.Context(), t.TempDir()+"/s.db")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
+	st := testutil.OpenStore(t)
 	fake, bot := testutil.NewTelegram(t)
 	tr := &testRelay{st: st, tg: fake, now: time.Now()}
 	var yc *yard.Client
