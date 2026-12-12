@@ -500,24 +500,28 @@ func TestSendRetryPolicy(t *testing.T) {
 }
 
 func TestCancelledSendRecordsAmbiguity(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	b := startWith(t, "", func(f *fakes) {
-		f.tg.Reply = func(w http.ResponseWriter, c testutil.Call) bool {
-			if c.Method != "sendMessage" {
-				return false
+	for _, tc := range []struct{ path, body, key string }{
+		{"/v1/send", `{"text":"hello","key":"cancelled"}`, "cancelled"},
+		{"/v1/pin", `{"slot":"cancelled","text":"hello"}`, "pin:cancelled:g1:message"},
+	} {
+		ctx, cancel := context.WithCancel(context.Background())
+		b := startWith(t, "", func(f *fakes) {
+			f.tg.Reply = func(w http.ResponseWriter, c testutil.Call) bool {
+				if c.Method != "sendMessage" {
+					return false
+				}
+				cancel() // Telegram has read the body before the caller disconnects.
+				testutil.JSON(w, 502, map[string]any{"ok": false, "error_code": 502})
+				return true
 			}
-			cancel() // Telegram has read the body before the caller disconnects.
-			testutil.JSON(w, 502, map[string]any{"ok": false, "error_code": 502})
-			return true
+		})
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Authorization", "Bearer "+secret)
+		b.api.Config.Handler.ServeHTTP(httptest.NewRecorder(), req)
+		d, ok, err := b.st.Delivery(context.Background(), tc.key)
+		if err != nil || !ok || d.Status != store.DeliveryAmbiguous || len(b.called("sendMessage")) != 1 {
+			t.Fatalf("%s cancelled ledger: %v, %v, %v", tc.path, d, ok, err)
 		}
-	})
-	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/send", strings.NewReader(`{"text":"hello","key":"cancelled"}`))
-	req.Header.Set("Authorization", "Bearer "+secret)
-	b.api.Config.Handler.ServeHTTP(httptest.NewRecorder(), req)
-	d, ok, err := b.st.Delivery(context.Background(), "cancelled")
-	if err != nil || !ok || d.Status != store.DeliveryAmbiguous || len(b.called("sendMessage")) != 1 {
-		t.Fatalf("cancelled send ledger: %v, %v, %v", d, ok, err)
 	}
 }
 

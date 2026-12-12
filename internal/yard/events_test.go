@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -439,4 +440,10 @@ func TestStreamHoldAckDoesNotStallSiblings(t *testing.T) {
 	s2.Subscribe("replay", replay.take)
 	runStream(t, s2)
 	testutil.Wait(t, "replayed from 2", func() bool { return slices.Equal(replay.got(), []uint64{2, 3, 4}) })
+	st2, fails, healed := testutil.OpenStore(t), atomic.Int32{}, recorder{}
+	setCursor(t, st2, 0)
+	s3 := newStream(t, y, st2, 0)
+	s3.SubscribeAck("heal", func(cx context.Context, e Event) bool { healed.take(cx, e); return e.Seq != 2 || fails.Add(1) > 2 })
+	runStream(t, s3)
+	testutil.Wait(t, "healed", func() bool { return cursorOf(t, st2) == 4 && slices.Equal(healed.got(), []uint64{1, 2, 2, 2, 3, 4}) })
 }

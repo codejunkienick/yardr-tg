@@ -30,8 +30,9 @@ type CursorStore interface {
 type Handler func(ctx context.Context, e Event)
 
 // AckHandler takes one event and reports whether its seq may be acknowledged.
-// Returning false holds the stream cursor before e.Seq without blocking other
-// subscribers.
+// Returning false holds the stream cursor before e.Seq and retries e with
+// bounded backoff in this subscriber without stalling other subscribers (up to
+// Queue); acknowledging clears the hold and resumes in seq order.
 type AckHandler func(ctx context.Context, e Event) bool
 
 // StreamOptions configure a Stream.
@@ -148,6 +149,12 @@ func (sub *Subscription) OnClose(fn func()) {
 func (sub *Subscription) Close() {
 	sub.once.Do(func() {
 		s := sub.s
+		sub.gate.Lock()
+		sub.closed = true
+		close(sub.stop)
+		cbs := sub.onClose
+		sub.onClose = nil
+		sub.gate.Unlock()
 		s.mu.Lock()
 		for i, x := range s.subs {
 			if x == sub {
@@ -155,14 +162,14 @@ func (sub *Subscription) Close() {
 				break
 			}
 		}
+		if sub.held.Load() {
+			done := sub.done.Load()
+			if !s.hasHold || done < s.hold {
+				s.hasHold, s.hold = true, done
+			}
+		}
 		stopped := s.stopped
 		s.mu.Unlock()
-		sub.gate.Lock()
-		sub.closed = true
-		close(sub.stop)
-		cbs := sub.onClose
-		sub.onClose = nil
-		sub.gate.Unlock()
 		for _, fn := range cbs {
 			fn()
 		}
@@ -172,16 +179,64 @@ func (sub *Subscription) Close() {
 	})
 }
 
-func (s *Stream) holdAt(sub *Subscription, seq uint64) {
-	if !sub.held.Swap(true) {
-		s.opts.Log.Warn("yard stream: holding cursor for subscriber", "subscriber", sub.name, "seq", seq)
-	}
+func (s *Stream) holdClosed(sub *Subscription) {
 	done := sub.done.Load()
 	s.mu.Lock()
 	if !s.hasHold || done < s.hold {
 		s.hasHold, s.hold = true, done
 	}
 	s.mu.Unlock()
+}
+
+// deliver hands e to sub, retrying with bounded backoff when fn refuses ack.
+// Returns false when ctx or sub.stop ends delivery.
+func (s *Stream) deliver(ctx context.Context, sub *Subscription, e Event) bool {
+	backoff := s.opts.MinBackoff
+	for {
+		// select picks at random among ready cases: a closed
+		// subscription with events queued must take none of them.
+		sub.gate.Lock()
+		select {
+		case <-sub.stop:
+			sub.gate.Unlock()
+			return false
+		default:
+		}
+		sub.gate.Unlock()
+		ack := sub.fn(ctx, e)
+		if ctx.Err() != nil {
+			return false // fn may have given up on e: a restart gives it again
+		}
+		if ack {
+			if sub.held.Swap(false) {
+				s.opts.Log.Info("yard stream: subscriber hold cleared", "subscriber", sub.name, "seq", e.Seq)
+			}
+			sub.done.Store(e.Seq)
+			s.commit()
+			return true
+		}
+		if !sub.held.Swap(true) {
+			s.opts.Log.Warn("yard stream: holding cursor for subscriber", "subscriber", sub.name, "seq", e.Seq)
+		}
+		select {
+		case <-sub.stop:
+			s.holdClosed(sub)
+			return false
+		default:
+		}
+		t := time.NewTimer(backoff)
+		backoff = min(backoff*2, s.opts.MaxBackoff)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return false
+		case <-sub.stop:
+			t.Stop()
+			s.holdClosed(sub)
+			return false
+		case <-t.C:
+		}
+	}
 }
 
 // start runs sub's goroutine; s.mu is held.
@@ -197,29 +252,9 @@ func (s *Stream) start(sub *Subscription) {
 			case <-sub.stop:
 				return
 			case e := <-sub.q:
-				// select picks at random among ready cases: a closed
-				// subscription with events queued must take none of them.
-				sub.gate.Lock()
-				select {
-				case <-sub.stop:
-					sub.gate.Unlock()
+				if !s.deliver(ctx, sub, e) {
 					return
-				default:
 				}
-				sub.gate.Unlock()
-				ack := sub.fn(ctx, e)
-				if ctx.Err() != nil {
-					return // fn may have given up on e: a restart gives it again
-				}
-				if !ack {
-					s.holdAt(sub, e.Seq)
-					continue
-				}
-				if sub.held.Load() {
-					continue // an earlier event was not acknowledged
-				}
-				sub.done.Store(e.Seq)
-				s.commit()
 			}
 		}
 	}()

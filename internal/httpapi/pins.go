@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"yardr-tg/internal/store"
 	"yardr-tg/internal/tg"
@@ -158,14 +159,17 @@ func (s *Server) pin(ctx context.Context, slot string, thread int64, text, forma
 				if err == nil {
 					id = strconv.FormatInt(m.MessageID, 10)
 				}
-				_ = s.st.FinishDelivery(ctx, key, statusOf(err), id, s.now())
+				save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				_ = s.st.FinishDelivery(save, key, statusOf(err), id, s.now())
 				if err != nil {
 					if statusOf(err) == store.DeliveryFailed {
 						p.Generation++ // definitely not sent: the next call starts afresh
-						_ = s.st.PutPin(ctx, p, s.now())
+						_ = s.st.PutPin(save, p, s.now())
 					}
+					cancel()
 					return telegramReceipt(err)
 				}
+				cancel()
 				d = store.Delivery{Status: store.DeliverySent, Receipt: id}
 				changed = true
 			}
@@ -177,7 +181,10 @@ func (s *Server) pin(ctx context.Context, slot string, thread int64, text, forma
 			if reserved {
 				p.ContentHash = hash
 			}
-			if err := s.st.PutPin(ctx, p, s.now()); err != nil {
+			save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			err = s.st.PutPin(save, p, s.now())
+			cancel()
+			if err != nil {
 				return telegramReceipt(err)
 			}
 		}
@@ -186,7 +193,9 @@ func (s *Server) pin(ctx context.Context, slot string, thread int64, text, forma
 		changed = changed || pinned
 		if isNotFound(err, "not found") {
 			p = store.Pin{Slot: slot, Generation: p.Generation + 1}
-			_ = s.st.PutPin(ctx, p, s.now())
+			save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			_ = s.st.PutPin(save, p, s.now())
+			cancel()
 			changed = true
 			continue
 		}
@@ -205,18 +214,23 @@ func (s *Server) pin(ctx context.Context, slot string, thread int64, text, forma
 		}
 		_, err = s.bot.EditMessageText(ctx, tg.EditMessageTextParams{ChatID: chat, MessageID: p.MessageID, Text: body,
 			ParseMode: parse, LinkPreviewOptions: &tg.LinkPreviewOptions{IsDisabled: true}, PlainFallback: true})
+		save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		if isNotFound(err, "not found") {
-			_ = s.st.PutPin(ctx, store.Pin{Slot: slot, Generation: p.Generation + 1}, s.now())
+			_ = s.st.PutPin(save, store.Pin{Slot: slot, Generation: p.Generation + 1}, s.now())
+			cancel()
 			changed = true
 			continue
 		}
 		if err != nil {
+			cancel()
 			r := telegramReceipt(err)
 			r.MessageID = mid
 			return r
 		}
 		p.ContentHash = hash
-		if err := s.st.PutPin(ctx, p, s.now()); err != nil {
+		err = s.st.PutPin(save, p, s.now())
+		cancel()
+		if err != nil {
 			return telegramReceipt(err)
 		}
 		changed = true
@@ -241,7 +255,9 @@ func (s *Server) pinOnce(ctx context.Context, key string, mid int64) (bool, erro
 		}
 	}
 	err = s.bot.PinChatMessage(ctx, s.cfg.Bot.ChatID, mid, true)
-	_ = s.st.FinishDelivery(ctx, key, statusOf(err), "", s.now())
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_ = s.st.FinishDelivery(save, key, statusOf(err), "", s.now())
 	return true, err
 }
 
@@ -265,7 +281,9 @@ func (s *Server) unpin(ctx context.Context, slot string, thread int64) receipt {
 		r.MessageID = mid
 		return r
 	}
-	if err := s.st.PutPin(ctx, store.Pin{Slot: slot, Generation: max(p.Generation, 1) + 1}, s.now()); err != nil {
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := s.st.PutPin(save, store.Pin{Slot: slot, Generation: max(p.Generation, 1) + 1}, s.now()); err != nil {
 		return telegramReceipt(err)
 	}
 	return receipt{Delivered: true, MessageID: mid}

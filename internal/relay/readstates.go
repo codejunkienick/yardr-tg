@@ -94,12 +94,14 @@ func (rs *ReadStates) react(ctx context.Context, mid int64, emoji, key string) (
 	}
 	err = rs.r.bot.SetMessageReaction(ctx, rs.r.cfg.Bot.ChatID, mid, rx...)
 	d.Status = Outcome(err)
-	if ferr := rs.r.st.FinishDelivery(ctx, key, d.Status, "", rs.r.now()); ferr != nil && err == nil {
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if ferr := rs.r.st.FinishDelivery(save, key, d.Status, "", rs.r.now()); ferr != nil && err == nil {
 		err = ferr
 	}
 	if err == nil && rs.tracking() && emoji == rs.r.cfg.Reactions.Done {
-		if moved, _ := rs.r.st.AdvanceReadState(ctx, mid, store.ReadDone, rs.r.now()); moved {
-			rs.closeOffer(ctx, mid, "readstates.offer.done")
+		if moved, _ := rs.r.st.AdvanceReadState(save, mid, store.ReadDone, rs.r.now()); moved {
+			rs.closeOffer(save, mid, "readstates.offer.done")
 		}
 	}
 	return d, err
@@ -243,12 +245,14 @@ func (rs *ReadStates) sendOffer(ctx context.Context, row store.ReadState, now ti
 	if err == nil {
 		receipt = strconv.FormatInt(sent.MessageID, 10)
 	}
-	_ = rs.r.st.FinishDelivery(ctx, key, status, receipt, now)
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_ = rs.r.st.FinishDelivery(save, key, status, receipt, now)
 	switch status {
 	case store.DeliverySent:
-		_, _ = rs.r.st.SetNudgeOffer(ctx, row.MessageID, store.OfferOffered, sent.MessageID, now)
+		_, _ = rs.r.st.SetNudgeOffer(save, row.MessageID, store.OfferOffered, sent.MessageID, now)
 	case store.DeliveryAmbiguous:
-		_, _ = rs.r.st.SetNudgeOffer(ctx, row.MessageID, store.OfferClosed, 0, now)
+		_, _ = rs.r.st.SetNudgeOffer(save, row.MessageID, store.OfferClosed, 0, now)
 		rs.r.log.Warn("relay: nudge offer unconfirmed; not offered again", "msg", row.MessageID)
 	}
 }

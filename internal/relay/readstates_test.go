@@ -56,6 +56,12 @@ func TestSendOfferRereadsStateUnderLock(t *testing.T) {
 	if _, ok, _ := tr.st.Delivery(ctx, "readstate:offer:60"); ok {
 		t.Fatal("stale offer reserved")
 	}
+	cctx, cancel := context.WithCancel(ctx)
+	tr.tg.Reply = func(_ http.ResponseWriter, _ testutil.Call) bool { cancel(); return false }
+	_, _ = tr.r.reads.React(cctx, 60, "👍", "react:cancel")
+	if d, ok, err := tr.st.Delivery(ctx, "react:cancel"); err != nil || !ok || d.Status == store.DeliveryPending {
+		t.Fatalf("cancelled react ledger: %v %v %v", d, ok, err)
+	}
 }
 
 // Line 1 stays within the topbar's 55 runes, shows no zero counters, and

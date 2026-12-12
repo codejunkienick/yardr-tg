@@ -106,9 +106,11 @@ func (s *Service) alertWindows(ctx context.Context, name string, p yard.Provider
 		} else if m != nil {
 			receipt = strconv.FormatInt(m.MessageID, 10)
 		}
-		if ferr := s.st.FinishDelivery(ctx, key, status, receipt, s.now()); ferr != nil {
+		save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		if ferr := s.st.FinishDelivery(save, key, status, receipt, s.now()); ferr != nil {
 			s.log.Warn("hubs: quota alert outcome not recorded", "err", ferr)
 		}
+		cancel()
 	}
 }
 
