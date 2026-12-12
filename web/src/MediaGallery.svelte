@@ -2,9 +2,23 @@
   import { onDestroy } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import type { MediaItem, Translate } from "./api";
+  import MediaCompare from "./MediaCompare.svelte";
   import MediaViewer from "./MediaViewer.svelte";
+  import {
+    isImageItem,
+    latestImagePair,
+    type MediaAsset,
+    mediaTag,
+    toggleCompareSelection,
+  } from "./media";
 
-  let { bead, items, tr, loadMedia, index = $bindable() }: {
+  let {
+    bead,
+    items,
+    tr,
+    loadMedia,
+    index = $bindable(),
+  }: {
     bead: string;
     items: MediaItem[];
     tr: Translate;
@@ -12,14 +26,24 @@
     index: number | undefined;
   } = $props();
 
-  type Asset = { url: string; video: boolean };
-  const assets = new SvelteMap<string, Asset | "loading" | "failed">();
+  const assets = new SvelteMap<string, MediaAsset | "loading" | "failed">();
   let controller = new AbortController();
   let activeBead = "";
   let grid: HTMLDivElement;
-  const selected = $derived(index === undefined ? undefined : items[index]);
 
-  function revokeAsset(entry: Asset | "loading" | "failed" | undefined) {
+  let comparing = $state(false);
+  let compareSelected = $state<number[]>([]);
+  let comparePair = $state<[number, number]>();
+
+  const selected = $derived(index === undefined ? undefined : items[index]);
+  const latestPair = $derived(latestImagePair(items, assets));
+  const compareItems = $derived(
+    comparePair && items[comparePair[0]] && items[comparePair[1]]
+      ? ([items[comparePair[0]], items[comparePair[1]]] as const)
+      : undefined,
+  );
+
+  function revokeAsset(entry: MediaAsset | "loading" | "failed" | undefined) {
     if (typeof entry === "object") URL.revokeObjectURL(entry.url);
   }
 
@@ -61,12 +85,39 @@
     }
   }
 
+  function onTileClick(i: number, isImage: boolean) {
+    if (!comparing) {
+      index = i;
+      return;
+    }
+    if (!isImage) return;
+    const next = toggleCompareSelection(compareSelected, i);
+    compareSelected = next.selected;
+    if (next.pair) {
+      comparePair = next.pair;
+      comparing = false;
+    }
+  }
+
+  function startCompareMode() {
+    comparing = true;
+    compareSelected = [];
+  }
+
+  function cancelCompareMode() {
+    comparing = false;
+    compareSelected = [];
+  }
+
   // Reset cache when switching beads, and prune/revoke URLs for removed items.
   $effect(() => {
     const currentBead = bead;
     if (activeBead && activeBead !== currentBead) {
       clearAssets();
       controller = new AbortController();
+      comparing = false;
+      compareSelected = [];
+      comparePair = undefined;
     }
     activeBead = currentBead;
     const valid = new Set(items.map((item) => item.hash));
@@ -75,6 +126,9 @@
         revokeAsset(entry);
         assets.delete(hash);
       }
+    }
+    if (comparePair && (!items[comparePair[0]] || !items[comparePair[1]])) {
+      comparePair = undefined;
     }
   });
 
@@ -101,19 +155,72 @@
   $effect(() => {
     if (selected) void load(selected.hash, selected.type);
   });
+
+  $effect(() => {
+    if (!compareItems) return;
+    void load(compareItems[0].hash, compareItems[0].type);
+    void load(compareItems[1].hash, compareItems[1].type);
+  });
 </script>
 
 <section aria-labelledby="media-heading">
-  <h3 id="media-heading">{tr("mini.media_count", { count: items.length })}</h3>
+  <div class="heading-row">
+    <h3 id="media-heading">{tr("mini.media_count", { count: items.length })}</h3>
+    {#if latestPair}
+      <div class="actions">
+        {#if comparing}
+          <button type="button" class="action-btn" onclick={cancelCompareMode}>
+            {tr("mini.cancel_action")}
+          </button>
+        {:else}
+          <button
+            type="button"
+            class="action-btn"
+            onclick={() => {
+              comparePair = latestPair;
+            }}
+          >
+            {tr("mini.media_compare_latest")}
+          </button>
+          <button type="button" class="action-btn" onclick={startCompareMode}>
+            {tr("mini.media_compare")}
+          </button>
+        {/if}
+      </div>
+    {/if}
+  </div>
+
+  {#if comparing}
+    <p class="pick-hint" aria-live="polite">{tr("mini.media_pick_two")}</p>
+  {/if}
+
   <div class="grid" bind:this={grid}>
     {#each items as item, i (`${item.note_seq}:${item.hash}:${i}`)}
       {@const asset = assets.get(item.hash)}
-      <button class="tile" type="button" data-hash={item.hash}
+      {@const isImage = isImageItem(item, asset)}
+      {@const tag = mediaTag(item.name)}
+      {@const pickIndex = compareSelected.indexOf(i)}
+      <button
+        class="tile"
+        class:picked={pickIndex >= 0}
+        class:dimmed={comparing && !isImage}
+        type="button"
+        data-hash={item.hash}
+        disabled={comparing && !isImage}
+        aria-pressed={comparing ? pickIndex >= 0 : undefined}
         aria-label={item.name || tr("mini.media_position", { current: i + 1, count: items.length })}
-        onclick={() => { index = i; }}>
+        onclick={() => onTileClick(i, isImage)}
+      >
         {#if typeof asset === "object"}
           {#if asset.video}
-            <video aria-hidden="true" src={asset.url} preload="metadata" muted playsinline onloadedmetadata={seekPreview}></video>
+            <video
+              aria-hidden="true"
+              src={asset.url}
+              preload="metadata"
+              muted
+              playsinline
+              onloadedmetadata={seekPreview}
+            ></video>
             <span class="play" aria-hidden="true">▶</span>
           {:else}
             <img src={asset.url} alt="" />
@@ -123,16 +230,44 @@
         {:else}
           <span>{tr("mini.loading")}</span>
         {/if}
+        {#if tag}
+          <span class="tag-pill" aria-hidden="true">{tag}</span>
+        {/if}
+        {#if pickIndex >= 0}
+          <span class="pick-badge" aria-hidden="true">{pickIndex + 1}</span>
+        {/if}
       </button>
     {/each}
   </div>
 </section>
 
 {#if selected && index !== undefined}
-  <MediaViewer item={selected} asset={assets.get(selected.hash)} {index} count={items.length} {tr}
-    onClose={() => { index = undefined; }} onStep={(step) => {
+  <MediaViewer
+    item={selected}
+    asset={assets.get(selected.hash)}
+    {index}
+    count={items.length}
+    {tr}
+    onClose={() => {
+      index = undefined;
+    }}
+    onStep={(step) => {
       if (index !== undefined) index = Math.min(items.length - 1, Math.max(0, index + step));
-    }} />
+    }}
+  />
+{/if}
+
+{#if compareItems}
+  <MediaCompare
+    beforeItem={compareItems[0]}
+    afterItem={compareItems[1]}
+    beforeAsset={assets.get(compareItems[0].hash)}
+    afterAsset={assets.get(compareItems[1].hash)}
+    {tr}
+    onClose={() => {
+      comparePair = undefined;
+    }}
+  />
 {/if}
 
 <style>
@@ -143,10 +278,40 @@
     padding: 11px 12px 12px;
   }
 
+  .heading-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 9px;
+  }
+
   h3 {
-    margin: 0 0 9px;
+    margin: 0;
     color: var(--text);
     font: 600 12px var(--mono);
+  }
+
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .action-btn {
+    padding: 4px 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface-2);
+    color: var(--text);
+    font: 500 11px var(--sans);
+    white-space: nowrap;
+  }
+
+  .pick-hint {
+    margin: 0 0 8px;
+    color: var(--text-2);
+    font-size: 12px;
   }
 
   .grid {
@@ -169,7 +334,17 @@
     font-size: 11px;
   }
 
-  img, video {
+  .tile.picked {
+    border-color: var(--focus-ring);
+    box-shadow: 0 0 0 1px var(--focus-ring);
+  }
+
+  .tile.dimmed {
+    opacity: 0.4;
+  }
+
+  img,
+  video {
     position: absolute;
     inset: 0;
     width: 100%;
@@ -186,5 +361,36 @@
     border-radius: 5px;
     background: #111d;
     color: white;
+  }
+
+  .tag-pill {
+    position: absolute;
+    left: 4px;
+    bottom: 4px;
+    max-width: calc(100% - 8px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 2px 5px;
+    border-radius: 4px;
+    background: #0c0d10cc;
+    color: #f0f1f4;
+    font: 600 9.5px var(--mono);
+    pointer-events: none;
+  }
+
+  .pick-badge {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 999px;
+    background: var(--focus-ring);
+    color: #0c0d10;
+    font: 700 11px/1 var(--mono);
+    pointer-events: none;
   }
 </style>
