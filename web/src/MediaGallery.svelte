@@ -21,6 +21,7 @@
     writing = false,
     index = $bindable(),
     comparePair = $bindable(),
+    noteOpen = $bindable(false),
   }: {
     bead: string;
     items: MediaItem[];
@@ -30,6 +31,7 @@
     writing?: boolean;
     index: number | undefined;
     comparePair: [number, number] | undefined;
+    noteOpen?: boolean;
   } = $props();
 
   const assets = new SvelteMap<string, MediaAsset | "loading" | "failed">();
@@ -127,6 +129,7 @@
       comparing = false;
       compareSelected = [];
       comparePair = undefined;
+      noteOpen = false;
     }
     activeBead = currentBead;
     const valid = new Set(items.map((item) => item.hash));
@@ -259,7 +262,9 @@
     {tr}
     {addNote}
     {writing}
+    bind:noteOpen
     onClose={() => {
+      noteOpen = false;
       index = undefined;
     }}
     onStep={(step) => {
@@ -291,6 +296,7 @@
 
   .heading-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
@@ -310,12 +316,16 @@
   }
 
   .action-btn {
-    padding: 4px 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 8px 10px;
     border: 1px solid var(--border);
     border-radius: 6px;
     background: var(--surface-2);
     color: var(--text);
-    font: 500 11px var(--sans);
+    font: 500 11.5px var(--sans);
     white-space: nowrap;
   }
 

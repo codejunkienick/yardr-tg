@@ -74,6 +74,7 @@ export class MiniState {
   detailIssue = $state<Issue>();
   mediaIndex = $state<number>();
   mediaCompare = $state<[number, number]>();
+  mediaNoteOpen = $state(false);
   linesBacklog = $state<Record<string, boolean>>({});
   openingCardID = $state("");
   writing = $state(false);
@@ -366,6 +367,8 @@ export class MiniState {
   goBack = () => {
     if (this.mediaCompare) {
       this.mediaCompare = undefined;
+    } else if (this.mediaNoteOpen) {
+      this.mediaNoteOpen = false;
     } else if (this.mediaIndex !== undefined) {
       this.mediaIndex = undefined;
     } else if (this.detailID) {
@@ -465,6 +468,7 @@ export class MiniState {
     this.#detailRequest = request;
     this.mediaIndex = refresh ? this.mediaIndex : undefined;
     this.mediaCompare = refresh ? this.mediaCompare : undefined;
+    if (!refresh) this.mediaNoteOpen = false;
     this.detailID = id;
     this.detailLoading = true;
     if (!refresh) {

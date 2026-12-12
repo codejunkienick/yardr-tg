@@ -182,4 +182,15 @@ describe("media compare and zoom helpers", () => {
       "Looks good",
     );
   });
+
+  test("keyboardInset computes visualViewport bottom offset safely", () => {
+    assert.equal(media.keyboardInset(844, { height: 520, offsetTop: 0 }), 324);
+    assert.equal(media.keyboardInset(844, { height: 520, offsetTop: 40 }), 284);
+    assert.equal(media.keyboardInset(844, { height: 900, offsetTop: 0 }), 0);
+    assert.equal(media.keyboardInset(844, null), 0);
+    assert.equal(
+      media.keyboardInset(Number.NaN, { height: 500, offsetTop: 0 }),
+      0,
+    );
+  });
 });

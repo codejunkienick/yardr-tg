@@ -197,7 +197,7 @@
 <style>
   .peek-toggle {
     width: 100%;
-    min-height: 42px;
+    min-height: 44px;
     padding: 0;
     border: 0;
     border-radius: 6px;
@@ -277,7 +277,7 @@
     color: var(--text-2);
     border-radius: 6px;
     font: 500 12px var(--sans);
-    min-height: 36px;
+    min-height: 44px;
     padding: 5px 10px;
     cursor: pointer;
     flex-shrink: 0;

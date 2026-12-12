@@ -21,13 +21,18 @@ describe("mini back stack and toasts", () => {
     await vite?.close();
   });
 
-  test("goBack unwinds compare, viewer, then detail", () => {
+  test("goBack unwinds compare, note sheet, viewer, then detail", () => {
     const s = new state.MiniState();
     s.detailID = "yt-1";
     s.mediaIndex = 2;
+    s.mediaNoteOpen = true;
     s.mediaCompare = [0, 1];
     s.goBack();
     assert.equal(s.mediaCompare, undefined);
+    assert.equal(s.mediaNoteOpen, true);
+    assert.equal(s.mediaIndex, 2);
+    s.goBack();
+    assert.equal(s.mediaNoteOpen, false);
     assert.equal(s.mediaIndex, 2);
     assert.equal(s.detailID, "yt-1");
     s.goBack();

@@ -24,6 +24,7 @@
   let layout = $state<"slider" | "side_by_side">("slider");
   let split = $state(50);
   let dragging = $state(false);
+  let activePointerId: number | undefined;
 
   const beforeLabel = $derived(
     beforeItem.name || tr("mini.media_note", { seq: beforeItem.note_seq }),
@@ -49,23 +50,32 @@
 
   function startDrag(event: PointerEvent) {
     if (event.button !== 0 && event.pointerType === "mouse") return;
+    if (activePointerId !== undefined) return;
+    activePointerId = event.pointerId;
     dragging = true;
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
     updateSplitFromClientX(event.clientX);
   }
 
   function moveDrag(event: PointerEvent) {
-    if (!dragging) return;
+    if (!dragging || event.pointerId !== activePointerId) return;
     updateSplitFromClientX(event.clientX);
   }
 
   function endDrag(event: PointerEvent) {
-    if (!dragging) return;
+    if (event.pointerId !== activePointerId) return;
+    activePointerId = undefined;
     dragging = false;
     const target = event.currentTarget as HTMLElement;
     if (target.hasPointerCapture(event.pointerId)) {
       target.releasePointerCapture(event.pointerId);
     }
+  }
+
+  function onLostCapture(event: PointerEvent) {
+    if (event.pointerId !== activePointerId) return;
+    activePointerId = undefined;
+    dragging = false;
   }
 
   function handleSliderKey(event: KeyboardEvent) {
@@ -102,6 +112,8 @@
         aria-pressed={layout === "side_by_side"}
         onclick={() => {
           layout = "side_by_side";
+          activePointerId = undefined;
+          dragging = false;
         }}
       >
         {tr("mini.media_side_by_side")}
@@ -129,6 +141,7 @@
           onpointermove={moveDrag}
           onpointerup={endDrag}
           onpointercancel={endDrag}
+          onlostpointercapture={onLostCapture}
         >
           <img
             class="layer layer-after"
@@ -243,7 +256,7 @@
   }
 
   .mode-btn {
-    min-height: 36px;
+    min-height: 44px;
     padding: 0 11px;
     border: 1px solid transparent;
     border-radius: 6px;
@@ -333,8 +346,8 @@
     left: 50%;
     display: grid;
     place-items: center;
-    width: 36px;
-    height: 36px;
+    width: 44px;
+    height: 44px;
     transform: translate(-50%, -50%);
     border: 1.5px solid #ffffffdd;
     border-radius: 999px;

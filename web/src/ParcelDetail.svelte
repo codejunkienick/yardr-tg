@@ -28,6 +28,7 @@
     simple = false,
     mediaIndex = $bindable(),
     mediaCompare = $bindable(),
+    mediaNoteOpen = $bindable(false),
   }: {
     detail: Detail; tr: Translate; reduceMotion: boolean; onToggle: () => void;
     loadMedia: (bead: string, hash: string, signal: AbortSignal) => Promise<Blob>;
@@ -35,6 +36,7 @@
     interruptSession: (bead: string) => Promise<void>;
     mediaIndex: number | undefined;
     mediaCompare: [number, number] | undefined;
+    mediaNoteOpen?: boolean;
     now: number;
     lang: string;
     writeBead: (move?: Move, note?: string, revision?: string) => void;
@@ -320,11 +322,11 @@
 {/if}
 
 {#if detail.media?.length}
-  <MediaGallery bead={detail.id} items={detail.media} {tr} {loadMedia} {addNote} {writing} bind:index={mediaIndex} bind:comparePair={mediaCompare} />
+  <MediaGallery bead={detail.id} items={detail.media} {tr} {loadMedia} {addNote} {writing} bind:index={mediaIndex} bind:comparePair={mediaCompare} bind:noteOpen={mediaNoteOpen} />
 {/if}
 
 <ol class="timeline">
-  {#each stops as stop, index (`${stop.stage}:${stop.attempt}${stop.status === "upcoming" ? ":up" : ""}`)}
+  {#each stops as stop, index (`${detail.id}:${stop.stage}:${stop.attempt}${stop.status === "upcoming" ? ":up" : ""}`)}
     <TimelineStop {stop} {tr} {reduceMotion} {onToggle} {loadScreen} {interruptSession}
       bead={detail.id} live={detail.working ?? false} last={index === stops.length - 1} />
   {/each}
@@ -494,7 +496,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-height: 42px;
+    min-height: 44px;
     padding: 8px 11px;
     border: 1px solid rgba(211, 96, 47, 0.55);
     border-radius: 8px;
@@ -546,7 +548,7 @@
   .outline-action {
     display: inline-flex;
     align-items: center;
-    min-height: 42px;
+    min-height: 44px;
     padding: 8px 11px;
     border: 1px solid var(--border);
     border-radius: 8px;
@@ -638,7 +640,7 @@
 
   .child-row {
     width: 100%;
-    min-height: 42px;
+    min-height: 44px;
     padding: 7px 9px;
     border: 1px solid var(--border);
     border-radius: 8px;
@@ -753,7 +755,7 @@
 
   .commits-toggle {
     width: 100%;
-    min-height: 36px;
+    min-height: 44px;
     padding: 4px 0;
     border: 0;
     background: transparent;
@@ -818,7 +820,7 @@
   }
 
   .link-chip {
-    min-height: 36px;
+    min-height: 44px;
     padding: 6px 10px;
     font-size: 11.5px;
     max-width: 100%;

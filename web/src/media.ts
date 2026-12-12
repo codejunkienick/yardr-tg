@@ -222,6 +222,17 @@ export function chipExceedsLimit(
   return runeLength(applyFeedbackChip(current, starter, allStarters)) > maxLen;
 }
 
+export function keyboardInset(
+  innerHeight: number,
+  vv?: Pick<VisualViewport, "height" | "offsetTop"> | null,
+): number {
+  if (!vv || !Number.isFinite(innerHeight) || !Number.isFinite(vv.height)) {
+    return 0;
+  }
+  const offsetTop = Number.isFinite(vv.offsetTop) ? vv.offsetTop : 0;
+  return Math.max(0, Math.round(innerHeight - vv.height - offsetTop));
+}
+
 export function stepSlider(
   pct: number,
   key: string,

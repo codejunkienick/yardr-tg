@@ -49,7 +49,7 @@
       <header class="topbar">
         <button type="button" class="back-btn" onclick={() => { haptic?.selectionChanged(); s.goBack(); }}>
           <span aria-hidden="true">‹</span>
-          {s.backLabel}
+          <span class="back-label">{s.backLabel}</span>
         </button>
         <div class="topbar-actions">
           {#if s.eta}<span class="eta-pill">{s.eta}</span>{/if}
@@ -86,7 +86,7 @@
             writeBead={s.writeBead} addNote={s.addNote} toggleHold={s.toggleHold} cancelBead={s.cancelBead}
             writing={s.writing} openAsk={s.openAsk} openingAsk={s.openingAsk} openingCardID={s.openingCardID}
             openDetail={s.openDetail}
-            bind:mediaIndex={s.mediaIndex} bind:mediaCompare={s.mediaCompare} reduceMotion={reduceMotion.matches} onToggle={() => haptic?.selectionChanged()} />
+            bind:mediaIndex={s.mediaIndex} bind:mediaCompare={s.mediaCompare} bind:mediaNoteOpen={s.mediaNoteOpen} reduceMotion={reduceMotion.matches} onToggle={() => haptic?.selectionChanged()} />
         {:else if !s.detailIssue}
           <div class="empty-card" role="status">{tr("mini.loading")}</div>
         {/if}
@@ -191,6 +191,7 @@
     align-items: center;
     gap: 8px;
     min-width: 0;
+    flex-shrink: 0;
   }
 
   .updated-meta {
@@ -238,6 +239,17 @@
     background: transparent;
     padding: 8px 10px 8px 2px;
     font-size: 14px;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    justify-content: flex-start;
+  }
+
+  .back-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   /* Toast */
@@ -262,8 +274,8 @@
   }
 
   .toast-action {
-    min-height: 32px;
-    padding: 4px 10px;
+    min-height: 44px;
+    padding: 8px 12px;
     border: 1px solid rgba(211, 96, 47, 0.55);
     border-radius: 6px;
     background: rgba(211, 96, 47, 0.16);

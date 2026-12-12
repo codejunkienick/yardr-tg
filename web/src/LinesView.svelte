@@ -76,7 +76,7 @@
 
 {#snippet beadRow(id: string, title: string, state = "", age = "", depot = "")}
   <button type="button" class="bead-row" onclick={() => openDetail(id)}>
-    {#if state}<StatusDot tone={state === "wait" ? "wait" : state === "fault" ? "fault" : "idle"} />{/if}
+    {#if state}<StatusDot tone={state === "run" ? "run" : state === "wait" ? "wait" : state === "fault" ? "fault" : "idle"} />{/if}
     <span class="bead-id">{shortBeadID(id, depot)}</span>
     <span class="bead-title">{title || id}</span>
     {#if age}<span class="bead-age">{age}</span>{/if}
@@ -242,7 +242,7 @@
 
   .quota-head {
     width: 100%;
-    min-height: 36px;
+    min-height: 44px;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -524,7 +524,7 @@
 
   .backlog-fold {
     width: 100%;
-    min-height: 42px;
+    min-height: 44px;
     font-family: var(--mono);
     font-size: 12px;
     color: var(--text-2);

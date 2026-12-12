@@ -10,6 +10,7 @@
     clampZoom,
     formatMediaNote,
     type ImageSize,
+    keyboardInset,
     type MediaEntry,
     maxMediaFeedbackLength,
     mediaNotePrefix,
@@ -26,6 +27,7 @@
     tr,
     addNote,
     writing = false,
+    noteOpen = $bindable(false),
     onClose,
     onStep,
   }: {
@@ -36,6 +38,7 @@
     tr: Translate;
     addNote?: (text: string) => Promise<boolean>;
     writing?: boolean;
+    noteOpen?: boolean;
     onClose: () => void;
     onStep: (step: number) => void;
   } = $props();
@@ -51,7 +54,7 @@
   let panY = $state(0);
   let imgSize = $state<ImageSize>();
   let interacting = $state(false);
-  let noteOpen = $state(false);
+  let keyboardOffset = $state(0);
   let noteText = $state("");
   let noteError = $state(false);
   let viewerToast = $state("");
@@ -91,9 +94,40 @@
 
   onMount(() => {
     dialog.showModal();
+    window.addEventListener("resize", reclampPan);
+    window.addEventListener("orientationchange", reclampPan);
+    const ro =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(reclampPan)
+        : undefined;
+    ro?.observe(stage);
     return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", reclampPan);
+      window.removeEventListener("orientationchange", reclampPan);
       clearTimeout(toastTimer);
+      noteOpen = false;
       dialog.close();
+    };
+  });
+
+  $effect(() => {
+    if (!noteOpen) {
+      keyboardOffset = 0;
+      noteError = false;
+      return;
+    }
+    const vv = window.visualViewport;
+    const update = () => {
+      keyboardOffset = keyboardInset(window.innerHeight, vv);
+    };
+    update();
+    if (!vv) return;
+    vv.addEventListener("resize", update);
+    vv.addEventListener("scroll", update);
+    return () => {
+      vv.removeEventListener("resize", update);
+      vv.removeEventListener("scroll", update);
     };
   });
 
@@ -119,6 +153,7 @@
   function openNoteSheet() {
     if (!addNote) return;
     haptic?.selectionChanged();
+    swipeStart = undefined;
     noteError = false;
     noteOpen = true;
     queueMicrotask(() => textarea?.focus());
@@ -153,6 +188,15 @@
     } else {
       noteError = true;
     }
+  }
+
+  function reclampPan() {
+    if (scale <= 1 || !stage) return;
+    const rect = stage.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const clamped = clampPan(panX, panY, scale, rect.width, rect.height, imgSize);
+    panX = clamped.x;
+    panY = clamped.y;
   }
 
   function resetZoom() {
@@ -240,8 +284,11 @@
       };
       swipeStart = undefined;
       interacting = true;
-    } else {
+    } else if (!noteOpen) {
       swipeStart = touch;
+      panTouch = undefined;
+    } else {
+      swipeStart = undefined;
       panTouch = undefined;
     }
   }
@@ -312,10 +359,10 @@
     if (swipeStart && end?.identifier === swipeStart.identifier) {
       const x = end.clientX - swipeStart.clientX;
       const y = end.clientY - swipeStart.clientY;
-      if (Math.abs(x) >= 45 && Math.abs(x) > Math.abs(y)) {
+      if (!noteOpen && Math.abs(x) >= 45 && Math.abs(x) > Math.abs(y)) {
         lastTap = undefined;
         onStep(x > 0 ? -1 : 1);
-      } else if (isImage && Math.hypot(x, y) < 12) {
+      } else if (!noteOpen && isImage && Math.hypot(x, y) < 12) {
         maybeDoubleTap(end.clientX, end.clientY);
       }
     }
@@ -428,6 +475,7 @@
   <!-- biome-ignore lint/a11y/noStaticElementInteractions: zoom/pan gesture surface; keyboard reset and arrows live on dialog -->
   <div
     class="stage"
+    class:image={isImage}
     class:zoomed={isImage && scale > 1}
     class:interacting
     bind:this={stage}
@@ -459,6 +507,7 @@
               const el = event.currentTarget as HTMLImageElement;
               if (el.naturalWidth > 0 && el.naturalHeight > 0) {
                 imgSize = { width: el.naturalWidth, height: el.naturalHeight };
+                reclampPan();
               }
             }}
             style:transform={scale > 1 ? `translate3d(${panX}px, ${panY}px, 0) scale(${scale})` : undefined}
@@ -509,7 +558,12 @@
   {/if}
 
   {#if noteOpen && addNote}
-    <form id="media-feedback-sheet" class="feedback-sheet" onsubmit={submitFeedback}>
+    <form
+      id="media-feedback-sheet"
+      class="feedback-sheet"
+      style:bottom={keyboardOffset > 0 ? `${keyboardOffset}px` : undefined}
+      onsubmit={submitFeedback}
+    >
       <div class="sheet-context" title={contextTag}>{contextTag}</div>
       <div class="chip-row">
         {#each chips as chip (chip.label)}
@@ -622,6 +676,10 @@
     user-select: none;
   }
 
+  .stage.image {
+    touch-action: none;
+  }
+
   .stage.zoomed {
     touch-action: none;
     cursor: grab;
@@ -713,8 +771,8 @@
 
   .chip-btn {
     min-width: 0;
-    min-height: 32px;
-    padding: 4px 10px;
+    min-height: 44px;
+    padding: 6px 12px;
     border-radius: 999px;
     font: 500 12px var(--sans);
   }
@@ -746,7 +804,7 @@
 
   .sheet-btn {
     min-width: 0;
-    min-height: 40px;
+    min-height: 44px;
     padding: 0 13px;
     font: 550 12.5px var(--sans);
   }
