@@ -130,9 +130,13 @@ func TestReplyReferences(t *testing.T) {
 
 func TestTellRotatesDraftUntilSend(t *testing.T) {
 	draftStarted, releaseDraft := make(chan struct{}), make(chan struct{})
-	var hold atomic.Bool
+	var hold, refuseSend atomic.Bool
 	b := startWith(t, `read = "✍"`, func(f *fakes) {
-		f.tg.Reply = func(_ http.ResponseWriter, c testutil.Call) bool {
+		f.tg.Reply = func(w http.ResponseWriter, c testutil.Call) bool {
+			if c.Method == "sendMessage" && refuseSend.Load() {
+				testutil.JSON(w, 400, map[string]any{"ok": false, "error_code": 400, "description": "Bad Request: chat not found"})
+				return true
+			}
 			if c.Method == "sendRichMessageDraft" && hold.CompareAndSwap(true, false) {
 				close(draftStarted)
 				select {
@@ -173,18 +177,18 @@ func TestTellRotatesDraftUntilSend(t *testing.T) {
 		t.Fatalf("checklist: %v", ans)
 	}
 	draftStarted, releaseDraft = make(chan struct{}), make(chan struct{})
-	b.tg.Refuse.Store(true)
+	refuseSend.Store(true)
 	if code, ans := b.post(t, "/v1/send", secret, map[string]any{"text": "retry", "key": "retry", "reply_to": 60}); code != 200 || ans["delivered"] == true {
 		t.Fatalf("refused send: %d %v", code, ans)
 	}
-	b.tg.Refuse.Store(false)
+	refuseSend.Store(false)
 	hold.Store(true)
 	testutil.Wait(t, "stoppable draft after refusal", func() bool { return !hold.Load() })
 	<-draftStarted
-	n := len(drafts())
+	n, sentBefore := len(drafts()), len(b.called("sendMessage"))
 	overlapped := make(chan bool, 1)
 	time.AfterFunc(100*time.Millisecond, func() {
-		overlapped <- len(b.called("sendMessage")) != 2
+		overlapped <- len(b.called("sendMessage")) != sentBefore
 		close(releaseDraft)
 	})
 	code, ans := b.post(t, "/v1/send", secret, map[string]any{"text": "fixed", "key": "send", "reply_to": 60})
