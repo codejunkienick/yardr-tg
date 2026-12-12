@@ -46,6 +46,7 @@ type Options struct {
 	BotToken    string
 	BotUsername string
 	Yard        *yard.Client
+	Stream      *yard.Stream
 	Cards       CardResurfacer
 	Log         *slog.Logger
 	Now         func() time.Time
@@ -61,26 +62,28 @@ type bootstrap struct {
 
 // Server holds the metadata authorized clients see.
 type Server struct {
-	cfg          *config.Config
-	base         string
-	key          [sha256.Size]byte
-	botToken     string
-	userID       int64
-	maxAge       time.Duration
-	yardName     string
-	cardFilter   config.CardFilter
-	yard         *yard.Client
-	cards        CardResurfacer
-	localReadURL string
-	localClient  *http.Client
-	log          *slog.Logger
-	now          func() time.Time
-	bootstrap    []byte
-	csp          string
-	indexGzip    []byte
-	indexETag    string
-	openAskMu    sync.Mutex
-	openAskLast  map[string]openAskEntry
+	cfg            *config.Config
+	base           string
+	key            [sha256.Size]byte
+	botToken       string
+	userID         int64
+	maxAge         time.Duration
+	yardName       string
+	cardFilter     config.CardFilter
+	yard           *yard.Client
+	events         *eventHub
+	eventKeepalive time.Duration
+	cards          CardResurfacer
+	localReadURL   string
+	localClient    *http.Client
+	log            *slog.Logger
+	now            func() time.Time
+	bootstrap      []byte
+	csp            string
+	indexGzip      []byte
+	indexETag      string
+	openAskMu      sync.Mutex
+	openAskLast    map[string]openAskEntry
 }
 
 // New assembles the Mini App for a validated config. A disabled Mini App is
@@ -128,17 +131,19 @@ func New(o Options) (*Server, error) {
 		return nil, err
 	}
 	return &Server{
-		cfg:          cfg,
-		base:         base,
-		key:          deriveKey(o.BotToken),
-		botToken:     o.BotToken,
-		userID:       cfg.Bot.UserID,
-		maxAge:       time.Duration(cfg.Mini.MaxAgeSeconds) * time.Second,
-		yardName:     cfg.Yard,
-		cardFilter:   cfg.Yardr.CardFilter,
-		yard:         o.Yard,
-		cards:        o.Cards,
-		localReadURL: cfg.Mini.LocalReadURL,
+		cfg:            cfg,
+		base:           base,
+		key:            deriveKey(o.BotToken),
+		botToken:       o.BotToken,
+		userID:         cfg.Bot.UserID,
+		maxAge:         time.Duration(cfg.Mini.MaxAgeSeconds) * time.Second,
+		yardName:       cfg.Yard,
+		cardFilter:     cfg.Yardr.CardFilter,
+		yard:           o.Yard,
+		events:         newEventHub(o.Stream),
+		eventKeepalive: eventKeepaliveInterval,
+		cards:          o.Cards,
+		localReadURL:   cfg.Mini.LocalReadURL,
 		localClient: &http.Client{
 			Timeout: 5 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -153,6 +158,13 @@ func New(o Options) (*Server, error) {
 		indexETag:   weakETag(indexHTML),
 		openAskLast: make(map[string]openAskEntry),
 	}, nil
+}
+
+// Close shuts down active event streams and releases the yard.Stream subscription.
+func (s *Server) Close() {
+	if s != nil && s.events != nil {
+		s.events.close()
+	}
 }
 
 // ServeHTTP authenticates every API path before dispatch. A nil receiver is
@@ -173,11 +185,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case s == nil:
 	case strings.HasPrefix(p, s.base+"/api/"):
-		if !s.authorized(r.Header.Get(initDataHeader), s.now()) {
+		expiresAt, ok := s.authorize(r.Header.Get(initDataHeader), s.now())
+		if !ok {
 			writeError(w, http.StatusForbidden, "forbidden")
 			return
 		}
-		if s.dispatchAPI(w, r) {
+		if s.dispatchAPI(w, r, expiresAt) {
 			return
 		}
 	case (p == s.base || p == s.base+"/") && r.Method == http.MethodGet:
@@ -201,7 +214,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	writeError(w, http.StatusNotFound, "not found")
 }
 
-func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request) bool {
+func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, expiresAt time.Time) bool {
 	p := r.URL.Path
 	api := s.base + "/api"
 	switch {
@@ -210,6 +223,9 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	case p == api+"/home" && r.Method == http.MethodGet:
 		s.handleHome(w, r)
+		return true
+	case p == api+"/events" && r.Method == http.MethodGet:
+		s.handleEvents(w, r, expiresAt)
 		return true
 	case strings.HasPrefix(r.URL.EscapedPath(), api+"/media/") && r.Method == http.MethodGet:
 		s.handleMedia(w, r, strings.TrimPrefix(r.URL.EscapedPath(), api+"/media/"))

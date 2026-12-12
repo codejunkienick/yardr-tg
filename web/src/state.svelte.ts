@@ -1,6 +1,7 @@
 import {
   type Bootstrap,
   type Detail,
+  type EventTick,
   type Filter,
   formatDuration,
   type Home,
@@ -19,6 +20,32 @@ export type Issue = "expired" | "offline";
 
 const issueOf = (err: unknown): Issue =>
   err instanceof RequestError && err.expired ? "expired" : "offline";
+
+const eventBackoffMinMs = 1_000;
+const eventBackoffMaxMs = 30_000;
+const eventHealthyMs = 5_000;
+const eventDebounceMs = 350;
+
+// Chat/crew/mail chatter that never alters Mini App parcel or line projections.
+const ignoredEventKinds = new Set([
+  "hook",
+  "inbox_read",
+  "inbox_shown",
+  "replied",
+  "mail",
+  "peer_message_sent",
+  "peer_message_failed",
+  "crew_usage",
+  "crew_status",
+  "crew_started",
+  "crew_stopped",
+  "crew_rotation_asked",
+  "crew_context_asked",
+  "crew_restart_requested",
+  "crew_switch_requested",
+  "handoff",
+  "nudge_held",
+]);
 
 export class MiniState {
   readonly initData = webApp?.initData ?? "";
@@ -47,6 +74,14 @@ export class MiniState {
   #toastTimer: ReturnType<typeof setTimeout> | undefined;
   #homeRequest: AbortController | undefined;
   #detailRequest: AbortController | undefined;
+  #eventsAbort: AbortController | undefined;
+  #reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  #homeRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+  #detailRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+  #eventsBackoff = eventBackoffMinMs;
+  #eventsExpired = false;
+  #homeStale = false;
+  #stopped = false;
 
   readonly tr: Translate = (key, vars) => {
     let text = this.bootstrap?.strings?.[key] || key;
@@ -97,15 +132,22 @@ export class MiniState {
     return this.tr("mini.updated_ago", { age: formatDuration(seconds) });
   });
 
-  // Starts the clock and the bootstrap; returns the teardown.
+  // Starts the clock, visibility watcher and bootstrap; returns the teardown.
   run(): () => void {
+    this.#stopped = false;
     const launch = new AbortController();
     const clock = setInterval(() => {
-      this.now = Date.now();
+      if (!document.hidden) this.now = Date.now();
     }, 1000);
+    const onVisibility = () => this.#onVisibilityChange();
+    document.addEventListener("visibilitychange", onVisibility);
     if (this.initData) void this.#start(launch.signal);
     return () => {
+      this.#stopped = true;
+      document.removeEventListener("visibilitychange", onVisibility);
       launch.abort();
+      this.#stopEvents();
+      this.#clearRefreshTimers();
       this.#homeRequest?.abort();
       this.#detailRequest?.abort();
       clearTimeout(this.#toastTimer);
@@ -129,21 +171,175 @@ export class MiniState {
       } else {
         await this.loadHome();
       }
+      if (!signal.aborted) this.#startEvents();
     } catch {
       if (!signal.aborted) this.launchError = true;
     }
+  }
+
+  #onVisibilityChange() {
+    if (this.#stopped) return;
+    if (document.hidden) {
+      this.#stopEvents();
+      this.#clearRefreshTimers();
+      return;
+    }
+    this.now = Date.now();
+    if (!this.bootstrap || this.#eventsExpired) return;
+    this.#eventsBackoff = eventBackoffMinMs;
+    if (this.detailID) {
+      this.#homeStale = true;
+      void this.#loadDetail(this.detailID, true);
+    } else {
+      void this.loadHome();
+    }
+    this.#startEvents();
+  }
+
+  #startEvents() {
+    if (
+      this.#stopped ||
+      this.#eventsExpired ||
+      !this.bootstrap ||
+      document.hidden ||
+      this.#eventsAbort
+    ) {
+      return;
+    }
+    clearTimeout(this.#reconnectTimer);
+    this.#reconnectTimer = undefined;
+    const ctrl = new AbortController();
+    this.#eventsAbort = ctrl;
+    void this.#streamLoop(ctrl);
+  }
+
+  #stopEvents() {
+    clearTimeout(this.#reconnectTimer);
+    this.#reconnectTimer = undefined;
+    this.#eventsAbort?.abort();
+    this.#eventsAbort = undefined;
+  }
+
+  #markExpired() {
+    this.#eventsExpired = true;
+    this.#stopEvents();
+    this.#clearRefreshTimers();
+  }
+
+  #clearRefreshTimers() {
+    clearTimeout(this.#homeRefreshTimer);
+    this.#homeRefreshTimer = undefined;
+    clearTimeout(this.#detailRefreshTimer);
+    this.#detailRefreshTimer = undefined;
+  }
+
+  async #streamLoop(ctrl: AbortController) {
+    const openedAt = Date.now();
+    let sawOpen = false;
+    try {
+      await this.api.events(
+        (tick) => this.#onEvent(tick),
+        ctrl.signal,
+        () => {
+          sawOpen = true;
+          if (!ctrl.signal.aborted && !this.#stopped && !document.hidden) {
+            this.#scheduleActiveRefresh();
+          }
+        },
+      );
+    } catch (err) {
+      if (ctrl.signal.aborted || this.#stopped) return;
+      if (err instanceof RequestError && err.expired) {
+        this.#markExpired();
+        if (this.detailID) this.detailIssue = "expired";
+        else this.homeIssue = "expired";
+        return;
+      }
+    } finally {
+      if (this.#eventsAbort === ctrl) this.#eventsAbort = undefined;
+    }
+    if (
+      ctrl.signal.aborted ||
+      this.#stopped ||
+      document.hidden ||
+      this.#eventsExpired
+    ) {
+      return;
+    }
+    if (sawOpen && Date.now() - openedAt >= eventHealthyMs) {
+      this.#eventsBackoff = eventBackoffMinMs;
+    }
+    const delay = Math.round(
+      this.#eventsBackoff * (0.85 + Math.random() * 0.3),
+    );
+    this.#eventsBackoff = Math.min(this.#eventsBackoff * 2, eventBackoffMaxMs);
+    this.#reconnectTimer = setTimeout(() => {
+      this.#reconnectTimer = undefined;
+      this.#startEvents();
+    }, delay);
+  }
+
+  #onEvent(tick: EventTick) {
+    if (this.#stopped || document.hidden || ignoredEventKinds.has(tick.kind)) {
+      return;
+    }
+    if (this.detailID) {
+      this.#homeStale = true;
+      if (!this.writing && (!tick.bead || tick.bead === this.detailID)) {
+        this.#scheduleDetailRefresh();
+      }
+      return;
+    }
+    this.#scheduleHomeRefresh();
+  }
+
+  #scheduleActiveRefresh() {
+    if (this.detailID) {
+      this.#homeStale = true;
+      if (!this.writing) this.#scheduleDetailRefresh();
+    } else {
+      this.#scheduleHomeRefresh();
+    }
+  }
+
+  #scheduleHomeRefresh() {
+    clearTimeout(this.#homeRefreshTimer);
+    this.#homeRefreshTimer = setTimeout(() => {
+      this.#homeRefreshTimer = undefined;
+      if (!this.#stopped && !document.hidden && !this.detailID) {
+        void this.loadHome();
+      }
+    }, eventDebounceMs);
+  }
+
+  #scheduleDetailRefresh() {
+    const id = this.detailID;
+    if (!id) return;
+    clearTimeout(this.#detailRefreshTimer);
+    this.#detailRefreshTimer = setTimeout(() => {
+      this.#detailRefreshTimer = undefined;
+      if (!this.#stopped && !document.hidden && this.detailID === id) {
+        void this.#loadDetail(id, true);
+      }
+    }, eventDebounceMs);
   }
 
   goBack = () => {
     if (this.mediaIndex !== undefined) {
       this.mediaIndex = undefined;
     } else if (this.detailID) {
+      clearTimeout(this.#detailRefreshTimer);
+      this.#detailRefreshTimer = undefined;
       this.#detailRequest?.abort();
       this.detailID = "";
       this.detail = undefined;
       this.detailLoading = false;
       this.detailUpdatedAt = undefined;
       this.detailIssue = undefined;
+      if (this.#homeStale) {
+        this.#homeStale = false;
+        void this.loadHome();
+      }
     } else {
       this.tab = "parcels";
     }
@@ -168,6 +364,9 @@ export class MiniState {
   };
 
   loadHome = async () => {
+    clearTimeout(this.#homeRefreshTimer);
+    this.#homeRefreshTimer = undefined;
+    this.#homeStale = false;
     this.#homeRequest?.abort();
     const request = new AbortController();
     this.#homeRequest = request;
@@ -191,7 +390,10 @@ export class MiniState {
       this.homeUpdatedAt = Date.now();
       this.homeIssue = undefined;
     } catch (err) {
-      if (!request.signal.aborted) this.homeIssue = issueOf(err);
+      if (!request.signal.aborted) {
+        this.homeIssue = issueOf(err);
+        if (this.homeIssue === "expired") this.#markExpired();
+      }
     } finally {
       if (!request.signal.aborted) this.homeLoading = false;
     }
@@ -200,6 +402,8 @@ export class MiniState {
   // Loads a bead's detail. A refresh of the open bead keeps the shown detail
   // when the request fails; opening another bead starts from a blank one.
   async #loadDetail(id: string, refresh: boolean) {
+    clearTimeout(this.#detailRefreshTimer);
+    this.#detailRefreshTimer = undefined;
     this.#detailRequest?.abort();
     const request = new AbortController();
     this.#detailRequest = request;
@@ -222,7 +426,10 @@ export class MiniState {
       this.detail = result;
       this.detailUpdatedAt = Date.now();
     } catch (err) {
-      if (!request.signal.aborted) this.detailIssue = issueOf(err);
+      if (!request.signal.aborted) {
+        this.detailIssue = issueOf(err);
+        if (this.detailIssue === "expired") this.#markExpired();
+      }
     } finally {
       if (!request.signal.aborted) this.detailLoading = false;
     }
@@ -235,6 +442,10 @@ export class MiniState {
 
   retry = () => {
     haptic?.impactOccurred("light");
+    if (!this.#eventsExpired && !this.#eventsAbort && !document.hidden) {
+      this.#eventsBackoff = eventBackoffMinMs;
+      this.#startEvents();
+    }
     if (this.detailID) return this.#loadDetail(this.detailID, true);
     return this.loadHome();
   };

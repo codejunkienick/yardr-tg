@@ -5,7 +5,8 @@
   "scripts": {
     "build": "npm run check && vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "lint": "biome check ."
+    "lint": "biome check .",
+    "test": "node --test test/*.test.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.10",

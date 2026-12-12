@@ -151,6 +151,12 @@ export interface Stop {
   notes?: { author?: string; text: string }[];
 }
 
+export interface EventTick {
+  seq: number;
+  kind: string;
+  bead?: string;
+}
+
 // status is the HTTP status, or 0 when no response arrived (offline, timeout).
 export class RequestError extends Error {
   constructor(readonly status: number) {
@@ -163,6 +169,9 @@ export class RequestError extends Error {
 }
 
 const requestTimeoutMs = 10_000;
+const eventConnectTimeoutMs = 15_000;
+const eventIdleTimeoutMs = 65_000;
+const maxEventBufferChars = 65_536;
 const retryStatuses = new Set([0, 502, 503]);
 
 export function defaultCountdown(at: string, now: number, lang: string) {
@@ -236,6 +245,99 @@ export function miniAPI(initData: string) {
       return (
         await request(`/beads/${encodeURIComponent(bead)}/screen`, { signal })
       ).json();
+    },
+    async events(
+      onTick: (tick: EventTick) => void,
+      signal: AbortSignal,
+      onOpen?: () => void,
+    ): Promise<void> {
+      if (signal.aborted) return;
+      const conn = new AbortController();
+      const onAbort = () => conn.abort();
+      signal.addEventListener("abort", onAbort, { once: true });
+
+      let watchdog: ReturnType<typeof setTimeout> | undefined;
+      const armWatchdog = (ms: number) => {
+        clearTimeout(watchdog);
+        watchdog = setTimeout(() => conn.abort(), ms);
+      };
+      armWatchdog(eventConnectTimeoutMs);
+
+      const headers = new Headers();
+      headers.set("X-Telegram-Init-Data", initData);
+      headers.set("Accept", "text/event-stream");
+
+      let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+      try {
+        let response: Response;
+        try {
+          response = await fetch(`${apiBase()}/events`, {
+            headers,
+            signal: conn.signal,
+            redirect: "error",
+            cache: "no-store",
+          });
+        } catch {
+          if (signal.aborted) return;
+          throw new RequestError(0);
+        }
+        if (!response.ok) throw new RequestError(response.status);
+        const contentType = response.headers.get("content-type") ?? "";
+        if (
+          !response.body ||
+          !contentType.toLowerCase().startsWith("text/event-stream")
+        ) {
+          throw new RequestError(0);
+        }
+
+        armWatchdog(eventIdleTimeoutMs);
+        onOpen?.();
+
+        reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (!conn.signal.aborted) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          armWatchdog(eventIdleTimeoutMs);
+          buffer += decoder.decode(value, { stream: true });
+          if (buffer.length > maxEventBufferChars) throw new RequestError(0);
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() ?? "";
+          for (const line of lines) {
+            if (!line.startsWith("data:")) continue;
+            const raw = line.slice("data:".length).trim();
+            if (!raw) continue;
+            try {
+              const parsed = JSON.parse(raw) as Partial<EventTick>;
+              if (
+                typeof parsed?.seq === "number" &&
+                typeof parsed?.kind === "string"
+              ) {
+                onTick({
+                  seq: parsed.seq,
+                  kind: parsed.kind,
+                  bead:
+                    typeof parsed.bead === "string" ? parsed.bead : undefined,
+                });
+              }
+            } catch {
+              // Ignore malformed frames forward-compatibly.
+            }
+          }
+        }
+      } catch (err) {
+        if (signal.aborted) return;
+        if (err instanceof RequestError) throw err;
+        throw new RequestError(0);
+      } finally {
+        clearTimeout(watchdog);
+        signal.removeEventListener("abort", onAbort);
+        if (reader) {
+          await reader.cancel().catch(() => {});
+          reader.releaseLock();
+        }
+      }
     },
   };
 }

@@ -25,14 +25,14 @@ func deriveKey(token string) [sha256.Size]byte {
 	return key
 }
 
-func (s *Server) authorized(raw string, now time.Time) bool {
+func (s *Server) authorize(raw string, now time.Time) (time.Time, bool) {
 	fields, ok := parseInitData(raw)
 	if !ok {
-		return false
+		return time.Time{}, false
 	}
 	hash, err := hex.DecodeString(fields["hash"])
 	if err != nil || len(hash) != sha256.Size {
-		return false
+		return time.Time{}, false
 	}
 	delete(fields, "hash")
 	keys := make([]string, 0, len(fields))
@@ -47,16 +47,20 @@ func (s *Server) authorized(raw string, now time.Time) bool {
 	mac := hmac.New(sha256.New, s.key[:])
 	mac.Write([]byte(strings.Join(rows, "\n")))
 	if !hmac.Equal(hash, mac.Sum(nil)) {
-		return false
+		return time.Time{}, false
 	}
 
 	// Compare Unix seconds before converting any untrusted value to time.Time.
 	stamp, err := strconv.ParseInt(fields["auth_date"], 10, 64)
 	if err != nil || stamp < now.Add(-s.maxAge).Unix() || stamp > now.Add(time.Minute).Unix() {
-		return false
+		return time.Time{}, false
 	}
 	// auth_date has second precision, but the expiry cutoff can be fractional.
-	return now.Sub(time.Unix(stamp, 0)) <= s.maxAge && operatorID(fields["user"], s.userID)
+	issued := time.Unix(stamp, 0)
+	if now.Sub(issued) > s.maxAge || !operatorID(fields["user"], s.userID) {
+		return time.Time{}, false
+	}
+	return issued.Add(s.maxAge), true
 }
 
 func parseInitData(raw string) (map[string]string, bool) {

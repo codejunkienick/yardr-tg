@@ -16,6 +16,9 @@ All API routes sit under `<base_path>/api` and require `X-Telegram-Init-Data`:
 - `GET <base_path>` / `GET <base_path>/` — self-contained Svelte shell (gzip when
   accepted, `Vary: Accept-Encoding`, weak SHA-256 `ETag` with `304 Not Modified`).
 - `GET /api/bootstrap` — yard name, bot username, language and `mini.*` strings.
+- `GET /api/events` — authenticated `text/event-stream` invalidation ticks
+  (`{"seq", "kind", "bead"}`), 25 s keepalive comments, `X-Accel-Buffering: no`,
+  non-blocking per-client queue and replay-window expiry close.
 - `GET /api/home` — parcel list, attention counts, ETA ranks and depot `Lines`
   projection (parallel `yard.sock` reads, weak SHA-256 `ETag` / `304`).
 - `GET /api/beads/{id}` — bead timeline, open/default asks, available moves,
