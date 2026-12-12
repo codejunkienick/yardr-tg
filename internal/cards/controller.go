@@ -126,7 +126,7 @@ func (s *Service) tap(ctx context.Context, row store.Card, b store.CardButton) s
 		s.redrawQuiet(ctx, row, c)
 		return t("decide.notice.ask_changed", nil)
 	}
-	a, ok := findAction(c, b.Verb, b.Choice)
+	a, ok := s.findAction(c, b.Verb, b.Choice)
 	if !ok {
 		s.redrawQuiet(ctx, row, c)
 		return t("run.hook.button_changed", nil)

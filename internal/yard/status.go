@@ -334,20 +334,21 @@ type Mailbox struct {
 
 // Letter is one mail.
 type Letter struct {
-	Seq       uint64     `json:"seq"`
-	At        time.Time  `json:"at"`
-	From      string     `json:"from"`
-	Sender    string     `json:"sender,omitempty"`
-	To        string     `json:"to"`
-	Text      string     `json:"text"`
-	Read      bool       `json:"read"`
-	Reactions []Reaction `json:"reactions,omitempty"`
-	Timer     string     `json:"timer,omitempty"`
-	Delivery  string     `json:"delivery,omitempty"`
-	As        string     `json:"as,omitempty"`
-	Via       string     `json:"via,omitempty"`
-	Files     []BlobRef  `json:"files,omitempty"`
-	Answered  uint64     `json:"answered,omitempty"`
+	Seq             uint64     `json:"seq"`
+	At              time.Time  `json:"at"`
+	From            string     `json:"from"`
+	Sender          string     `json:"sender,omitempty"`
+	To              string     `json:"to"`
+	Text            string     `json:"text"`
+	Read            bool       `json:"read"`
+	Reactions       []Reaction `json:"reactions,omitempty"`
+	Timer           string     `json:"timer,omitempty"`
+	Delivery        string     `json:"delivery,omitempty"`
+	As              string     `json:"as,omitempty"`
+	Via             string     `json:"via,omitempty"`
+	Files           []BlobRef  `json:"files,omitempty"`
+	Answered        uint64     `json:"answered,omitempty"`
+	AnsweredPreview string     `json:"answered_preview,omitempty"`
 }
 
 // Reaction is an emoji on a mail.

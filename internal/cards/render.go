@@ -53,25 +53,47 @@ func (k caps) halved() caps {
 	return caps{k.title / 2, k.line / 2, k.context / 2, k.option / 2, k.preview / 2, max(k.lines/2, 1)}
 }
 
+// shellCommandFits reports whether a shell card's full command and warnings
+// render whole within cardUnits (for both normal and confirm states) without
+// truncating the command.
+func (s *Service) shellCommandFits(c *yard.Card) bool {
+	if !isShellCard(c) {
+		return true
+	}
+	for _, p := range []*pending{nil, {ask: c.Ask}} {
+		text, _ := s.renderText(c, p, startCaps, true)
+		vis, err := tg.VisibleText(text)
+		if err != nil || tg.UTF16Len(vis) > cardUnits {
+			return false
+		}
+	}
+	return true
+}
+
 // draw is the card c, with the second step p armed on it (nil for none).
 func (s *Service) draw(c *yard.Card, p *pending) drawing {
+	shellFits := s.shellCommandFits(c)
 	k := startCaps
 	for range 6 {
-		text, inlined := s.text(c, p, k)
+		text, inlined := s.renderText(c, p, k, shellFits)
 		if vis, err := tg.VisibleText(text); err == nil && tg.UTF16Len(vis) <= cardUnits {
-			return drawing{text: text, rows: s.buttons(c, p, inlined)}
+			return drawing{text: text, rows: s.buttons(c, p, inlined, shellFits)}
 		}
 		k = k.halved()
 	}
 	// Nothing but the heading and a cut title fits: the rest is a report.
 	loc := LocalizeCard(s.cat, c)
 	text := "<b>" + tg.EscapeHTML(clamp(s.heading(c), 200)) + "</b>\n<b>" + tg.EscapeHTML(clamp(loc.Title, 1000)) + "</b>"
-	return drawing{text: text, rows: s.buttons(c, p, false)}
+	return drawing{text: text, rows: s.buttons(c, p, false, false)}
 }
 
 // heading is the card's first line: its kind, bead and ask.
 func (s *Service) heading(c *yard.Card) string {
-	parts := []string{s.kindLabel(c.Kind)}
+	kind := c.Kind
+	if isShellCard(c) {
+		kind = "shell"
+	}
+	parts := []string{s.kindLabel(kind)}
 	if c.Bead != "" {
 		parts = append(parts, c.Bead)
 	}
@@ -98,9 +120,9 @@ func (s *Service) stateLabel(state string) string {
 	return s.cat.T("cards.state.other", map[string]any{"state": state})
 }
 
-// text is the card's HTML within caps k, and whether its preview was put
+// renderText is the card's HTML within caps k, and whether its preview was put
 // inline.
-func (s *Service) text(c *yard.Card, p *pending, k caps) (string, bool) {
+func (s *Service) renderText(c *yard.Card, p *pending, k caps, shellFits bool) (string, bool) {
 	esc, t := tg.EscapeHTML, s.cat.T
 	loc := LocalizeCard(s.cat, c)
 	var blocks []string
@@ -109,7 +131,11 @@ func (s *Service) text(c *yard.Card, p *pending, k caps) (string, bool) {
 			blocks = append(blocks, strings.Join(lines, "\n"))
 		}
 	}
+	showRun := c.Run != nil && (isShellCard(c) || c.Preview == nil || c.Preview.Markdown == "")
 	summary := c.Summary
+	if showRun && summary == c.Run.Command {
+		summary = "" // c.Run.Command is rendered in <code> below
+	}
 	if summary != "" && len(c.Context) > 0 && c.Context[0] == summary && (len(loc.Context) == 0 || loc.Context[0] != summary) {
 		summary = "" // localized context replaces the yard's English summary line
 	}
@@ -135,6 +161,35 @@ func (s *Service) text(c *yard.Card, p *pending, k caps) (string, bool) {
 		context = append(context, esc(clamp(line, k.context)))
 	}
 	add(context...)
+
+	if showRun {
+		var runLines []string
+		if c.Run.Command != "" {
+			cmd := c.Run.Command
+			if !isShellCard(c) || !shellFits {
+				cmd = clamp(cmd, k.context)
+			}
+			runLines = append(runLines, "<code>"+esc(cmd)+"</code>")
+		}
+		if desc := c.Run.Description; desc != "" && desc != c.Title && desc != loc.Title && desc != c.Run.Command {
+			runLines = append(runLines, esc(clamp(desc, k.line)))
+		}
+		for i, line := range c.Run.Does {
+			if i == k.lines {
+				runLines = append(runLines, "…")
+				break
+			}
+			runLines = append(runLines, esc(clamp(line, k.line)))
+		}
+		if c.Run.Back != "" {
+			back := c.Run.Back
+			if c.Run.BackBy != "" {
+				back += " (" + c.Run.BackBy + ")"
+			}
+			runLines = append(runLines, esc(t("cards.run.back", map[string]any{"cmd": clamp(back, k.line)})))
+		}
+		add(runLines...)
+	}
 
 	var weight []string
 	for _, w := range c.Weight {
@@ -188,11 +243,11 @@ func (s *Service) text(c *yard.Card, p *pending, k caps) (string, bool) {
 		if c.State == stateAside {
 			add(s.outcome(c)...) // put aside, and until when
 		}
-		add(s.hints(c, p)...)
+		add(s.hints(c, p, shellFits)...)
 	} else {
 		add(s.outcome(c)...)
 		if s.canReviseDefault(c) {
-			add(s.hints(c, p)...)
+			add(s.hints(c, p, shellFits)...)
 		}
 	}
 	return strings.Join(blocks, "\n\n"), inlined
@@ -215,7 +270,7 @@ func (s *Service) fieldNames(fields []yard.CardField) string {
 }
 
 // hints are a live card's last lines: how to answer it here, or where.
-func (s *Service) hints(c *yard.Card, p *pending) []string {
+func (s *Service) hints(c *yard.Card, p *pending, shellFits bool) []string {
 	esc, t := tg.EscapeHTML, s.cat.T
 	if p != nil {
 		secs := int(s.opts.ConfirmFor / time.Second)
@@ -224,12 +279,18 @@ func (s *Service) hints(c *yard.Card, p *pending) []string {
 		}
 		return []string{"<b>" + esc(t("cards.confirm.line_plain", map[string]any{"s": secs})) + "</b>"}
 	}
-	acts := actions(c)
+	acts := s.actionsFor(c, shellFits)
+	tooLong := isShellCard(c) && !shellFits && c.Transport != yard.TransportLocalOnly
 	if len(acts) == 0 {
+		if tooLong {
+			return []string{"<i>" + esc(t("cards.run.command_too_long", nil)) + "</i>"}
+		}
 		return []string{"<i>" + esc(t("cards.local_only", nil)) + "</i>"}
 	}
 	var out []string
-	if len(acts) < len(c.Actions) {
+	if tooLong {
+		out = append(out, "<i>"+esc(t("cards.run.command_too_long", nil))+"</i>")
+	} else if len(acts) < len(c.Actions) {
 		out = append(out, "<i>"+esc(t("cards.local_some", nil))+"</i>")
 	}
 	if ways := s.replyWays(acts); len(ways) > 0 {
@@ -297,7 +358,7 @@ func (s *Service) when(at time.Time) string {
 // buttons are a card's rows: the second step's, else one row per option
 // or move and the plain actions two to a row, then Report and Refresh. A
 // recent default answer can still offer a new pick.
-func (s *Service) buttons(c *yard.Card, p *pending, inlined bool) [][]button {
+func (s *Service) buttons(c *yard.Card, p *pending, inlined, shellFits bool) [][]button {
 	t := s.cat.T
 	if !live(c) && !s.canReviseDefault(c) {
 		return nil
@@ -313,7 +374,7 @@ func (s *Service) buttons(c *yard.Card, p *pending, inlined bool) [][]button {
 	}
 	var rows [][]button
 	var plain []button
-	for _, a := range actions(c) {
+	for _, a := range s.actionsFor(c, shellFits) {
 		switch {
 		case len(a.Options) > 0:
 			for _, o := range a.Options {

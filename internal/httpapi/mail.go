@@ -32,16 +32,21 @@ const (
 
 // letter is one mail as a mirror shows it.
 type letter struct {
-	seq    uint64
-	header string // the first line, before the part counter
-	text   string
-	files  []yard.BlobRef
+	seq          uint64
+	header       string // the first line, before the part counter
+	replyPreview string
+	text         string
+	files        []yard.BlobRef
 }
 
 // mailParts renders l as HTML parts: the header line (with the part
-// counter, the files line on the first) and the text as a literal quote,
-// each part within Telegram's visible limit.
+// counter, the reply preview and files line on the first) and the text as
+// a literal quote, each part within Telegram's visible limit.
 func mailParts(cat *i18n.Catalog, l letter) []string {
+	reply := ""
+	if p := strings.TrimSpace(l.replyPreview); p != "" {
+		reply = "\n" + cat.T("mail.in_reply_to", map[string]any{"preview": p})
+	}
 	files := ""
 	if len(l.files) > 0 {
 		var names []string
@@ -54,7 +59,7 @@ func mailParts(cat *i18n.Catalog, l letter) []string {
 		}
 		files = "\n" + cat.T("mail.files", map[string]any{"names": strings.Join(names, ", ")})
 	}
-	room := max(tg.MaxTextUnits-tg.UTF16Len(l.header+files)-32, 256)
+	room := max(tg.MaxTextUnits-tg.UTF16Len(l.header+reply+files)-32, 256)
 	chunks := splitUnits(l.text, room)
 	out := make([]string, len(chunks))
 	for i, c := range chunks {
@@ -63,7 +68,7 @@ func mailParts(cat *i18n.Catalog, l letter) []string {
 			head += cat.T("mail.part_counter", map[string]any{"index": i + 1, "count": len(chunks)})
 		}
 		if i == 0 {
-			head += files
+			head += reply + files
 		}
 		out[i] = tg.EscapeHTML(head)
 		if strings.TrimSpace(c) != "" {
@@ -159,7 +164,7 @@ func (s *Server) wholeMail(ctx context.Context, rt relay.Route) (proceed, mailed
 			continue
 		}
 		head := cat.T("mail.header", map[string]any{"kind": cat.T("mail.kind.mail", nil), "sender": m.From})
-		parts := mailParts(cat, letter{seq: m.Seq, header: head, text: m.Text, files: m.Files})
+		parts := mailParts(cat, letter{seq: m.Seq, header: head, replyPreview: m.AnsweredPreview, text: m.Text, files: m.Files})
 		if _, r := s.sendParts(ctx, rt, "yardmail:", parts, m.Seq); !r.Delivered && r.FailureKind == transient {
 			return false, false
 		}

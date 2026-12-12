@@ -93,11 +93,11 @@ func (s *Service) reply(ctx context.Context, row store.Card, m *tg.Message, key 
 		s.redrawQuiet(ctx, row, c)
 		return t("decide.notice.ask_changed", nil)
 	}
-	if len(actions(c)) == 0 {
+	if len(s.actions(c)) == 0 {
 		return t("cards.local_only", nil)
 	}
 	verb, choice, words := s.parseReply(c, text)
-	a, ok := findAction(c, verb, choice)
+	a, ok := s.findAction(c, verb, choice)
 	if verb == "" || !ok || (words != "" && !takes(a.Action, "words") && !takes(a.Action, "note")) {
 		return s.usage(c)
 	}
@@ -109,7 +109,7 @@ func (s *Service) reply(ctx context.Context, row store.Card, m *tg.Message, key 
 
 // usage says how a reply answers c.
 func (s *Service) usage(c *yard.Card) string {
-	if ways := s.replyWays(actions(c)); len(ways) > 0 {
+	if ways := s.replyWays(s.actions(c)); len(ways) > 0 {
 		return s.cat.T("cards.hint.reply", map[string]any{"ways": strings.Join(ways, " · ")})
 	}
 	return s.cat.T("cards.notice.use_buttons", nil)
@@ -136,13 +136,13 @@ func (s *Service) parseReply(c *yard.Card, text string) (verb string, choice int
 		}
 	}
 	if n, rest, ok := leadingNumber(text); ok {
-		for _, a := range actions(c) {
+		for _, a := range s.actions(c) {
 			if len(a.Options) > 0 || len(a.Moves) > 0 {
 				return a.Action, n, rest
 			}
 		}
 	}
-	for _, a := range actions(c) {
+	for _, a := range s.actions(c) {
 		if a.Action == "words" {
 			return a.Action, 0, text
 		}

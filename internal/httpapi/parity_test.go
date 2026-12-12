@@ -199,9 +199,9 @@ func TestWholeMailBeforeTell(t *testing.T) {
 func TestWholeMailTellFallback(t *testing.T) {
 	on := start(t)
 	at := time.Now().UTC().Format(time.RFC3339Nano)
-	on.y.Result("UserInbox", `{"mail":[{"seq":21,"at":"`+at+`","from":"yardmaster","to":"nick","text":"Default on.","read":false}],"unread":1,"last":21}`)
+	on.y.Result("UserInbox", `{"mail":[{"seq":21,"at":"`+at+`","from":"yardmaster","to":"nick","text":"Default on.","read":false,"answered_preview":"Ship <b>now</b>?"}],"unread":1,"last":21}`)
 	if code, ans := on.post(t, "/v1/tell", secret, map[string]any{"title": "mail from yardmaster", "text": "Default"}); code != 200 ||
-		ans["delivered"] != true || ans["message_id"] != nil || len(on.called("sendMessage")) != 1 {
+		ans["delivered"] != true || ans["message_id"] != nil || len(on.called("sendMessage")) != 1 || !strings.Contains(lastText(on, "sendMessage"), "↩ Re: Ship &lt;b&gt;now&lt;/b&gt;?") {
 		t.Fatalf("default on %d %v", code, ans)
 	}
 	off := startWith(t, "[yardr.mail]\nenabled = false")

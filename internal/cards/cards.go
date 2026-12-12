@@ -165,7 +165,7 @@ func (s *Service) canReviseDefault(c *yard.Card) bool {
 	if !recent {
 		return false
 	}
-	for _, a := range actions(c) {
+	for _, a := range s.actions(c) {
 		if a.Action == "pick" && len(a.Options) > 0 {
 			return true
 		}
@@ -206,14 +206,22 @@ func takes(action, field string) bool {
 	return strings.Contains(" "+actionTakes[action]+" ", " "+field+" ")
 }
 
-// executable reports whether an action can be taken in Telegram: the yard
-// knows it, the card is not local-only, and it takes no typed or hidden
-// value (a secret, an account, a host).
-func executable(c *yard.Card, a yard.CardActionSpec) bool {
+// isShellCard reports whether c is a yard shell-command run ask.
+func isShellCard(c *yard.Card) bool {
+	return c != nil && c.Kind == "run" && c.Run != nil && len(c.Run.General) == 2 && strings.HasPrefix(c.Run.Command, "cd ")
+}
+
+// executableFor reports whether an action can be taken in Telegram: the yard
+// knows it, the card is not local-only, an oversized shell card withholds
+// approve, and it takes no typed or hidden value (a secret, an account, a host).
+func (s *Service) executableFor(c *yard.Card, a yard.CardActionSpec, shellFits bool) bool {
 	if c.State == stateAnswered && a.Action != "pick" {
 		return false
 	}
 	if c.Transport == yard.TransportLocalOnly {
+		return false
+	}
+	if a.Action == "approve" && isShellCard(c) && !shellFits {
 		return false
 	}
 	if _, ok := actionTakes[a.Action]; !ok {
@@ -227,21 +235,26 @@ func executable(c *yard.Card, a yard.CardActionSpec) bool {
 	return true
 }
 
-// actions are the card's actions Telegram can take, in the yard's order.
-func actions(c *yard.Card) []yard.CardActionSpec {
+// actionsFor are the card's actions Telegram can take, in the yard's order.
+func (s *Service) actionsFor(c *yard.Card, shellFits bool) []yard.CardActionSpec {
 	var out []yard.CardActionSpec
 	for _, a := range c.Actions {
-		if executable(c, a) {
+		if s.executableFor(c, a, shellFits) {
 			out = append(out, a)
 		}
 	}
 	return out
 }
 
+// actions are the card's actions Telegram can take, in the yard's order.
+func (s *Service) actions(c *yard.Card) []yard.CardActionSpec {
+	return s.actionsFor(c, s.shellCommandFits(c))
+}
+
 // findAction is the card's executable action named, and whether choice is
 // one of its options or moves (0 for an action that has neither).
-func findAction(c *yard.Card, name string, choice int) (yard.CardActionSpec, bool) {
-	for _, a := range actions(c) {
+func (s *Service) findAction(c *yard.Card, name string, choice int) (yard.CardActionSpec, bool) {
+	for _, a := range s.actions(c) {
 		if a.Action != name {
 			continue
 		}

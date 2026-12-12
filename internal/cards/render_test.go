@@ -210,3 +210,32 @@ func TestClampCountsUTF16(t *testing.T) {
 		}
 	}
 }
+
+func TestShellAndRunCards(t *testing.T) {
+	shell := func(cmd string) yard.Card {
+		c := runCard()
+		c.Summary, c.Run = cmd, &yard.RunAsked{General: []string{"sh", "-c"}, Command: cmd, Does: []string{"runs in <repo> & may edit"}}
+		return c
+	}
+	for _, tc := range []struct{ lang, head, confirm string }{{"en", "Shell · yt-3 · ask #7", "Confirm"}, {"ru", "Команда shell · yt-3 · вопрос #7", "Подтвердить"}} {
+		h, c := newHarness(t, func(o *Options) { o.Lang = tc.lang }), shell(`cd /tmp && echo "<ok>" & "hi"`)
+		vis, btns, msg := shown(t, h, c)
+		if raw := h.tgf.Message(msg).Text; !strings.Contains(vis, tc.head) || !strings.Contains(raw, `<code>cd /tmp &amp;&amp; echo "&lt;ok&gt;" &amp; "hi"</code>`) || !strings.Contains(vis, "runs in <repo> & may edit") || strings.Contains(vis, "Take back:") || strings.Contains(vis, "Откат:") || strings.Count(vis, c.Run.Command) != 1 || len(btns) != 3 {
+			t.Fatalf("%s shell: btns=%q\n%s", tc.lang, btns, raw)
+		}
+		h.tap(msg, btns[0])
+		if pre := len(h.y.acts()); pre != 0 || h.tap(msg, tc.confirm) == "" || len(h.y.acts()) != 1 || h.y.acts()[0].Action != "approve" || !h.y.acts()[0].Weighed {
+			t.Fatalf("%s shell confirm: pre=%d acts=%+v", tc.lang, pre, h.y.acts())
+		}
+	}
+	h, big, reg := newHarness(t), shell("cd /tmp && "+strings.Repeat("a", cardUnits)), routineRunCard()
+	if vis, btns, _ := shown(t, h, big); strings.Join(btns, "|") != "⏳ Later|↻ Refresh" || !strings.Contains(vis, "Command is too long") {
+		t.Fatalf("oversized shell: btns=%q\n%s", btns, vis)
+	} else if _, ok := h.s.findAction(&big, "approve", 0); ok {
+		t.Fatal("oversized shell approve executable")
+	}
+	reg.Summary, reg.Run = "yardr status", &yard.RunAsked{Command: "yardr status", Description: "Checks yard", Does: []string{"reads state"}, Back: "yardr reset", BackBy: "operator"}
+	if vis, _, msg := shown(t, h, reg); !strings.Contains(h.tgf.Message(msg).Text, "<code>yardr status</code>") || !strings.Contains(vis, "Checks yard") || !strings.Contains(vis, "reads state") || !strings.Contains(vis, "Take back: yardr reset (operator)") || strings.Count(vis, "yardr status") != 1 {
+		t.Fatalf("regular run: %s", vis)
+	}
+}
