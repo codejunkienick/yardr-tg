@@ -2,6 +2,7 @@ package cards
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 	"unicode"
@@ -15,18 +16,24 @@ import (
 
 // HandleReply takes a message that replies to a card message: an answer
 // in words, a numbered choice, decline/later/take back, or the ask's
-// number as a second step. handled is false for a message that replies to
-// no card message, which the caller routes as any other; a reply to a card
-// from anyone but the paired operator is handled by dropping it.
+// number as a second step. handled is false with a nil error for a message
+// that replies to no card message, which the caller routes as any other; a
+// non-nil error with handled false is a pre-action lookup failure that must
+// hold the update rather than fall through. A reply to a card from anyone
+// but the paired operator is handled by dropping it; a non-nil error with
+// handled true is a post-action notice failure only.
 func (s *Service) HandleReply(ctx context.Context, m *tg.Message) (handled bool, err error) {
-	if m == nil || m.ReplyToMessage == nil {
+	if s == nil || m == nil || m.ReplyToMessage == nil {
 		return false, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	row, ok, err := s.st.CardByMessage(ctx, m.ReplyToMessage.MessageID)
-	if err != nil || !ok {
-		return false, err
+	if err != nil {
+		return false, fmt.Errorf("cards: lookup reply target: %w", err)
+	}
+	if !ok {
+		return false, nil
 	}
 	chat, thread, ok := parseConversation(row.ConversationID)
 	if !ok || chat != m.Chat.ID || m.ReplyToMessage.Chat.ID != chat || !s.operator(m.From, m.Chat.ID) {

@@ -391,6 +391,7 @@ func (r *Relay) callback(ctx context.Context, update int64, q *tg.CallbackQuery)
 	case strings.HasPrefix(q.Data, AskPrefix) || strings.HasPrefix(q.Data, ActPrefix):
 		if err := r.agentTap(ctx, update, q); err != nil {
 			if errors.Is(err, ErrTopicDeleted) {
+				r.answer(ctx, q, "", false)
 				return nil
 			}
 			return fmt.Errorf("agent tap not relayed: %w", err) // held: the tap is taken again
@@ -470,7 +471,11 @@ func (r *Relay) message(ctx context.Context, update int64, m *tg.Message) error 
 	// Forwarded material is not the user's instruction: it never answers a
 	// card, runs a command or starts anything.
 	if !forwarded && m.ReplyToMessage != nil && r.cards != nil {
-		if handled, err := r.cards.HandleReply(ctx, m); handled {
+		handled, err := r.cards.HandleReply(ctx, m)
+		if !handled && err != nil {
+			return err
+		}
+		if handled {
 			if err != nil {
 				r.log.Warn("relay: card reply", "update", update, "err", err)
 			}
@@ -478,7 +483,11 @@ func (r *Relay) message(ctx context.Context, update int64, m *tg.Message) error 
 		}
 	}
 	if !forwarded && m.ReplyToMessage != nil {
-		if handled, err := r.hubs.HandleReply(ctx, m); handled {
+		handled, err := r.hubs.HandleReply(ctx, m)
+		if !handled && err != nil {
+			return err
+		}
+		if handled {
 			if err != nil {
 				r.log.Warn("relay: nudge reply", "update", update, "err", err)
 			}

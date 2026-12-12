@@ -6,10 +6,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
-	"yardr-tg/internal/i18n"
 	"yardr-tg/internal/store"
 	"yardr-tg/internal/tg"
 	"yardr-tg/internal/yard"
@@ -49,13 +49,19 @@ func fingerprint(v any) string {
 
 // agentTap takes a tap on an agent ask or action. A tap that names no
 // recorded ask, another message or no option of it is answered empty and
-// reaches nobody. A relay the yard did not confirm holds the cursor, so the
-// tap is taken again; nothing is relayed twice (the yard dedupes the id).
+// reaches nobody. Lookup, bind, completion and hook-relay failures hold the
+// cursor so the tap is taken again; nothing is relayed twice (the yard
+// dedupes the id), and callback acknowledgement errors stay separate.
 func (r *Relay) agentTap(ctx context.Context, update int64, q *tg.CallbackQuery) error {
 	prefix, id, choice, ok := SplitChoice(q.Data)
-	var a store.AgentAsk
-	if ok {
-		a, ok, _ = r.st.AgentAskByID(ctx, prefix+id)
+	if !ok {
+		r.log.Info("relay: agent tap dropped", "update", update)
+		r.answer(ctx, q, "", false)
+		return nil
+	}
+	a, found, err := r.st.AgentAskByID(ctx, prefix+id)
+	if err != nil {
+		return fmt.Errorf("lookup agent ask: %w", err)
 	}
 	label := ""
 	for _, o := range a.Options {
@@ -64,35 +70,43 @@ func (r *Relay) agentTap(ctx context.Context, update int64, q *tg.CallbackQuery)
 		}
 	}
 	mid := q.Message.MessageID
-	if !ok || label == "" || (a.MessageID != 0 && a.MessageID != mid) {
+	if !found || label == "" || (a.MessageID != 0 && a.MessageID != mid) {
 		r.log.Info("relay: agent tap dropped", "update", update)
 		r.answer(ctx, q, "", false)
 		return nil
 	}
 	if a.MessageID == 0 { // its send's receipt was unconfirmed: the first tap binds it
-		_ = r.st.BindAgentAsk(ctx, a.ID, mid, r.now())
+		if err := r.st.BindAgentAsk(ctx, a.ID, mid, r.now()); err != nil {
+			return fmt.Errorf("bind agent ask: %w", err)
+		}
+		a.MessageID = mid
 	}
 	question := a.Question
 	if a.Format == "html" {
 		question, _ = tg.VisibleText(question)
 	}
 	if prefix == ActPrefix {
-		r.answer(ctx, q, "✓ "+label, false)
 		text := "[action tap | choice: " + label + " | message: " + strconv.FormatInt(mid, 10) + " | data: " + choice + "]\ncontext: " + question
-		return r.relayTap(ctx, a, "act-"+strconv.FormatInt(update, 10), yard.KindAction, text)
+		if err := r.relayTap(ctx, a, "act-"+strconv.FormatInt(update, 10), yard.KindAction, text); err != nil {
+			return err
+		}
+		r.answer(ctx, q, "✓ "+label, false)
+		return nil
 	}
 	if a.Answer != "" && a.Relayed {
 		if !a.Superseded {
 			r.editAsk(ctx, a, mid)
 		}
-		r.answer(ctx, q, i18n.MustFor(r.cfg.Language).T("bridge.ask_already_answered", nil), false)
+		r.answer(ctx, q, r.cat.T("bridge.ask_already_answered", nil), false)
 		return nil
 	}
-	r.answer(ctx, q, "", false)
 	if a.Answer == "" {
-		if won, err := r.st.AnswerAgentAsk(ctx, a.ID, label, r.now()); err != nil {
-			return err
-		} else if !won {
+		won, err := r.st.AnswerAgentAsk(ctx, a.ID, label, r.now())
+		if err != nil {
+			return fmt.Errorf("answer agent ask: %w", err)
+		}
+		if !won {
+			r.answer(ctx, q, "", false)
 			return nil // an earlier tap answered it; its relay is that tap's
 		}
 		a.Answer = label
@@ -101,7 +115,11 @@ func (r *Relay) agentTap(ctx context.Context, update int64, q *tg.CallbackQuery)
 	if err := r.relayTap(ctx, a, "ask-"+id, yard.KindAnswer, text); err != nil {
 		return err
 	}
-	superseded, _ := r.st.MarkAgentAskRelayed(ctx, a.ID, r.now())
+	superseded, err := r.st.MarkAgentAskRelayed(ctx, a.ID, r.now())
+	if err != nil {
+		return fmt.Errorf("mark agent ask relayed: %w", err)
+	}
+	r.answer(ctx, q, "", false)
 	if !a.Superseded && !superseded {
 		r.editAsk(ctx, a, mid)
 	}

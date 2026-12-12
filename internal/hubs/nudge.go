@@ -3,6 +3,7 @@ package hubs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"unicode"
@@ -318,7 +319,10 @@ func (s *Service) checkWords(words string) string {
 }
 
 // HandleReply takes the paired operator's reply to a nudge card as the
-// words to nudge with; handled is false for a reply to anything else.
+// words to nudge with. handled is false with a nil error for a reply to
+// anything else; a non-nil error with handled false is a pre-action lookup
+// failure that must hold the update rather than fall through; a non-nil
+// error with handled true is a post-action notice failure only.
 func (s *Service) HandleReply(ctx context.Context, m *tg.Message) (handled bool, err error) {
 	if s == nil || m == nil || m.ReplyToMessage == nil || !s.operator(m.From, m.Chat) {
 		return false, nil
@@ -328,7 +332,7 @@ func (s *Service) HandleReply(ctx context.Context, m *tg.Message) (handled bool,
 	card := m.ReplyToMessage
 	bs, err := s.st.CardButtons(ctx, card.MessageID)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("hubs: lookup nudge reply target: %w", err)
 	}
 	var t *target
 	for _, b := range bs {
