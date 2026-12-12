@@ -520,7 +520,7 @@ args = []`), "[[yardr.switch_crews]] entry 1 timeout"},
 name = "go"
 description = "x"
 url = "http://127.0.0.1:1/x"
-timeout = 0`), "command entry 1 (go) timeout"},
+timeout = 0`), "command entry 1 timeout"},
 		{set(`[[command]]
 name = "start"
 description = "x"

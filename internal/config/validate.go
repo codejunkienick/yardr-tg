@@ -365,7 +365,7 @@ func (c *Config) validateCommands(home string) error {
 			cmd.Menu = &t
 		}
 		if cmd.Timeout < 1 || cmd.Timeout > 3600 {
-			return fail("%s timeout must be an integer from 1 to 3600", label)
+			return fail("command entry %d timeout must be an integer from 1 to 3600", i+1)
 		}
 		if (cmd.Handler == "") == (cmd.URL == "") {
 			return fail("%s needs exactly one of handler and url", label)
