@@ -723,6 +723,9 @@ func (s *Server) SweepStatusPins(ctx context.Context, slot string) error {
 		if err := s.st.DeletePin(ctx, p.Slot); err != nil {
 			return err
 		}
+		s.pinMu.Lock()
+		delete(s.pins, p.Slot)
+		s.pinMu.Unlock()
 	}
 	return nil
 }

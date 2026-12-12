@@ -194,6 +194,9 @@ func (c *Client) EditMessageMedia(ctx context.Context, p EditMessageMediaParams)
 	if p.Media.Type != KindPhoto && p.Media.Type != KindVideo && p.Media.Type != KindDocument {
 		return nil, &ValidationError{Method: method, Reason: "media type is not photo, video or document"}
 	}
+	if p.Media.HasSpoiler && p.Media.Type != KindPhoto && p.Media.Type != KindVideo {
+		return nil, &ValidationError{Method: method, Reason: "has_spoiler requires photo or video"}
+	}
 	if err := p.Media.File.check(method, "media"); err != nil {
 		return nil, err
 	}
@@ -204,10 +207,11 @@ func (c *Client) EditMessageMedia(ctx context.Context, p EditMessageMediaParams)
 	once := func(caption, parseMode string) error {
 		const attach = "file0"
 		item := inputMediaJSON{
-			Type:      p.Media.Type,
-			Media:     p.Media.File.reference(attach),
-			Caption:   caption,
-			ParseMode: parseMode,
+			Type:       p.Media.Type,
+			Media:      p.Media.File.reference(attach),
+			Caption:    caption,
+			ParseMode:  parseMode,
+			HasSpoiler: p.Media.HasSpoiler,
 		}
 		fields := map[string]any{
 			"chat_id":      p.ChatID,

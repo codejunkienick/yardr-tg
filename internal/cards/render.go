@@ -277,13 +277,7 @@ func (s *Service) outcome(c *yard.Card) []string {
 }
 
 func (s *Service) when(at time.Time) string {
-	loc := time.UTC
-	if s.opts.TZ != "" {
-		if l, err := time.LoadLocation(s.opts.TZ); err == nil {
-			loc = l
-		}
-	}
-	return at.In(loc).Format("2006-01-02 15:04 MST")
+	return at.In(s.loc).Format("2006-01-02 15:04 MST")
 }
 
 // buttons are a card's rows: the second step's, else one row per option

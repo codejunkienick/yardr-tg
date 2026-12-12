@@ -395,8 +395,16 @@ func TestEditMessageMedia(t *testing.T) {
 	if e, err := c.EditMessageMedia(ctx, EditMessageMediaParams{ChatID: 42, MessageID: 7, Media: InputMedia{Type: KindVideo, File: InputFile{URL: "https://x.y/v.mp4"}}}); err != nil || !e.NotModified || e.Message != nil {
 		t.Fatalf("not modified: %+v %v", e, err)
 	}
+	for _, kind := range []string{KindPhoto, KindVideo} {
+		at := len(f.seen())
+		if _, err := c.EditMessageMedia(ctx, EditMessageMediaParams{ChatID: 42, MessageID: 7,
+			Media: InputMedia{Type: kind, File: InputFile{FileID: "F"}, HasSpoiler: true}}); err != nil ||
+			f.seen()[at].JSON["media"].(map[string]any)["has_spoiler"] != true {
+			t.Fatalf("spoiler %s: %v %+v", kind, err, f.seen()[at].JSON)
+		}
+	}
 	before := len(f.seen())
-	for _, m := range []InputMedia{{Type: KindVoice, File: InputFile{FileID: "v"}}, {Type: KindVideoNote, File: InputFile{FileID: "v"}}, {Type: KindPhoto}} {
+	for _, m := range []InputMedia{{Type: KindVoice, File: InputFile{FileID: "v"}}, {Type: KindVideoNote, File: InputFile{FileID: "v"}}, {Type: KindPhoto}, {Type: KindDocument, File: InputFile{FileID: "d"}, HasSpoiler: true}} {
 		var ve *ValidationError
 		if _, err := c.EditMessageMedia(ctx, EditMessageMediaParams{ChatID: 42, MessageID: 7, Media: m}); !errors.As(err, &ve) {
 			t.Fatalf("refusal %+v: %v", m, err)

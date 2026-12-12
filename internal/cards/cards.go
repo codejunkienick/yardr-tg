@@ -87,6 +87,7 @@ type Service struct {
 	st   *store.Store
 	opts Options
 	cat  *i18n.Catalog
+	loc  *time.Location
 
 	// mu serialises every read-draw-write on card messages and guards
 	// pending.
@@ -128,7 +129,13 @@ func New(y Yard, b Bot, st *store.Store, opts Options) (*Service, error) {
 	if opts.Log == nil {
 		opts.Log = slog.New(slog.DiscardHandler)
 	}
-	return &Service{yard: y, bot: b, st: st, opts: opts, cat: cat, pending: map[int64]*pending{}}, nil
+	loc := time.UTC
+	if opts.TZ != "" {
+		if l, err := time.LoadLocation(opts.TZ); err == nil {
+			loc = l
+		}
+	}
+	return &Service{yard: y, bot: b, st: st, opts: opts, cat: cat, loc: loc, pending: map[int64]*pending{}}, nil
 }
 
 // ---- card state ---------------------------------------------------------

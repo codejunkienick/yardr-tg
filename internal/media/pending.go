@@ -84,7 +84,7 @@ func decodePending(b []byte) (*pending, error) {
 	str := func(k string) (string, bool) {
 		var s string
 		raw, ok := p.raw[k]
-		return s, ok && raw[0] == '"' && json.Unmarshal(raw, &s) == nil
+		return s, ok && len(raw) > 0 && raw[0] == '"' && json.Unmarshal(raw, &s) == nil
 	}
 	integer := func(k string) (int64, bool) {
 		n, err := strconv.ParseInt(string(p.raw[k]), 10, 64)

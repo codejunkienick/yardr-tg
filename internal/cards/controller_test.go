@@ -435,6 +435,23 @@ func TestRussianReplyWords(t *testing.T) {
 	}
 }
 
+func TestKeywordTakesMultiByteWhitespace(t *testing.T) {
+	for _, tc := range []struct {
+		text, want string
+		ok         bool
+	}{
+		{"decline\u00a0because", "because", true},
+		{"decline\u2003because", "because", true},
+		{"DECLINE: because", "because", true},
+		{"decline", "", true},
+		{"declinebecause", "", false},
+	} {
+		if rest, ok := keyword(tc.text, "decline"); ok != tc.ok || rest != tc.want {
+			t.Fatalf("keyword(%q) = %q,%v", tc.text, rest, ok)
+		}
+	}
+}
+
 func TestWordsCardKeepsItsWordsOutOfTheStoreAndLog(t *testing.T) {
 	h := newHarness(t)
 	h.y.put(pairingCard())

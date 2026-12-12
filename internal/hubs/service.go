@@ -207,6 +207,7 @@ func (s *Service) callback(ctx context.Context, q *tg.CallbackQuery) (string, bo
 				return s.t(key, nil), false
 			}
 		}
+		return s.t("yard.bead.toast.invalid", nil), false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

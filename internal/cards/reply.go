@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"yardr-tg/internal/config"
 	"yardr-tg/internal/store"
@@ -131,14 +132,27 @@ func (s *Service) parseReply(c *yard.Card, text string) (verb string, choice int
 }
 
 // keyword reports whether text starts with word, case aside, as a word of
-// its own, and the rest after it.
+// its own, and the rest after it. The match walks runes, so a fold that
+// changes byte length and multi-byte whitespace both match safely.
 func keyword(text, word string) (string, bool) {
-	if word == "" || len(text) < len(word) || !strings.EqualFold(text[:len(word)], word) {
+	if word == "" {
 		return "", false
 	}
-	rest := text[len(word):]
-	if rest != "" && !unicode.IsSpace(rune(rest[0])) && rest[0] != ':' {
-		return "", false
+	rest := text
+	for _, w := range word {
+		if rest == "" {
+			return "", false
+		}
+		r, n := utf8.DecodeRuneInString(rest)
+		if !strings.EqualFold(string(r), string(w)) {
+			return "", false
+		}
+		rest = rest[n:]
+	}
+	if rest != "" {
+		if r, _ := utf8.DecodeRuneInString(rest); r != ':' && !unicode.IsSpace(r) {
+			return "", false
+		}
 	}
 	return strings.TrimSpace(strings.TrimPrefix(rest, ":")), true
 }
