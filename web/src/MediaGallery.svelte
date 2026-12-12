@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import type { MediaItem, Translate } from "./api";
   import MediaCompare from "./MediaCompare.svelte";
@@ -57,9 +57,11 @@
     assets.clear();
   }
 
-  async function load(hash: string, expectedType = "") {
+  async function load(hash: string, expectedType = "", retry = false) {
     const req = controller;
-    if (req.signal.aborted || assets.has(hash)) return;
+    if (req.signal.aborted) return;
+    const current = untrack(() => assets.get(hash));
+    if (current !== undefined && (!retry || current !== "failed")) return;
     assets.set(hash, "loading");
     try {
       const raw = await loadMedia(bead, hash, req.signal);
@@ -91,6 +93,8 @@
 
   function onTileClick(i: number, isImage: boolean) {
     if (!comparing) {
+      const item = items[i];
+      if (item) void load(item.hash, item.type, true);
       index = i;
       return;
     }
@@ -157,13 +161,13 @@
   });
 
   $effect(() => {
-    if (selected) void load(selected.hash, selected.type);
+    if (selected) void load(selected.hash, selected.type, true);
   });
 
   $effect(() => {
     if (!compareItems) return;
-    void load(compareItems[0].hash, compareItems[0].type);
-    void load(compareItems[1].hash, compareItems[1].type);
+    void load(compareItems[0].hash, compareItems[0].type, true);
+    void load(compareItems[1].hash, compareItems[1].type, true);
   });
 </script>
 

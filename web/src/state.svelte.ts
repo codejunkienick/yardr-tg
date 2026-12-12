@@ -30,6 +30,7 @@ const eventBackoffMinMs = 1_000;
 const eventBackoffMaxMs = 30_000;
 const eventHealthyMs = 5_000;
 const eventDebounceMs = 350;
+const eventMaxWaitMs = 1_500;
 
 // Chat/crew/mail chatter that never alters Mini App parcel or line projections.
 const ignoredEventKinds = new Set([
@@ -84,6 +85,8 @@ export class MiniState {
   #reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   #homeRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   #detailRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+  #homeRefreshDeadline = 0;
+  #detailRefreshDeadline = 0;
   #eventsBackoff = eventBackoffMinMs;
   #eventsExpired = false;
   #homeStale = false;
@@ -235,8 +238,10 @@ export class MiniState {
   #clearRefreshTimers() {
     clearTimeout(this.#homeRefreshTimer);
     this.#homeRefreshTimer = undefined;
+    this.#homeRefreshDeadline = 0;
     clearTimeout(this.#detailRefreshTimer);
     this.#detailRefreshTimer = undefined;
+    this.#detailRefreshDeadline = 0;
   }
 
   async #streamLoop(ctrl: AbortController) {
@@ -309,25 +314,44 @@ export class MiniState {
   }
 
   #scheduleHomeRefresh() {
+    this.#homeStale = true;
+    const now = Date.now();
+    if (!this.#homeRefreshDeadline) {
+      this.#homeRefreshDeadline = now + eventMaxWaitMs;
+    }
+    const delay = Math.max(
+      0,
+      Math.min(eventDebounceMs, this.#homeRefreshDeadline - now),
+    );
     clearTimeout(this.#homeRefreshTimer);
     this.#homeRefreshTimer = setTimeout(() => {
       this.#homeRefreshTimer = undefined;
+      this.#homeRefreshDeadline = 0;
       if (!this.#stopped && !document.hidden && !this.detailID) {
         void this.loadHome();
       }
-    }, eventDebounceMs);
+    }, delay);
   }
 
   #scheduleDetailRefresh() {
     const id = this.detailID;
     if (!id) return;
+    const now = Date.now();
+    if (!this.#detailRefreshDeadline) {
+      this.#detailRefreshDeadline = now + eventMaxWaitMs;
+    }
+    const delay = Math.max(
+      0,
+      Math.min(eventDebounceMs, this.#detailRefreshDeadline - now),
+    );
     clearTimeout(this.#detailRefreshTimer);
     this.#detailRefreshTimer = setTimeout(() => {
       this.#detailRefreshTimer = undefined;
+      this.#detailRefreshDeadline = 0;
       if (!this.#stopped && !document.hidden && this.detailID === id) {
         void this.#loadDetail(id, true);
       }
-    }, eventDebounceMs);
+    }, delay);
   }
 
   goBack = () => {
@@ -336,6 +360,7 @@ export class MiniState {
     } else if (this.detailID) {
       clearTimeout(this.#detailRefreshTimer);
       this.#detailRefreshTimer = undefined;
+      this.#detailRefreshDeadline = 0;
       this.#detailRequest?.abort();
       this.detailID = "";
       this.detail = undefined;
@@ -372,6 +397,7 @@ export class MiniState {
   loadHome = async () => {
     clearTimeout(this.#homeRefreshTimer);
     this.#homeRefreshTimer = undefined;
+    this.#homeRefreshDeadline = 0;
     this.#homeStale = false;
     this.#homeRequest?.abort();
     const request = new AbortController();
@@ -408,8 +434,15 @@ export class MiniState {
   // Loads a bead's detail. A refresh of the open bead keeps the shown detail
   // when the request fails; opening another bead starts from a blank one.
   async #loadDetail(id: string, refresh: boolean) {
+    if (this.#homeRefreshTimer) {
+      clearTimeout(this.#homeRefreshTimer);
+      this.#homeRefreshTimer = undefined;
+      this.#homeRefreshDeadline = 0;
+      this.#homeStale = true;
+    }
     clearTimeout(this.#detailRefreshTimer);
     this.#detailRefreshTimer = undefined;
+    this.#detailRefreshDeadline = 0;
     this.#detailRequest?.abort();
     const request = new AbortController();
     this.#detailRequest = request;
@@ -472,7 +505,7 @@ export class MiniState {
 
   runToastAction = () => {
     const action = this.toastAction;
-    if (!action) return;
+    if (!action || this.writing) return;
     this.toast = "";
     this.toastAction = undefined;
     clearTimeout(this.#toastTimer);

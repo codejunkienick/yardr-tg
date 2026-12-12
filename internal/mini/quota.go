@@ -12,7 +12,7 @@ import (
 type quotaSummary struct {
 	Provider  string     `json:"provider"`
 	Label     string     `json:"label"`
-	UsedPct   float64    `json:"used_pct"`
+	UsedPct   *float64   `json:"used_pct,omitempty"`
 	TargetPct *float64   `json:"target_pct,omitempty"`
 	ResetsAt  *time.Time `json:"resets_at,omitempty"`
 	BurnedBy  []string   `json:"burned_by,omitempty"`
@@ -37,12 +37,12 @@ func buildQuota(limits *yard.Limits) []quotaSummary {
 			return
 		}
 		burned := cleanStrings(p.BurnedBy)
+		pWindow := strings.TrimSpace(p.Window)
 		if p.Limits == nil || len(p.Limits.Windows) == 0 {
 			if len(burned) > 0 {
 				out = append(out, quotaSummary{
 					Provider: name,
-					Label:    strings.TrimSpace(p.Window),
-					UsedPct:  100,
+					Label:    pWindow,
 					ResetsAt: p.ResetsAt,
 					BurnedBy: burned,
 				})
@@ -51,24 +51,27 @@ func buildQuota(limits *yard.Limits) []quotaSummary {
 		}
 		start := len(out)
 		matchedBurn := false
+		soleWindow := len(p.Limits.Windows) == 1
 		for _, w := range p.Limits.Windows {
 			if w.UsedPercent == nil || math.IsNaN(*w.UsedPercent) || math.IsInf(*w.UsedPercent, 0) {
 				continue
 			}
+			label := strings.TrimSpace(w.Label)
+			matchesWindow := pWindow != "" && strings.EqualFold(label, pWindow)
 			resets := w.ResetsAt
-			if resets == nil {
+			if resets == nil && p.ResetsAt != nil && (matchesWindow || (pWindow == "" && soleWindow)) {
 				resets = p.ResetsAt
 			}
 			used := clampPct(*w.UsedPercent)
 			row := quotaSummary{
 				Provider:  name,
-				Label:     strings.TrimSpace(w.Label),
-				UsedPct:   used,
+				Label:     label,
+				UsedPct:   &used,
 				TargetPct: clampPctPtr(w.TargetPercent),
 				ResetsAt:  resets,
 				Exhausted: used >= 100,
 			}
-			if p.Window != "" && strings.EqualFold(row.Label, strings.TrimSpace(p.Window)) {
+			if matchesWindow {
 				row.Exhausted = true
 				if len(burned) > 0 {
 					row.BurnedBy = burned
@@ -81,8 +84,7 @@ func buildQuota(limits *yard.Limits) []quotaSummary {
 			if len(out) == start {
 				out = append(out, quotaSummary{
 					Provider: name,
-					Label:    strings.TrimSpace(p.Window),
-					UsedPct:  100,
+					Label:    pWindow,
 					ResetsAt: p.ResetsAt,
 					BurnedBy: burned,
 				})

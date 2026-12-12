@@ -34,6 +34,10 @@ func (s *Server) resolveLiveSession(w http.ResponseWriter, r *http.Request, id, 
 		return yard.Session{}, false
 	}
 	sessions, err := s.yard.ListSessions(r.Context(), yard.SessionFilter{Bead: id, Running: true})
+	if errors.Is(err, yard.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "no live session")
+		return yard.Session{}, false
+	}
 	if err != nil {
 		s.log.Warn("mini: "+op+" sessions read failed", "bead", id, "err", err)
 		writeError(w, http.StatusServiceUnavailable, "yard unavailable")

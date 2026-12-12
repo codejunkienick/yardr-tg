@@ -26,6 +26,7 @@
   let request: AbortController | undefined;
   let confirmTimer: ReturnType<typeof setTimeout> | undefined;
   let statusTimer: ReturnType<typeof setTimeout> | undefined;
+  let destroyed = false;
   const meta = $derived([screen?.model, screen?.session].filter(Boolean).join(" · "));
 
   function clearConfirm() {
@@ -40,6 +41,7 @@
     };
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
+      destroyed = true;
       document.removeEventListener("visibilitychange", onVisibility);
       request?.abort();
       clearTimeout(confirmTimer);
@@ -126,14 +128,16 @@
     onToggle();
     try {
       await interruptSession(bead);
+      if (destroyed) return;
       interruptStatus = tr("mini.peek_interrupted");
       clearTimeout(statusTimer);
       statusTimer = setTimeout(() => {
         interruptStatus = "";
         statusTimer = undefined;
       }, 3000);
-      void fetchScreen(true);
+      if (open && !hidden) void fetchScreen(true);
     } catch (err) {
+      if (destroyed) return;
       if (err instanceof RequestError && err.status === 404) {
         live = false;
         failed = true;

@@ -18,7 +18,7 @@ type Tone = "idle" | "run" | "wait" | "fault";
 export interface QuotaSummary {
   provider: string;
   label: string;
-  used_pct: number;
+  used_pct?: number;
   target_pct?: number;
   resets_at?: string;
   burned_by?: string[];
@@ -47,6 +47,7 @@ export interface LineBead {
 
 export interface LineStage {
   stage: string;
+  flow?: string;
   group?: string;
   limit?: number;
   taken?: number;
@@ -398,10 +399,12 @@ export function miniAPI(initData: string) {
 }
 
 export function quotaTone(q: QuotaSummary): "fault" | "wait" | "idle" {
-  if (q.exhausted || q.used_pct >= 100) return "fault";
+  if (q.exhausted || (q.used_pct !== undefined && q.used_pct >= 100))
+    return "fault";
   if (
-    (q.target_pct !== undefined && q.used_pct >= q.target_pct - 5) ||
-    q.used_pct >= 80
+    q.used_pct !== undefined &&
+    ((q.target_pct !== undefined && q.used_pct >= q.target_pct - 5) ||
+      q.used_pct >= 80)
   ) {
     return "wait";
   }

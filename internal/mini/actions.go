@@ -330,6 +330,9 @@ func (s *Server) beadChangesResolved(ctx context.Context, id string, links []yar
 		return result
 	}
 	result.HeadSHA = strings.ToLower(strings.TrimSpace(headOut))
+	if result.HeadSHA == "" {
+		return result
+	}
 	var (
 		stat    string
 		statErr error
@@ -343,12 +346,12 @@ func (s *Server) beadChangesResolved(ctx context.Context, id string, links []yar
 	go func() {
 		defer wg.Done()
 		stat, statErr = gitOutput(gitCtx, depot.Path, "diff", "--stat", "--no-color", "--no-ext-diff", "--no-textconv",
-			"--end-of-options", depot.Base+"..."+ref)
+			"--end-of-options", depot.Base+"..."+result.HeadSHA)
 	}()
 	go func() {
 		defer wg.Done()
 		logOut, logErr = gitOutput(gitCtx, depot.Path, "log", "--format=%h%x09%s", "-n", "10",
-			"--end-of-options", depot.Base+".."+ref)
+			"--end-of-options", depot.Base+".."+result.HeadSHA)
 	}()
 	base := forgeURL(s.cfg.Mini.ForgeBaseURL)
 	needOrigin := result.ForgeURL == "" && base == nil

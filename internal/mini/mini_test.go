@@ -393,22 +393,23 @@ func TestMiniLines(t *testing.T) {
 		})
 	}
 	for _, w := range []struct {
-		depot, stage, group string
-		open, limit, taken  int
-		hasLimit            bool
-		badges              []string
-		human               bool
+		depot, stage, flow, group string
+		open, limit, taken        int
+		hasLimit                  bool
+		badges                    []string
+		human                     bool
 	}{
-		{"yardr-tg", "build", "g1", 3, 2, 2, true, []string{"paused", "waits", "your_turn"}, true},
-		{"yardr-tg", "polish", "g0", 1, 0, 0, true, []string{"paused"}, false},
-		{"yardr-tg", "triage", "", 1, 0, 0, false, []string{"unrouted"}, false},
-		{"yardr-tg", "merged", "", 1, 0, 0, false, nil, false},
-		{"city", "ship", "g2", 1, 1, 0, true, nil, false},
-		{"city", "crew", "hands", 1, 0, 0, false, nil, false},
+		{"yardr-tg", "build", "main", "g1", 2, 2, 2, true, []string{"waits", "your_turn"}, false},
+		{"yardr-tg", "build", "side", "g1", 1, 0, 0, true, []string{"paused"}, true},
+		{"yardr-tg", "polish", "", "g0", 1, 0, 0, true, []string{"paused"}, false},
+		{"yardr-tg", "triage", "", "", 1, 0, 0, false, []string{"unrouted"}, false},
+		{"yardr-tg", "merged", "", "", 1, 0, 0, false, nil, false},
+		{"city", "ship", "", "g2", 1, 1, 0, true, nil, false},
+		{"city", "crew", "", "hands", 1, 0, 0, false, nil, false},
 	} {
-		t.Run("stage/"+w.depot+"/"+w.stage, func(t *testing.T) {
+		t.Run("stage/"+w.depot+"/"+w.stage+"/"+w.flow, func(t *testing.T) {
 			for _, s := range byDepot[w.depot].Stages {
-				if s.Stage == w.stage {
+				if s.Stage == w.stage && s.Flow == w.flow {
 					limitOK := (s.Limit != nil) == w.hasLimit && (!w.hasLimit || (*s.Limit == w.limit && s.Taken != nil && *s.Taken == w.taken))
 					if s.Open != w.open || s.Human != w.human || s.Group != w.group || !limitOK || !slices.Equal(s.Badges, w.badges) || len(s.Beads) != w.open {
 						t.Fatalf("stage=%+v", s)
@@ -921,6 +922,10 @@ func TestMiniScreen(t *testing.T) {
 	y.Result("ListSessions", []yard.Session{{ID: "s1", Bead: "yt-other"}, {ID: "s2", Bead: "yt-run", Stopped: true}})
 	if y.Len() != beforeY || req("POST", "/mini/api/beads/yt-run/interrupt", hdr).Code != 404 || len(y.Called("InterruptSession")) != 0 {
 		t.Fatalf("interrupt guard: yard=%d calls=%+v", y.Len(), y.Called("InterruptSession"))
+	}
+	y.Refuse("ListSessions", "not-found")
+	if req("GET", "/mini/api/beads/yt-gone/screen", hdr).Code != 404 || req("POST", "/mini/api/beads/yt-gone/interrupt", hdr).Code != 404 {
+		t.Fatalf("not-found ListSessions did not 404")
 	}
 	y.Result("ListSessions", live)
 	y.Refuse("InterruptSession", "not-found")

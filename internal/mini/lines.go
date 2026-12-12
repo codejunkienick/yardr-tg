@@ -25,6 +25,7 @@ type lineBead struct {
 
 type lineStage struct {
 	Stage  string     `json:"stage"`
+	Flow   string     `json:"flow,omitempty"`
 	Group  string     `json:"group,omitempty"`
 	Limit  *int       `json:"limit,omitempty"`
 	Taken  *int       `json:"taken,omitempty"`
@@ -32,6 +33,27 @@ type lineStage struct {
 	Open   int        `json:"open"`
 	Badges []string   `json:"badges,omitempty"`
 	Beads  []lineBead `json:"beads"`
+}
+
+type stageRouteKey struct {
+	stage    string
+	group    string
+	human    bool
+	hasLimit bool
+	limit    int
+	hasTaken bool
+	taken    int
+}
+
+func makeStageRouteKey(st yard.FlowsStage) stageRouteKey {
+	k := stageRouteKey{stage: st.Stage, group: st.Group, human: st.Human}
+	if st.Limit != nil {
+		k.hasLimit, k.limit = true, *st.Limit
+	}
+	if st.Taken != nil {
+		k.hasTaken, k.taken = true, *st.Taken
+	}
+	return k
 }
 
 type lineBacklog struct {
@@ -73,8 +95,10 @@ func buildLines(board *yard.FlowsBoard, asksByBead map[string]yard.Card) []depot
 		seenGroup := map[string]bool{}
 		seenBead := map[string]bool{}
 		badgeSet := map[string]bool{}
-		stageByName := map[string]int{}
-		stageSets := map[string]map[string]bool{}
+		stageByRoute := map[stageRouteKey]int{}
+		stageSets := map[stageRouteKey]map[string]bool{}
+		stageFlows := []string{}
+		stageNameCount := map[string]int{}
 		landings := map[string]lineLanding{}
 		take := func(b yard.FlowBead) (lineBead, bool) {
 			if b.Bead == "" || seenBead[b.Bead] {
@@ -151,32 +175,32 @@ func buildLines(board *yard.FlowsBoard, asksByBead map[string]yard.Card) []depot
 					continue
 				}
 				stage.Open = len(stage.Beads)
-				if idx, dup := stageByName[st.Stage]; dup {
+				routeKey := makeStageRouteKey(st)
+				if idx, dup := stageByRoute[routeKey]; dup {
 					cur := &line.Stages[idx]
-					cur.Human = cur.Human || stage.Human
-					if cur.Group == "" && stage.Group != "" {
-						cur.Group = stage.Group
-					}
-					if cur.Limit == nil && stage.Limit != nil {
-						cur.Limit = stage.Limit
-						cur.Taken = stage.Taken
-					}
 					cur.Beads = append(cur.Beads, stage.Beads...)
 					cur.Open = len(cur.Beads)
 					for badge := range set {
-						stageSets[st.Stage][badge] = true
+						stageSets[routeKey][badge] = true
 						badgeSet[badge] = true
 					}
-					cur.Badges = orderedBadges(stageSets[st.Stage])
+					cur.Badges = orderedBadges(stageSets[routeKey])
 					continue
 				}
 				stage.Badges = orderedBadges(set)
-				stageByName[st.Stage] = len(line.Stages)
-				stageSets[st.Stage] = set
+				stageByRoute[routeKey] = len(line.Stages)
+				stageSets[routeKey] = set
+				stageFlows = append(stageFlows, f.Name)
+				stageNameCount[st.Stage]++
 				for _, badge := range stage.Badges {
 					badgeSet[badge] = true
 				}
 				line.Stages = append(line.Stages, stage)
+			}
+		}
+		for i := range line.Stages {
+			if stageNameCount[line.Stages[i].Stage] > 1 {
+				line.Stages[i].Flow = stageFlows[i]
 			}
 		}
 		line.Backlog.Count = len(line.Backlog.Beads)

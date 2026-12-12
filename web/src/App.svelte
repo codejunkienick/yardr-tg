@@ -102,7 +102,7 @@
       <div class="toast" class:toast-with-action={!!s.toastAction} role="status">
         <span>{s.toast}</span>
         {#if s.toastAction}
-          <button type="button" class="toast-action" onclick={s.runToastAction}>
+          <button type="button" class="toast-action" disabled={s.writing} onclick={s.runToastAction}>
             {s.toastAction.label}
           </button>
         {/if}
@@ -271,6 +271,8 @@
     cursor: pointer;
     flex-shrink: 0;
   }
+
+  .toast-action:disabled { opacity: 0.6; cursor: default; }
 
   /* Bottom tab bar */
   .tabbar {

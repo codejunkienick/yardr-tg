@@ -75,5 +75,12 @@ describe("quota tone and auto-expand", () => {
       ]),
       true,
     );
+    const unmeasured = {
+      provider: "grok",
+      label: "daily",
+      burned_by: ["reviewers"],
+    };
+    assert.equal(api.quotaTone(unmeasured), "idle");
+    assert.equal(api.quotaShouldAutoExpand([unmeasured]), true);
   });
 });

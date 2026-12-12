@@ -35,9 +35,10 @@ function jsonResponse(body, status = 200) {
   });
 }
 
-function sseResponse(signal) {
+function sseResponse(signal, onStart) {
   const stream = new ReadableStream({
     start(controller) {
+      onStart?.(controller);
       controller.enqueue(encoder.encode(": ok\n\n"));
       signal?.addEventListener(
         "abort",
@@ -54,6 +55,59 @@ function sseResponse(signal) {
     status: 200,
     headers: { "Content-Type": "text/event-stream; charset=utf-8" },
   });
+}
+
+function createMiniFetch({
+  asks = () => 0,
+  detailAsks = () => 0,
+  onHome,
+  onDetail,
+  onEvents = (init) => sseResponse(init.signal),
+} = {}) {
+  return async (url, init = {}) => {
+    const path = String(url);
+    if (path.endsWith("/bootstrap")) {
+      return jsonResponse({
+        ok: true,
+        lang: "en",
+        strings: {},
+        yard: "test",
+        bot_username: "",
+      });
+    }
+    if (path.endsWith("/home")) {
+      onHome?.();
+      const count = asks();
+      return jsonResponse({
+        yard: "test",
+        counts: {
+          in_transit: 1,
+          moving: 0,
+          your_turn: count,
+          held: 0,
+          blocking_asks: count,
+        },
+        parcels: [],
+      });
+    }
+    if (path.endsWith("/beads/b1")) {
+      onDetail?.();
+      return jsonResponse({
+        id: "b1",
+        title: "Bead 1",
+        state: "run",
+        asks: Array.from({ length: detailAsks() }, (_, i) => ({
+          card_id: `c${i + 1}`,
+          ask: i + 1,
+        })),
+        stops: [],
+      });
+    }
+    if (path.endsWith("/events")) {
+      return onEvents(init);
+    }
+    throw new Error(`unexpected request: ${path}`);
+  };
 }
 
 async function waitFor(predicate, timeoutMs = 1_500) {
@@ -90,45 +144,16 @@ describe("MiniState SSE catch-up", () => {
     let detailCalls = 0;
     let eventCalls = 0;
 
-    globalThis.fetch = async (url, init = {}) => {
-      const path = String(url);
-      if (path.endsWith("/bootstrap")) {
-        return jsonResponse({
-          ok: true,
-          lang: "en",
-          strings: {},
-          yard: "test",
-          bot_username: "",
-        });
-      }
-      if (path.endsWith("/home")) {
+    globalThis.fetch = createMiniFetch({
+      asks: () => asks,
+      detailAsks: () => detailAsks,
+      onHome: () => {
         homeCalls++;
-        return jsonResponse({
-          yard: "test",
-          counts: {
-            in_transit: 1,
-            moving: 0,
-            your_turn: asks,
-            held: 0,
-            blocking_asks: asks,
-          },
-          parcels: [],
-        });
-      }
-      if (path.endsWith("/beads/b1")) {
+      },
+      onDetail: () => {
         detailCalls++;
-        return jsonResponse({
-          id: "b1",
-          title: "Bead 1",
-          state: "run",
-          asks: Array.from({ length: detailAsks }, (_, i) => ({
-            card_id: `c${i + 1}`,
-            ask: i + 1,
-          })),
-          stops: [],
-        });
-      }
-      if (path.endsWith("/events")) {
+      },
+      onEvents: async (init) => {
         eventCalls++;
         // Ask arrives after snapshot read but before SSE registration completes.
         if (eventCalls === 1) {
@@ -149,9 +174,8 @@ describe("MiniState SSE catch-up", () => {
         }
         if (init.signal?.aborted) throw new Error("aborted");
         return sseResponse(init.signal);
-      }
-      throw new Error(`unexpected request: ${path}`);
-    };
+      },
+    });
 
     const state = new MiniState();
     const stop = state.run();
@@ -187,36 +211,13 @@ describe("MiniState SSE catch-up", () => {
     let asks = 1;
     let eventCalls = 0;
 
-    globalThis.fetch = async (url) => {
-      const path = String(url);
-      if (path.endsWith("/bootstrap")) {
-        return jsonResponse({
-          ok: true,
-          lang: "en",
-          strings: {},
-          yard: "test",
-          bot_username: "",
-        });
-      }
-      if (path.endsWith("/home")) {
-        return jsonResponse({
-          yard: "test",
-          counts: {
-            in_transit: 1,
-            moving: 0,
-            your_turn: asks,
-            held: 0,
-            blocking_asks: asks,
-          },
-          parcels: [],
-        });
-      }
-      if (path.endsWith("/events")) {
+    globalThis.fetch = createMiniFetch({
+      asks: () => asks,
+      onEvents: () => {
         eventCalls++;
         return jsonResponse({ error: "events unavailable" }, 503);
-      }
-      throw new Error(`unexpected request: ${path}`);
-    };
+      },
+    });
 
     const state = new MiniState();
     const stop = state.run();
@@ -235,6 +236,84 @@ describe("MiniState SSE catch-up", () => {
         () => state.home?.counts?.your_turn === 3 && eventCalls === 2,
       );
       assert.equal(state.homeIssue, undefined);
+    } finally {
+      stop();
+    }
+  });
+
+  test("retains toast undo while writing and runs once write finishes", () => {
+    const state = new MiniState();
+    let ran = 0;
+    state.showToast(
+      "Held",
+      {
+        label: "Undo",
+        run: () => {
+          ran++;
+        },
+      },
+      5_000,
+    );
+    state.writing = true;
+    state.runToastAction();
+    assert.equal(ran, 0);
+    assert.equal(state.toast, "Held");
+    assert.equal(state.toastAction?.label, "Undo");
+
+    state.writing = false;
+    state.runToastAction();
+    assert.equal(ran, 1);
+    assert.equal(state.toast, "");
+    assert.equal(state.toastAction, undefined);
+  });
+
+  test("retains home staleness across detail open during debounce and bounds burst wait", async () => {
+    globalThis.document.hidden = false;
+    let homeCalls = 0;
+    let sseController;
+
+    globalThis.fetch = createMiniFetch({
+      onHome: () => {
+        homeCalls++;
+      },
+      onEvents: (init) =>
+        sseResponse(init.signal, (controller) => {
+          sseController = controller;
+        }),
+    });
+
+    const state = new MiniState();
+    const stop = state.run();
+    try {
+      await waitFor(() => homeCalls === 2 && Boolean(sseController));
+
+      // Event schedules home debounce, then user enters detail before 350ms elapses.
+      sseController.enqueue(
+        encoder.encode('data: {"seq":1,"kind":"bead_updated","bead":"b1"}\n\n'),
+      );
+      await sleep(50);
+      await state.openDetail("b1");
+      await sleep(400);
+      assert.equal(homeCalls, 2);
+
+      // Returning home must still refresh because home staleness was retained.
+      state.goBack();
+      await waitFor(() => homeCalls === 3);
+
+      // Sustained burst every 150ms must still flush within max-wait (1500ms).
+      let seq = 2;
+      const burst = setInterval(() => {
+        sseController.enqueue(
+          encoder.encode(
+            `data: {"seq":${seq++},"kind":"bead_updated","bead":"b2"}\n\n`,
+          ),
+        );
+      }, 150);
+      try {
+        await waitFor(() => homeCalls >= 4, 2_200);
+      } finally {
+        clearInterval(burst);
+      }
     } finally {
       stop();
     }

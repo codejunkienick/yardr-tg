@@ -92,15 +92,17 @@
       <div class="empty-card" role="status">{tr("mini.loading")}</div>
     {/if}
   {:else if !items.length}
-    <div class="empty-card" role="status">
-      {tr(
-        filter === "your_turn"
-          ? home.moves_unavailable
-            ? "mini.your_turn_partial_empty"
-            : "mini.no_answers_needed"
-          : "mini.empty",
-      )}
-    </div>
+    {#if !(filter === "your_turn" && error)}
+      <div class="empty-card" role="status">
+        {tr(
+          filter === "your_turn"
+            ? home.moves_unavailable
+              ? "mini.your_turn_partial_empty"
+              : "mini.no_answers_needed"
+            : "mini.empty",
+        )}
+      </div>
+    {/if}
   {:else}
     {#each items as parcel (parcel.id)}
       {@const st = status(parcel, now, lang)}

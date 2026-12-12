@@ -32,8 +32,15 @@
   );
   const quotaHot = $derived(hotQuotaCount > 0);
   const quotaExpanded = $derived(quotaManual ?? quotaShouldAutoExpand(quota));
+  const hasMeasuredQuota = $derived(
+    quota.some((q) => q.used_pct !== undefined),
+  );
   const maxQuotaPct = $derived(
-    quota.reduce((max, q) => Math.max(max, Math.round(q.used_pct)), 0),
+    quota.reduce(
+      (max, q) =>
+        q.used_pct === undefined ? max : Math.max(max, Math.round(q.used_pct)),
+      0,
+    ),
   );
 
   function badgeText(badge: LineBadge): string {
@@ -94,7 +101,7 @@
           onclick={() => { quotaManual = !quotaExpanded; }}>
           <span class="quota-title">{tr("mini.quota_title")}</span>
           <span class="quota-summary" class:quota-warn={quotaHot}>
-            {#if hotQuotaCount > 0}{hotQuotaCount}/{quota.length} · {/if}{maxQuotaPct}%
+            {#if hotQuotaCount > 0}{hotQuotaCount}/{quota.length} · {/if}{hasMeasuredQuota ? `${maxQuotaPct}%` : "—"}
           </span>
           <span class="quota-chev" aria-hidden="true">{quotaExpanded ? "▾" : "▸"}</span>
         </button>
@@ -109,20 +116,22 @@
                   <span
                     class="quota-pct"
                     class:pct-wait={tone === "wait"}
-                    class:pct-fault={tone === "fault"}>{Math.round(q.used_pct)}%</span>
+                    class:pct-fault={tone === "fault"}>{q.used_pct !== undefined ? `${Math.round(q.used_pct)}%` : "—"}</span>
                 </div>
-                <div class="quota-track" aria-hidden="true">
-                  <div
-                    class="quota-fill"
-                    class:fill-wait={tone === "wait"}
-                    class:fill-fault={tone === "fault"}
-                    style={`width:${Math.min(100, Math.max(0, q.used_pct))}%`}></div>
-                  {#if q.target_pct !== undefined}
+                {#if q.used_pct !== undefined}
+                  <div class="quota-track" aria-hidden="true">
                     <div
-                      class="quota-target"
-                      style={`left:${Math.min(100, Math.max(0, q.target_pct))}%`}></div>
-                  {/if}
-                </div>
+                      class="quota-fill"
+                      class:fill-wait={tone === "wait"}
+                      class:fill-fault={tone === "fault"}
+                      style={`width:${Math.min(100, Math.max(0, q.used_pct))}%`}></div>
+                    {#if q.target_pct !== undefined}
+                      <div
+                        class="quota-target"
+                        style={`left:${Math.min(100, Math.max(0, q.target_pct))}%`}></div>
+                    {/if}
+                  </div>
+                {/if}
                 {#if resetText || q.target_pct !== undefined || q.burned_by?.length}
                   <div class="quota-sub">
                     {#if q.target_pct !== undefined}
@@ -165,10 +174,10 @@
             <div class="badges">{@render badges(line.badges, false)}</div>
           {/if}
 
-          {#each line.stages ?? [] as stage (stage.stage)}
+          {#each line.stages ?? [] as stage, i (`${stage.stage}:${stage.flow ?? ""}:${stage.group ?? ""}:${i}`)}
             <div class="stage" class:manual={stage.human}>
               <div class="stage-head">
-                <span class="stage-name">{stage.stage}</span>
+                <span class="stage-name">{stage.stage}{#if stage.flow}<span class="stage-flow"> · {stage.flow}</span>{/if}</span>
                 <span class="stage-open">{stage.open}</span>
                 {#if stage.group || stage.limit !== undefined}
                   <span
@@ -429,6 +438,11 @@
   .stage-name {
     font-size: 12.5px;
     font-weight: 560;
+  }
+
+  .stage-flow {
+    color: var(--muted);
+    font-weight: 500;
   }
 
   .stage-open {

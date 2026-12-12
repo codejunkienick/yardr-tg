@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { type Detail, defaultCountdown, type Move, type Screen, type Translate } from "./api";
+  import { type BeadAsk, type Detail, defaultCountdown, type Move, type Screen, type Translate } from "./api";
   import BeadActions from "./BeadActions.svelte";
   import MediaGallery from "./MediaGallery.svelte";
   import StatusDot from "./StatusDot.svelte";
@@ -104,13 +104,13 @@
     const gate = detail.gate;
     if (!gate) return undefined;
     const sha = gate.sha.slice(0, 7);
+    if (!gate.exact_head) {
+      return { kind: "stale" as const, glyph: "!", label: tr("mini.gate_stale", { sha }), line: gate.line };
+    }
     if (gate.status === "fail") {
       return { kind: "fail" as const, glyph: "✕", label: tr("mini.gate_fail", { sha }), line: gate.line };
     }
-    if (gate.exact_head) {
-      return { kind: "pass" as const, glyph: "✓", label: tr("mini.gate_pass", { sha }), line: gate.line };
-    }
-    return { kind: "stale" as const, glyph: "!", label: tr("mini.gate_stale", { sha }), line: gate.line };
+    return { kind: "pass" as const, glyph: "✓", label: tr("mini.gate_pass", { sha }), line: gate.line };
   });
   const outboundLinks = $derived.by(() => {
     const items: { url: string; label: string }[] = [];
@@ -131,6 +131,43 @@
   ));
 </script>
 
+{#snippet askPreview(item: BeadAsk)}
+  {#if item.weighty}
+    <div class="ask-weighty">
+      <div class="ask-weighty-title">⚠ {tr("mini.ask_weighty_notice")}</div>
+      {#if item.weight_lines?.length}
+        <ul class="ask-weight-lines">
+          {#each item.weight_lines as line, i (`${i}:${line}`)}
+            <li>{line}</li>
+          {/each}
+        </ul>
+      {/if}
+    </div>
+  {/if}
+  {#if item.options?.length}
+    <div class="ask-options-head">{tr("mini.ask_options")}</div>
+    <ol class="ask-options">
+      {#each item.options as opt (opt.number)}
+        <li class:recommended={opt.recommended}>
+          <div class="ask-opt-row">
+            <span class="ask-opt-num">{opt.number}.</span>
+            <span class="ask-opt-label">{opt.label}</span>
+            {#if opt.recommended}
+              <span class="ask-rec-pill">{tr("mini.ask_recommended")}</span>
+            {/if}
+          </div>
+          {#if opt.consequence}
+            <div class="ask-opt-consequence">{opt.consequence}</div>
+          {/if}
+        </li>
+      {/each}
+    </ol>
+  {/if}
+  {#if item.why}
+    <div class="ask-why">{tr("mini.ask_why", { why: item.why })}</div>
+  {/if}
+{/snippet}
+
 <div class="detail-head" class:attention-wait={detail.state === "wait"} class:attention-fault={detail.state === "fault"}>
   <div class="detail-meta"><StatusDot tone={detail.state} />{meta}</div>
   <h2>{detail.title || detail.id}</h2>
@@ -141,40 +178,7 @@
       <div class="ask-banner-body">
         <div class="ask-banner-meta">{[tr("mini.ask_label", { n: item.ask }), item.asker].filter(Boolean).join(" · ")}</div>
         {#if item.question}<div class="ask-question">{item.question}</div>{/if}
-        {#if item.weighty}
-          <div class="ask-weighty">
-            <div class="ask-weighty-title">⚠ {tr("mini.ask_weighty_notice")}</div>
-            {#if item.weight_lines?.length}
-              <ul class="ask-weight-lines">
-                {#each item.weight_lines as line, i (`${i}:${line}`)}
-                  <li>{line}</li>
-                {/each}
-              </ul>
-            {/if}
-          </div>
-        {/if}
-        {#if item.options?.length}
-          <div class="ask-options-head">{tr("mini.ask_options")}</div>
-          <ol class="ask-options">
-            {#each item.options as opt (opt.number)}
-              <li class:recommended={opt.recommended}>
-                <div class="ask-opt-row">
-                  <span class="ask-opt-num">{opt.number}.</span>
-                  <span class="ask-opt-label">{opt.label}</span>
-                  {#if opt.recommended}
-                    <span class="ask-rec-pill">{tr("mini.ask_recommended")}</span>
-                  {/if}
-                </div>
-                {#if opt.consequence}
-                  <div class="ask-opt-consequence">{opt.consequence}</div>
-                {/if}
-              </li>
-            {/each}
-          </ol>
-        {/if}
-        {#if item.why}
-          <div class="ask-why">{tr("mini.ask_why", { why: item.why })}</div>
-        {/if}
+        {@render askPreview(item)}
       </div>
       <button type="button" class="ask-open-btn" disabled={openingAsk} onclick={() => openAsk(item.card_id)}>
         {tr(openingCardID === item.card_id ? "mini.opening_ask" : "mini.open_ask")}
@@ -209,13 +213,18 @@
 
 {#each defaults as item (item.card_id)}
   {@const countdown = item.default_at ? defaultCountdown(item.default_at, now, lang) : ""}
-  <div class="quiet-ask">
-    <div>
+  {@const pendingDefault = !item.answered_at && !!item.default_at}
+  {@const rich = pendingDefault && !!(item.options?.length || item.why || item.weighty)}
+  <div class="quiet-ask" class:quiet-ask-rich={rich} class:ask-banner-weighty={rich && item.weighty}>
+    <div class="quiet-ask-body">
       <span class="quiet-tag">{tr(item.answered_at ? "mini.taken_default" : "mini.will_default")}{countdown ? ` · ${countdown}` : ""}</span>
       {#if item.question}<div class="quiet-question">{item.question}</div>{/if}
+      {#if pendingDefault}
+        {@render askPreview(item)}
+      {/if}
     </div>
     <button type="button" class="outline-action" disabled={openingAsk} onclick={() => openAsk(item.card_id)}>
-      {tr(item.answered_at ? "mini.change_default" : "mini.open_ask")}
+      {tr(openingCardID === item.card_id ? "mini.opening_ask" : item.answered_at ? "mini.change_default" : "mini.open_ask")}
     </button>
   </div>
 {/each}
@@ -483,6 +492,16 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+    overflow-wrap: anywhere;
+  }
+
+  .quiet-ask-rich {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .quiet-ask-body {
+    min-width: 0;
     overflow-wrap: anywhere;
   }
 
