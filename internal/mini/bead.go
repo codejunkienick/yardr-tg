@@ -82,14 +82,25 @@ type beadDetailResponse struct {
 	Media    []mediaItem    `json:"media"`
 }
 
+type askOptionItem struct {
+	Number      int    `json:"number"`
+	Label       string `json:"label"`
+	Consequence string `json:"consequence,omitempty"`
+	Recommended bool   `json:"recommended,omitempty"`
+}
+
 type beadAskItem struct {
-	DefaultAt  *time.Time `json:"default_at,omitempty"`
-	AnsweredAt *time.Time `json:"answered_at,omitempty"`
-	CardID     string     `json:"card_id"`
-	Ask        uint64     `json:"ask"`
-	Asker      string     `json:"asker,omitempty"`
-	Question   string     `json:"question,omitempty"`
-	Since      time.Time  `json:"since"`
+	DefaultAt   *time.Time      `json:"default_at,omitempty"`
+	AnsweredAt  *time.Time      `json:"answered_at,omitempty"`
+	CardID      string          `json:"card_id"`
+	Ask         uint64          `json:"ask"`
+	Asker       string          `json:"asker,omitempty"`
+	Question    string          `json:"question,omitempty"`
+	Options     []askOptionItem `json:"options,omitempty"`
+	Why         string          `json:"why,omitempty"`
+	Weighty     bool            `json:"weighty,omitempty"`
+	WeightLines []string        `json:"weight_lines,omitempty"`
+	Since       time.Time       `json:"since"`
 }
 
 func (s *Server) handleBead(w http.ResponseWriter, r *http.Request, id string) {
@@ -328,11 +339,25 @@ func (s *Server) beadAsks(beadID string, view *yard.BeadView, open bool, now tim
 			continue
 		}
 		item := beadAskItem{
-			CardID:   cards.AskCardID(beadID, a.Ask),
-			Ask:      a.Ask,
-			Asker:    a.Asker,
-			Question: a.Question,
-			Since:    a.Since,
+			CardID:      cards.AskCardID(beadID, a.Ask),
+			Ask:         a.Ask,
+			Asker:       a.Asker,
+			Question:    a.Question,
+			Why:         strings.TrimSpace(a.Why),
+			Weighty:     len(a.Weight) > 0,
+			WeightLines: safeWeightLines(a.Weight),
+			Since:       a.Since,
+		}
+		if len(a.Options) > 0 {
+			item.Options = make([]askOptionItem, 0, len(a.Options))
+			for i, o := range a.Options {
+				item.Options = append(item.Options, askOptionItem{
+					Number:      i + 1,
+					Label:       o.Label,
+					Consequence: o.Consequence,
+					Recommended: a.Recommend == i+1,
+				})
+			}
 		}
 		switch {
 		case recent:
@@ -358,6 +383,31 @@ func (s *Server) beadAsks(beadID string, view *yard.BeadView, open bool, now tim
 		return cmp.Compare(a.Ask, b.Ask)
 	})
 	return asks
+}
+
+// weightClassSummaries mirrors yardr's WithoutWeightWords: class-level
+// descriptions without per-card particulars that may echo raw general-run
+// argv, proposed settings values, setup accounts, or secret env names
+// (including weights inherited by option asks from follow-on commands).
+var weightClassSummaries = map[string]string{
+	"credential": "gives a credential or an address to the yard",
+	"as-user":    "lets calls or words count as a person's",
+	"outside":    "lets the yard change something outside it",
+	"code":       "brings a program the yard will run",
+	"trust":      "widens who the yard listens to",
+	"reads":      "widens what a standing grant of read reaches",
+}
+
+func safeWeightLines(ws []yard.AskWeight) []string {
+	var lines []string
+	for _, w := range ws {
+		summary, ok := weightClassSummaries[strings.ToLower(strings.TrimSpace(w.Class))]
+		if !ok || slices.Contains(lines, summary) {
+			continue
+		}
+		lines = append(lines, summary)
+	}
+	return lines
 }
 
 func askRank(a beadAskItem) int {

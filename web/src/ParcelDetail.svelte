@@ -33,10 +33,45 @@
   <h2>{detail.title || detail.id}</h2>
 
   {#each openAsks as item (item.card_id)}
-    <div class="ask-banner">
+    {@const rich = !!(item.options?.length || item.why || item.weighty)}
+    <div class="ask-banner" class:ask-banner-rich={rich} class:ask-banner-weighty={item.weighty}>
       <div class="ask-banner-body">
         <div class="ask-banner-meta">{[tr("mini.ask_label", { n: item.ask }), item.asker].filter(Boolean).join(" · ")}</div>
-        {#if item.question}<div>{item.question}</div>{/if}
+        {#if item.question}<div class="ask-question">{item.question}</div>{/if}
+        {#if item.weighty}
+          <div class="ask-weighty">
+            <div class="ask-weighty-title">⚠ {tr("mini.ask_weighty_notice")}</div>
+            {#if item.weight_lines?.length}
+              <ul class="ask-weight-lines">
+                {#each item.weight_lines as line, i (`${i}:${line}`)}
+                  <li>{line}</li>
+                {/each}
+              </ul>
+            {/if}
+          </div>
+        {/if}
+        {#if item.options?.length}
+          <div class="ask-options-head">{tr("mini.ask_options")}</div>
+          <ol class="ask-options">
+            {#each item.options as opt (opt.number)}
+              <li class:recommended={opt.recommended}>
+                <div class="ask-opt-row">
+                  <span class="ask-opt-num">{opt.number}.</span>
+                  <span class="ask-opt-label">{opt.label}</span>
+                  {#if opt.recommended}
+                    <span class="ask-rec-pill">{tr("mini.ask_recommended")}</span>
+                  {/if}
+                </div>
+                {#if opt.consequence}
+                  <div class="ask-opt-consequence">{opt.consequence}</div>
+                {/if}
+              </li>
+            {/each}
+          </ol>
+        {/if}
+        {#if item.why}
+          <div class="ask-why">{tr("mini.ask_why", { why: item.why })}</div>
+        {/if}
       </div>
       <button type="button" class="ask-open-btn" disabled={openingAsk} onclick={() => openAsk(item.card_id)}>
         {tr(openingCardID === item.card_id ? "mini.opening_ask" : "mini.open_ask")}
@@ -137,14 +172,124 @@
     gap: 8px;
   }
 
+  .ask-banner-rich {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .ask-banner-weighty {
+    border-color: rgba(229, 103, 90, 0.5);
+  }
+
   .ask-banner-body {
     min-width: 0;
     overflow-wrap: anywhere;
   }
 
+  .ask-question {
+    font-weight: 550;
+  }
+
+  .ask-weighty {
+    margin-top: 7px;
+    padding: 7px 8px;
+    border-radius: 7px;
+    border: 1px solid rgba(229, 103, 90, 0.45);
+    background: rgba(229, 103, 90, 0.12);
+    color: var(--fault-text);
+  }
+
+  .ask-weighty-title {
+    font-weight: 600;
+    font-size: 11.5px;
+  }
+
+  .ask-weight-lines {
+    margin: 4px 0 0;
+    padding-left: 16px;
+    font-size: 11.5px;
+    color: var(--text);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .ask-options-head {
+    margin-top: 8px;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--text-2);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+
+  .ask-options {
+    list-style: none;
+    margin: 4px 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .ask-options li {
+    padding: 6px 8px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+  }
+
+  .ask-options li.recommended {
+    border-color: rgba(211, 96, 47, 0.45);
+    background: var(--surface-2);
+  }
+
+  .ask-opt-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 5px;
+  }
+
+  .ask-opt-num {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-2);
+    flex-shrink: 0;
+  }
+
+  .ask-opt-label {
+    font-weight: 580;
+    color: var(--text);
+  }
+
+  .ask-rec-pill {
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid rgba(211, 96, 47, 0.5);
+    background: rgba(211, 96, 47, 0.16);
+    color: var(--wait-text);
+  }
+
+  .ask-opt-consequence {
+    margin-top: 2px;
+    font-size: 11.5px;
+    color: var(--text-2);
+  }
+
+  .ask-why {
+    margin-top: 6px;
+    font-size: 11.5px;
+    color: var(--text-2);
+  }
+
   .ask-open-btn {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     min-height: 42px;
     padding: 8px 11px;
     border: 1px solid rgba(211, 96, 47, 0.55);

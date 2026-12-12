@@ -93,11 +93,22 @@ export interface Move {
   terminal?: boolean;
 }
 
+export interface AskOption {
+  number: number;
+  label: string;
+  consequence?: string;
+  recommended?: boolean;
+}
+
 export interface BeadAsk {
   card_id: string;
   ask: number;
   asker?: string;
   question?: string;
+  options?: AskOption[];
+  why?: string;
+  weighty?: boolean;
+  weight_lines?: string[];
   default_at?: string;
   answered_at?: string;
 }

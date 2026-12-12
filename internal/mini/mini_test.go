@@ -468,6 +468,7 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 	}))
 	defer local.Close()
 
+	concealed := true
 	y := testutil.NewYard(t)
 	y.Result("Bead", yard.BeadView{
 		ID: "yt-loop", Title: "Fix parser", Stage: "review", Moves: moves,
@@ -475,9 +476,24 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 			{Ask: 41, To: "alice", Asker: "reviewer", Question: "Alice only?", State: yard.CardOpen, Since: t1},
 			{Ask: 43, To: "nick", Asker: "reviewer", Question: "Put aside?", State: "put aside", Since: t2},
 			{Ask: 44, To: "nick", Asker: "other-bot", Question: "Filtered?", State: yard.CardOpen, Since: t2},
-			{Ask: 47, To: "nick", Asker: "reviewer", Question: "Auto?", State: yard.CardOpen, Since: t1, Default: []int{1}, DefaultAt: &t3},
+			{Ask: 47, To: "nick", Asker: "reviewer", Question: "Auto?", State: yard.CardOpen, Since: t1, Default: []int{1}, DefaultAt: &t3,
+				Options: []yard.AskOption{{Label: "Keep"}}, Weight: []yard.AskWeight{{Class: "code", Line: "brings a program the yard will run: follow-on-argv-secret"}}},
 			{Ask: 46, To: "nick", Asker: "reviewer", Question: "Second?", State: yard.CardOpen, Since: t3.Add(time.Minute)},
-			{Ask: 42, To: "nick", Asker: "reviewer", Question: "Ship it?", State: yard.CardOpen, Since: t3},
+			{Ask: 42, To: "nick", Asker: "reviewer", Question: "Ship it?", State: yard.CardOpen, Since: t3,
+				Options:   []yard.AskOption{{Label: "SQLite", Consequence: "one file", Kind: "choice"}, {Label: "Postgres", Consequence: "a server"}},
+				Recommend: 1, Why: "fewer moving parts",
+				Weight: []yard.AskWeight{
+					{Class: "outside", Line: "lets the yard change something outside it: pushes to origin"},
+					{Class: "code", Line: "brings a program the yard will run: a yardr command no card fits, shown whole and unchecked: cmd run-argv-secret"},
+					{Class: "trust", Line: "widens who the yard listens to: the soonest the yard may answer an ask with its default: secret-setting-val"},
+					{Class: "credential", Line: "gives a credential or an address to the yard: env SECRET_API_KEY --account acct-secret"},
+					{Class: "credential", Line: "gives a credential or an address to the yard: duplicate-secret"},
+					{Class: "unknown", Line: "unknown-weight-secret"},
+				},
+				Secret:    &yard.SecretAsked{Source: "env", Env: []string{"SECRET_API_KEY"}, LoginPaste: "raw-paste-token", Line: "secret-line"},
+				Concealed: &concealed, Given: []string{"given-secret-val"},
+				Run:   &yard.RunAsked{Argv: []string{"cmd", "run-argv-secret"}, Command: "cmd"},
+				Setup: &yard.SetupAsked{Pack: "setup-pack-secret", Account: []string{"acct-secret"}}},
 			{Ask: 45, To: "nick", Asker: "reviewer", State: "answered", ByDefault: true, AnsweredAt: &t3},
 		},
 	})
@@ -543,8 +559,17 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 			if !got.CanRelease || got.Revision != bead.Revision || len(got.Moves) != 1 || !got.Moves[0].NoteRequired {
 				t.Fatalf("actions=%+v revision=%s", got.beadActions, got.Revision)
 			}
-			if body := w.Body.String(); strings.Contains(body, "secret-setting-val") || strings.Contains(body, "run settings?") {
-				t.Fatalf("structured ask/answer note leaked: %s", body)
+			wantOpts := []askOptionItem{{Number: 1, Label: "SQLite", Consequence: "one file", Recommended: true}, {Number: 2, Label: "Postgres", Consequence: "a server"}}
+			wantWeights := []string{"lets the yard change something outside it", "brings a program the yard will run", "widens who the yard listens to", "gives a credential or an address to the yard"}
+			if !slices.Equal(got.Asks[0].Options, wantOpts) || got.Asks[0].Why != "fewer moving parts" ||
+				!got.Asks[0].Weighty || !slices.Equal(got.Asks[0].WeightLines, wantWeights) || got.Asks[1].Weighty ||
+				!got.Asks[2].Weighty || !slices.Equal(got.Asks[2].WeightLines, []string{"brings a program the yard will run"}) {
+				t.Fatalf("ask projection=%+v follow=%+v", got.Asks[0], got.Asks[2])
+			}
+			for _, leaked := range []string{"secret-setting-val", "run settings?", "SECRET_API_KEY", "raw-paste-token", "given-secret-val", "run-argv-secret", "setup-pack-secret", "acct-secret", "follow-on-argv-secret", "duplicate-secret", "unknown-weight-secret"} {
+				if strings.Contains(w.Body.String(), leaked) {
+					t.Fatalf("sensitive field %q leaked", leaked)
+				}
 			}
 			if tc.m == 0 && !strings.Contains(w.Body.String(), "fix edge case") {
 				t.Fatalf("plain note missing: %s", w.Body.String())
