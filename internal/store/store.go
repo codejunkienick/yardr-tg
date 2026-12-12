@@ -398,7 +398,7 @@ func (s *Store) OutboundConversation(ctx context.Context, messageID string) (str
 		return conv, ok, err
 	}
 	ok, err = found(s.db.QueryRowContext(ctx, `SELECT conversation_id FROM deliveries
-		WHERE status = 'sent' AND conversation_id != '' AND ',' || receipt || ',' LIKE '%,' || ? || ',%' ORDER BY updated_at DESC LIMIT 1`, messageID).Scan(&conv))
+		WHERE status = 'sent' AND conversation_id != '' AND instr(',' || receipt || ',', ',' || ? || ',') > 0 ORDER BY updated_at DESC LIMIT 1`, messageID).Scan(&conv))
 	return conv, ok, err
 }
 

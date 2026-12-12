@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"yardr-tg/internal/media"
+	"yardr-tg/internal/relay"
 	"yardr-tg/internal/tg"
 	"yardr-tg/internal/yard"
 )
@@ -68,7 +69,12 @@ func (s *Server) apiRich(ctx context.Context, req request, keyHeader string) (an
 	if topic, _ := req.str("topic"); topic == "" && (req["conversation"] == nil || req["conversation"] == "") && tid > 0 {
 		req["conversation"] = yard.Conversation(s.cfg.Bot.ChatID, tid)
 	}
-	rt, err := s.route(ctx, req)
+	var rt relay.Route
+	if replaceID > 0 {
+		rt, err = s.replaceRoute(ctx, req, "", replaceID)
+	} else {
+		rt, err = s.route(ctx, req)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -89,6 +95,8 @@ func (s *Server) apiRich(ctx context.Context, req request, keyHeader string) (an
 		p.ReplyMarkup = o.keyboard
 	}
 	if replaceID > 0 {
+		unlock := s.relay.LockMessageEdit(replaceID)
+		defer unlock()
 		e, err := s.bot.EditMessageRichMessage(ctx, tg.EditMessageRichMessageParams{
 			ChatID: p.ChatID, MessageID: replaceID, RichMessage: raw, ReplyMarkup: p.ReplyMarkup})
 		r := telegramReceipt(err)

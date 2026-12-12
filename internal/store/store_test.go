@@ -70,7 +70,7 @@ func TestOpenWALPragmasAndSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	s2.db.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&versions)
-	if versions != SchemaVersion() || SchemaVersion() != 9 {
+	if versions != SchemaVersion() || SchemaVersion() != 10 {
 		t.Fatalf("schema_migrations rows after reopen %d", versions)
 	}
 	// A newer schema than this binary knows is refused.
@@ -503,27 +503,27 @@ func TestRunGC(t *testing.T) {
 	s.ReserveDelivery(ctx, "touched", "fp", now.Add(-40*day))
 	s.FinishDelivery(ctx, "touched", DeliverySent, "", now.Add(-day))
 
-	put := func(mid int64, closedAgo time.Duration) {
+	for mid, ago := range map[int64]time.Duration{1: 15 * day, 2: 13 * day, 3: 0} {
 		s.PutCard(ctx, Card{MessageID: mid, CardID: fmt.Sprint("card", mid), Kind: "decision", ConversationID: "c"}, now.Add(-100*day))
-		if closedAgo > 0 {
-			s.CloseCard(ctx, fmt.Sprint("card", mid), now.Add(-closedAgo))
+		if ago > 0 {
+			s.CloseCard(ctx, fmt.Sprint("card", mid), now.Add(-ago))
 		}
 	}
-	put(1, 15*day) // pruned
-	put(2, 13*day) // kept
-	put(3, 0)      // open for 100 days: kept
 
 	s.MarkLanded(ctx, 10, "c", now.Add(-8*day)) // pruned
 	s.MarkLanded(ctx, 11, "c", now.Add(-6*day)) // kept
 	s.MarkLanded(ctx, 12, "c", now.Add(-9*day))
 	s.AdvanceReadState(ctx, 12, ReadRead, now.Add(-time.Hour)) // touched recently: kept
-
+	s.AddChecklist(ctx, Checklist{MessageID: 20, ConversationID: "c", Title: "old"}, "old", now.Add(-31*day))
+	s.AddChecklist(ctx, Checklist{MessageID: 21, ConversationID: "c", Title: "new"}, "new", now.Add(-day))
 	r, err := s.RunGC(ctx, now)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || r != (GCResult{Deliveries: 1, Cards: 1, ReadStates: 1, Checklists: 1}) {
+		t.Fatalf("gc %+v %v", r, err)
 	}
-	if r != (GCResult{Deliveries: 1, Cards: 1, ReadStates: 1}) {
-		t.Fatalf("gc %+v", r)
+	if _, e20 := s.Checklist(ctx, 20); !errors.Is(e20, ErrNotFound) {
+		t.Fatalf("old checklist: %v", e20)
+	} else if _, e21 := s.Checklist(ctx, 21); e21 != nil {
+		t.Fatalf("new checklist: %v", e21)
 	}
 	for key, want := range map[string]bool{"old": false, "edge": true, "new": true, "touched": true} {
 		if _, ok, _ := s.Delivery(ctx, key); ok != want {
@@ -542,6 +542,13 @@ func TestRunGC(t *testing.T) {
 	}
 	if r, _ := s.RunGC(ctx, now); r != (GCResult{}) {
 		t.Fatalf("second gc %+v", r)
+	}
+	s.ReserveDeliveryIn(ctx, "wild", "fp", "42:topic:7", now)
+	s.FinishDelivery(ctx, "wild", DeliverySent, "101,102", now)
+	for id, want := range map[string]bool{"102": true, "%": false, "_": false, "1_1": false, "1%2": false} {
+		if c, ok, err := s.OutboundConversation(ctx, id); err != nil || ok != want || (want && c != "42:topic:7") {
+			t.Fatalf("OutboundConversation(%q) = %q %v %v", id, c, ok, err)
+		}
 	}
 }
 

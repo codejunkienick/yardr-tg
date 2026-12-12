@@ -134,8 +134,8 @@ func (s *Server) apiSend(ctx context.Context, req request, keyHeader string) (an
 
 // replaceRoute establishes the target conversation for a replace_message_id
 // edit and refuses a conflicting or unverifiable route before dispatch.
-// An existing non-failed delivery preserves its receipt and fingerprint checks
-// across message-log eviction.
+// When key is non-empty, an existing non-failed delivery preserves its receipt
+// and fingerprint checks across message-log eviction.
 func (s *Server) replaceRoute(ctx context.Context, req request, key string, replaceID int64) (relay.Route, error) {
 	topic, err := req.str("topic")
 	if err != nil {
@@ -149,9 +149,13 @@ func (s *Server) replaceRoute(ctx context.Context, req request, key string, repl
 	if err != nil {
 		return relay.Route{}, err
 	}
-	saved, hasSaved, err := s.st.Delivery(ctx, key)
-	if err != nil {
-		return relay.Route{}, err
+	var saved store.Delivery
+	var hasSaved bool
+	if key != "" {
+		saved, hasSaved, err = s.st.Delivery(ctx, key)
+		if err != nil {
+			return relay.Route{}, err
+		}
 	}
 	liveSaved := hasSaved && saved.Status != store.DeliveryFailed
 	if topic == "" && conv == "" {

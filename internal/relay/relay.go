@@ -219,25 +219,32 @@ func (r *Relay) LastPollOK() time.Time {
 // daily GC run beside it.
 func (r *Relay) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	if r.sub != nil {
-		defer r.sub.Close()
+	var bg sync.WaitGroup
+	start := func(fn func()) {
+		bg.Add(1)
+		go func() {
+			defer bg.Done()
+			fn()
+		}()
 	}
-	r.aware.Start(ctx)
-	go r.aware.runTyping(ctx)
-	go r.reads.run(ctx)
-	go r.status.run(ctx)
-	go r.gcLoop(ctx)
+	defer func() {
+		cancel()
+		r.aware.Stop()
+		if r.sub != nil {
+			r.sub.Close()
+		}
+		bg.Wait()
+	}()
+	r.aware.Start(ctx, &bg)
+	start(func() { r.aware.runTyping(ctx) })
+	start(func() { r.reads.run(ctx) })
+	start(func() { r.status.run(ctx) })
+	start(func() { r.gcLoop(ctx) })
 	offset, err := r.startOffset(ctx)
 	if err != nil {
 		return fmt.Errorf("relay: read cursor: %w", err)
 	}
-	checklistsDone := make(chan struct{})
-	go func() {
-		defer close(checklistsDone)
-		r.runChecklists(ctx)
-	}()
-	defer func() { cancel(); <-checklistsDone }()
+	start(func() { r.runChecklists(ctx) })
 	failures := 0
 	for ctx.Err() == nil {
 		ups, err := r.bot.GetUpdates(ctx, tg.GetUpdatesParams{Offset: offset, Timeout: r.poll, AllowedUpdates: AllowedUpdates})
@@ -314,7 +321,7 @@ func (r *Relay) gcLoop(ctx context.Context) {
 			r.log.Warn("relay: store gc", "err", err)
 		} else if err == nil {
 			r.log.Info("relay: store gc", "deliveries", res.Deliveries, "cards", res.Cards, "buttons", res.Buttons,
-				"read_states", res.ReadStates, "carousels", res.Carousels)
+				"read_states", res.ReadStates, "carousels", res.Carousels, "checklists", res.Checklists)
 		}
 		select {
 		case <-ctx.Done():

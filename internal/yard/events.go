@@ -59,6 +59,8 @@ type Stream struct {
 	runCtx     context.Context
 	running    sync.WaitGroup
 	ran        bool
+	stopped    bool
+	commitMu   sync.Mutex
 }
 
 // Subscription is one subscriber of a Stream.
@@ -104,7 +106,7 @@ func (s *Stream) Subscribe(name string, fn Handler) *Subscription {
 	defer s.mu.Unlock()
 	sub.done.Store(s.dispatched)
 	s.subs = append(s.subs, sub)
-	if s.runCtx != nil {
+	if s.runCtx != nil && !s.stopped && s.runCtx.Err() == nil {
 		s.start(sub)
 	}
 	return sub
@@ -175,7 +177,13 @@ func (s *Stream) Run(ctx context.Context) error {
 	}
 	s.ran = true
 	s.mu.Unlock()
-	defer s.running.Wait()
+	defer func() {
+		s.mu.Lock()
+		s.stopped = true
+		s.runCtx = nil
+		s.mu.Unlock()
+		s.running.Wait()
+	}()
 
 	backoff := s.opts.MinBackoff
 	wait := func() bool {
@@ -201,6 +209,10 @@ func (s *Stream) Run(ctx context.Context) error {
 		}
 	}
 	s.mu.Lock()
+	if ctx.Err() != nil {
+		s.mu.Unlock()
+		return nil
+	}
 	s.dispatched, s.persisted, s.runCtx = after, after, ctx
 	for _, sub := range s.subs {
 		sub.done.Store(after)
@@ -330,6 +342,8 @@ func (s *Stream) dispatch(ctx context.Context, e Event) bool {
 
 // commit stores the lowest seq every subscriber has handled, when it rose.
 func (s *Stream) commit() {
+	s.commitMu.Lock()
+	defer s.commitMu.Unlock()
 	s.mu.Lock()
 	low := s.dispatched
 	for _, sub := range s.subs {

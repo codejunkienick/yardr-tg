@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"yardr-tg/internal/config"
@@ -17,16 +16,8 @@ import (
 )
 
 type checklists struct {
-	// Serialize Telegram edits and their store writes for the same message.
-	locks    [32]sync.Mutex
 	debounce time.Duration
 	wake     chan struct{}
-}
-
-func (c *checklists) lock(mid int64) func() {
-	mu := &c.locks[uint64(mid)%uint64(len(c.locks))]
-	mu.Lock()
-	return mu.Unlock
 }
 
 func (c *checklists) changed() {
@@ -69,7 +60,7 @@ func RenderChecklist(c store.Checklist) (body, visible string, keyboard *tg.Inli
 
 // EditChecklist applies an API update to a saved checklist.
 func (r *Relay) EditChecklist(ctx context.Context, mid int64, apply func(*store.Checklist) error) (store.Checklist, error) {
-	unlock := r.checklists.lock(mid)
+	unlock := r.LockMessageEdit(mid)
 	defer unlock()
 	c, err := r.st.Checklist(ctx, mid)
 	if err != nil {
@@ -92,7 +83,7 @@ func (r *Relay) checklistTap(ctx context.Context, q *tg.CallbackQuery) error {
 		return nil
 	}
 	mid := q.Message.MessageID
-	unlock := r.checklists.lock(mid)
+	unlock := r.LockMessageEdit(mid)
 	defer unlock()
 	c, err := r.st.Checklist(ctx, mid)
 	if errors.Is(err, store.ErrNotFound) {
@@ -182,7 +173,7 @@ func (r *Relay) runChecklists(ctx context.Context) {
 }
 
 func (r *Relay) deliverChecklistBatch(ctx context.Context, b store.ChecklistBatch) error {
-	unlock := r.checklists.lock(b.MessageID)
+	unlock := r.LockMessageEdit(b.MessageID)
 	sealed, err := r.st.SealChecklistBatch(ctx, b.ID)
 	unlock()
 	if err != nil || !sealed {

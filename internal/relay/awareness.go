@@ -46,6 +46,7 @@ type Awareness struct {
 
 	mu          sync.Mutex
 	ctx         context.Context
+	bg          *sync.WaitGroup
 	restored    bool
 	threads     map[int64]*threadState
 	crews       map[string]bool
@@ -62,12 +63,21 @@ func newAwareness(r *Relay, y *yard.Client) *Awareness {
 	}
 }
 
-// Start binds the run context and restores persisted open turns once.
-func (a *Awareness) Start(ctx context.Context) {
+// Start binds the run context and WaitGroup, and restores persisted open turns once.
+func (a *Awareness) Start(ctx context.Context, bg *sync.WaitGroup) {
 	a.mu.Lock()
 	a.ctx = ctx
+	a.bg = bg
 	a.mu.Unlock()
 	a.Restore(ctx)
+}
+
+// Stop clears the run context so no new draft streams start during shutdown.
+func (a *Awareness) Stop() {
+	a.mu.Lock()
+	a.ctx = nil
+	a.bg = nil
+	a.mu.Unlock()
 }
 
 // Restore loads persisted open read states into live turn state once,
@@ -598,7 +608,16 @@ func (a *Awareness) syncDraftLocked(thread int64, rotate bool) {
 	}
 	a.lastDraftID = a.lastDraftID%maxDraftID + 1
 	ts.draftID, ts.draftCancel, ts.draftPoke = a.lastDraftID, cancel, make(chan struct{}, 1)
-	go a.r.streamDraft(ctx, thread, ts.draftID, ts.turns[0].crew, ts.draftPoke)
+	id, crew, poke, wg := ts.draftID, ts.turns[0].crew, ts.draftPoke, a.bg
+	if wg != nil {
+		wg.Add(1)
+	}
+	go func() {
+		if wg != nil {
+			defer wg.Done()
+		}
+		a.r.streamDraft(ctx, thread, id, crew, poke)
+	}()
 }
 
 func (a *Awareness) pruneThreadLocked(thread int64) {

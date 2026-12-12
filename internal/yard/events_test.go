@@ -52,7 +52,6 @@ func setCursor(t *testing.T, st *store.Store, v int64) {
 	}
 }
 
-// recorder is a subscriber that keeps the seqs it took.
 type recorder struct {
 	mu   sync.Mutex
 	seqs []uint64
@@ -61,9 +60,8 @@ type recorder struct {
 
 func (r *recorder) take(_ context.Context, e Event) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.seqs = append(r.seqs, e.Seq)
-	r.last = e
+	r.seqs, r.last = append(r.seqs, e.Seq), e
+	r.mu.Unlock()
 }
 
 func (r *recorder) got() []uint64 {
@@ -72,22 +70,20 @@ func (r *recorder) got() []uint64 {
 	return append([]uint64(nil), r.seqs...)
 }
 
-func seqs(from, to int) []uint64 {
-	var out []uint64
+func seqs(from, to int) (out []uint64) {
 	for i := from; i <= to; i++ {
 		out = append(out, uint64(i))
 	}
 	return out
 }
 
-// runStream runs s until the test ends, and returns a stop that waits.
-func runStream(t *testing.T, s *Stream) (stop func()) {
+func runStream(t *testing.T, s *Stream) func() {
 	t.Helper()
 	cx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- s.Run(cx) }()
 	var once sync.Once
-	stop = func() {
+	stop := func() {
 		once.Do(func() {
 			cancel()
 			select {
@@ -324,19 +320,17 @@ func TestStreamBadLineReopensAfterLastGood(t *testing.T) {
 func TestStreamRefusesOtherContentType(t *testing.T) {
 	y, st := testutil.NewYard(t), testutil.OpenStore(t)
 	setCursor(t, st, 0)
-	var mu sync.Mutex
-	n := 0
+	var first sync.Once
 	y.EventsFunc = func(w http.ResponseWriter, r *http.Request, after string) {
-		mu.Lock()
-		n++
-		first := n == 1
-		mu.Unlock()
-		if first {
+		sent := false
+		first.Do(func() {
+			sent = true
 			w.Header().Set("Content-Type", "text/html")
 			fmt.Fprintln(w, ev(1))
-			return
+		})
+		if !sent {
+			serve(w, r, true, ev(2))
 		}
-		serve(w, r, true, ev(2))
 	}
 	s := newStream(t, y, st, 0)
 	var rec recorder
@@ -402,4 +396,19 @@ func TestStreamCloseSubscription(t *testing.T) {
 	if len(gone.got()) != 16 {
 		t.Fatalf("closed subscribers took %v", gone.got())
 	}
+}
+
+func TestStreamLateSubscribeDuringShutdown(t *testing.T) {
+	y, st := testutil.NewYard(t), testutil.OpenStore(t)
+	setCursor(t, st, 0)
+	y.EventsFunc = func(w http.ResponseWriter, r *http.Request, _ string) { serve(w, r, true, ev(1)) }
+	s := newStream(t, y, st, 8)
+	stop := runStream(t, s)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() { s.Subscribe("late", func(context.Context, Event) {}) })
+	}
+	stop()
+	wg.Wait()
+	s.Subscribe("after", func(context.Context, Event) {})
 }

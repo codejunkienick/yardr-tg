@@ -280,6 +280,17 @@ var migrations = []migration{{
 		`ALTER TABLE topics ADD COLUMN on_demand INTEGER NOT NULL DEFAULT 0 CHECK (on_demand IN (0, 1))`,
 		`ALTER TABLE topics ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1))`,
 	},
+}, {
+	version: 10,
+	name:    "checklists updated_at",
+	stmts: []string{
+		`ALTER TABLE checklists ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0`,
+		`CREATE INDEX checklists_updated ON checklists (updated_at)`,
+	},
+	fill: func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE checklists SET updated_at = ? WHERE updated_at = 0`, ms(time.Now()))
+		return err
+	},
 }}
 
 // foldTopic is the key configured topic names match and conflict by.

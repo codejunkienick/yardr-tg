@@ -36,9 +36,9 @@ func (s *Store) AddChecklist(ctx context.Context, c Checklist, key string, now t
 	}
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO checklists
-			(message_id, conversation_id, thread_id, title, tasks, interactive, button_token)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			c.MessageID, c.ConversationID, c.ThreadID, c.Title, string(tasks), c.Interactive, c.ButtonToken)
+			(message_id, conversation_id, thread_id, title, tasks, interactive, button_token, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			c.MessageID, c.ConversationID, c.ThreadID, c.Title, string(tasks), c.Interactive, c.ButtonToken, ms(now))
 		if err != nil {
 			return err
 		}
@@ -69,8 +69,8 @@ func (s *Store) EditChecklist(ctx context.Context, c Checklist, tap *ChecklistTa
 		return err
 	}
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE checklists SET title = ?, tasks = ?, interactive = ?, button_token = ?, last_tap = ?
-			WHERE message_id = ?`, c.Title, string(tasks), c.Interactive, c.ButtonToken, c.LastTap, c.MessageID)
+		_, err := tx.ExecContext(ctx, `UPDATE checklists SET title = ?, tasks = ?, interactive = ?, button_token = ?, last_tap = ?, updated_at = ?
+			WHERE message_id = ?`, c.Title, string(tasks), c.Interactive, c.ButtonToken, c.LastTap, ms(at), c.MessageID)
 		if err != nil || tap == nil {
 			return err
 		}

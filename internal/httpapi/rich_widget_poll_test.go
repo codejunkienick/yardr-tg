@@ -38,6 +38,12 @@ func TestRichReplace(t *testing.T) {
 			t.Fatalf("%s: %d", name, code)
 		}
 	}
+	_ = b.relay.Topics().EnsureConfigured(t.Context())
+	for _, key := range []string{"", "p1"} {
+		if code, _ := b.post(t, "/v1/rich", secret, map[string]any{"rich_message": rich, "replace_message_id": id, "topic": "ops", "key": key}); code != 400 {
+			t.Fatalf("cross-conv replace (key=%q): %d", key, code)
+		}
+	}
 	if n := len(b.called("editMessageText")); n != 2 {
 		t.Fatalf("editMessageText calls = %d", n)
 	}

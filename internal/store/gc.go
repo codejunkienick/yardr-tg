@@ -22,6 +22,7 @@ type GCResult struct {
 	Asks        int64
 	PeerMailOut int64
 	Carousels   int64
+	Checklists  int64
 }
 
 // RunGC prunes, in one transaction, deliveries untouched for DeliveryTTL,
@@ -46,6 +47,7 @@ func (s *Store) RunGC(ctx context.Context, now time.Time) (GCResult, error) {
 			{`DELETE FROM agent_asks WHERE updated_at < ?`, DeliveryTTL, &r.Asks},
 			{`DELETE FROM peer_mail_out WHERE created_at < ?`, DeliveryTTL, &r.PeerMailOut},
 			{`DELETE FROM carousels WHERE updated_at < ?`, DeliveryTTL, &r.Carousels},
+			{`DELETE FROM checklists WHERE updated_at < ?`, DeliveryTTL, &r.Checklists},
 		} {
 			res, err := tx.ExecContext(ctx, step.query, ms(now.Add(-step.ttl)))
 			if err != nil {

@@ -339,3 +339,19 @@ func TestStatusPinSweepsLegacyOnce(t *testing.T) {
 		t.Fatalf("sweep ran %d times", calls)
 	}
 }
+
+func TestRelayRunDrainsBackground(t *testing.T) {
+	tr := newTestRelay(t, true)
+	tr.r.checklists.wake, tr.r.checklists.debounce = make(chan struct{}, 1), time.Second
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- tr.r.Run(ctx) }()
+	testutil.Wait(t, "polling", func() bool { return len(tr.tg.Called("getUpdates")) > 0 })
+	tr.r.aware.Landed(ctx, Route{Conversation: "5:topic:9", Thread: 9, Crew: "c"}, 9, 1, 1, "hi")
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Run: %v", err)
+	} else if err := tr.st.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
