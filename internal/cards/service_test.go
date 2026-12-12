@@ -600,3 +600,41 @@ func TestRunFollowsTheStreamUnderTheCardsLock(t *testing.T) {
 		t.Fatal("pushed the wrong card")
 	}
 }
+
+func TestPublishAtomicBindingReopen(t *testing.T) {
+	h, stage := newHarness(t), stageAskCard()
+	h.y.put(askCard())
+	h.y.put(stage)
+	reopen := func() {
+		h.st.Close()
+		st, err := store.Open(h.ctx(), h.db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { st.Close() })
+		h.st = st
+		if h.s, err = New(h.y.Client(t, "operator"), h.s.bot, st, h.s.opts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testutil.ExecSQL(t, h.db, `CREATE TRIGGER fail_card_bind BEFORE INSERT ON card_buttons BEGIN SELECT RAISE(ABORT, 'bind'); END`)
+	pub, err := h.s.Publish(h.ctx(), PublishRequest{CardID: "ask:yt-1:3", Key: "k-fail"})
+	testutil.ExecSQL(t, h.db, `DROP TRIGGER fail_card_bind`)
+	reopen()
+	_, hasRow, _ := h.st.CardByMessage(h.ctx(), pub.MessageID)
+	d, _, _ := h.st.Delivery(h.ctx(), "k-fail")
+	again, err2 := h.s.Publish(h.ctx(), PublishRequest{CardID: "ask:yt-1:3", Key: "k-fail"})
+	if !errors.Is(err, ErrUnconfirmed) || pub.MessageID == 0 || hasRow || d.Status != store.DeliveryAmbiguous ||
+		!errors.Is(err2, ErrUnconfirmed) || again.Already || len(h.tgf.Called("sendMessage")) != 1 {
+		t.Fatalf("failed bind: pub=%+v err=%v row=%v del=%+v again=%+v err2=%v sends=%d", pub, err, hasRow, d, again, err2, len(h.tgf.Called("sendMessage")))
+	}
+	okPub := h.publish("ask:yt-2:1")
+	reopen()
+	if d, ok, _ := h.st.Delivery(h.ctx(), "cards:"+opening(&stage)+"@42"); !ok || d.Status != store.DeliverySent || d.Receipt != fmt.Sprint(okPub) {
+		t.Fatalf("reopened delivery: %+v %v", d, ok)
+	}
+	h.wantTap(okPub, "1. Yes", "Canonical decision recorded")
+	if acts := h.y.acts(); len(acts) != 1 || acts[0].Action != "pick" || acts[0].Option != 1 || acts[0].Turn == nil || *acts[0].Turn != 1 {
+		t.Fatalf("acts after reopen: %+v", acts)
+	}
+}

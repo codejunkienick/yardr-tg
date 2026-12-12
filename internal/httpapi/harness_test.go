@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -43,7 +44,10 @@ type fakes struct {
 	yardSettings string
 	miniSettings string
 	// log, when set, is the API server's logger (nil: discarded, as before).
-	log *slog.Logger
+	log      *slog.Logger
+	stateDir string
+	now      func() time.Time
+	onStream func(*yard.Stream)
 }
 
 // called is every call of method so far: "hook", "yard.<method>", or a
@@ -88,6 +92,7 @@ type bridge struct {
 	api   *httptest.Server
 	srv   *httpapi.Server
 	done  chan error
+	stop  func()
 }
 
 func start(t *testing.T) *bridge { return startWith(t, `read = "✍"`) }
@@ -121,7 +126,10 @@ func startWith(t *testing.T, reactions string, setup ...func(*fakes)) *bridge {
 	t.Cleanup(hook.Close)
 	home := filepath.Dir(f.y.Socket)
 
-	state := t.TempDir()
+	state := f.stateDir
+	if state == "" {
+		state = t.TempDir()
+	}
 	raw := fmt.Sprintf(`yard = "test"
 state_dir = %[1]q
 token_file = "%[1]s/bot-token"
@@ -177,20 +185,38 @@ crew = "clerk"
 		t.Fatal(err)
 	}
 	api, err := httpapi.New(httpapi.Options{Config: cfg, Secret: secret, Bot: bot, Store: st, Relay: rel, Cards: svc,
-		Yard: yc, Hubs: hub, Log: f.log, SendRetryBackoff: time.Millisecond})
+		Yard: yc, Hubs: hub, Log: f.log, Now: f.now, SendRetryBackoff: time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if f.status {
 		rel.EnableStatusPin(api.PinTopic, api.SweepStatusPins)
 	}
-	if _, err := api.StartMail(ctx, stream); err != nil {
+	mailSub, err := api.StartMail(ctx, stream)
+	if err != nil {
 		t.Fatal(err)
 	}
+	if f.onStream != nil {
+		f.onStream(stream)
+	}
 	b := &bridge{fakes: f, cfg: cfg, st: st, relay: rel, srv: api, api: httptest.NewServer(api.Handler()), done: make(chan error, 1)}
-	go func() { _ = stream.Run(ctx) }()
+	streamDone := make(chan struct{})
+	go func() { defer close(streamDone); _ = stream.Run(ctx) }()
 	go func() { b.done <- rel.Run(ctx) }()
-	t.Cleanup(func() { cancel(); <-b.done; b.api.Close(); st.Close() })
+	var once sync.Once
+	b.stop = func() {
+		once.Do(func() {
+			cancel()
+			<-b.done
+			<-streamDone
+			if mailSub != nil {
+				mailSub.Close()
+			}
+			b.api.Close()
+			st.Close()
+		})
+	}
+	t.Cleanup(b.stop)
 	return b
 }
 

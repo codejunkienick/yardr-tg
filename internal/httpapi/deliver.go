@@ -105,8 +105,12 @@ func (s *Server) deliverThroughLedger(ctx context.Context, ld ledgerDelivery) (r
 	if errors.Is(err, store.ErrFingerprintMismatch) {
 		return receipt{Conversation: conv, Reason: "idempotency_key_conflict", FailureKind: permanent}, true, nil
 	}
-	if err != nil || !reserved {
-		r := ledgerReceipt(d, err)
+	if err != nil {
+		s.log.Warn("httpapi: delivery reservation failed", "method", ld.method, "err", err)
+		return receipt{Conversation: conv, Reason: reasonNotSent, FailureKind: transient}, false, nil
+	}
+	if !reserved {
+		r := ledgerReceipt(d, nil)
 		r.Conversation = conv
 		return r, true, nil
 	}

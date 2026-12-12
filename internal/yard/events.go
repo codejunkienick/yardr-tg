@@ -29,6 +29,11 @@ type CursorStore interface {
 // was handed is then persisted as taken, for it, unless ctx ended by then.
 type Handler func(ctx context.Context, e Event)
 
+// AckHandler takes one event and reports whether its seq may be acknowledged.
+// Returning false holds the stream cursor before e.Seq without blocking other
+// subscribers.
+type AckHandler func(ctx context.Context, e Event) bool
+
 // StreamOptions configure a Stream.
 type StreamOptions struct {
 	// Cursor keeps the seq under store.CursorYardEventSeq.
@@ -56,6 +61,8 @@ type Stream struct {
 	subs       []*Subscription
 	dispatched uint64 // the last seq handed to every subscriber
 	persisted  uint64
+	hasHold    bool
+	hold       uint64 // lowest unacknowledged floor held by a failed subscriber
 	runCtx     context.Context
 	running    sync.WaitGroup
 	ran        bool
@@ -65,14 +72,17 @@ type Stream struct {
 
 // Subscription is one subscriber of a Stream.
 type Subscription struct {
-	s    *Stream
-	name string
-	fn   Handler
-	q    chan Event
-	stop chan struct{}
-	once sync.Once
-	gate sync.Mutex    // orders Close against a call about to start
-	done atomic.Uint64 // the last seq fn returned for
+	s       *Stream
+	name    string
+	fn      AckHandler
+	q       chan Event
+	stop    chan struct{}
+	once    sync.Once
+	gate    sync.Mutex // orders Close against a call about to start
+	closed  bool
+	onClose []func()
+	done    atomic.Uint64 // the last seq fn acknowledged
+	held    atomic.Bool   // true once fn refused acknowledgement
 }
 
 // NewStream is the stream of c's yard.
@@ -101,6 +111,15 @@ func (c *Client) NewStream(opts StreamOptions) (*Stream, error) {
 // Subscribe adds a subscriber, named for the log, that takes every event
 // from the next one on, in seq order, on a goroutine of its own.
 func (s *Stream) Subscribe(name string, fn Handler) *Subscription {
+	return s.SubscribeAck(name, func(ctx context.Context, e Event) bool {
+		fn(ctx, e)
+		return true
+	})
+}
+
+// SubscribeAck is Subscribe whose handler decides whether each event's seq may
+// be acknowledged in the persisted cursor.
+func (s *Stream) SubscribeAck(name string, fn AckHandler) *Subscription {
 	sub := &Subscription{s: s, name: name, fn: fn, q: make(chan Event, s.opts.Queue), stop: make(chan struct{})}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -110,6 +129,19 @@ func (s *Stream) Subscribe(name string, fn Handler) *Subscription {
 		s.start(sub)
 	}
 	return sub
+}
+
+// OnClose registers a cleanup function run when sub closes (or immediately if
+// already closed).
+func (sub *Subscription) OnClose(fn func()) {
+	sub.gate.Lock()
+	if sub.closed {
+		sub.gate.Unlock()
+		fn()
+		return
+	}
+	sub.onClose = append(sub.onClose, fn)
+	sub.gate.Unlock()
 }
 
 // Close removes the subscriber; no handler call starts after it returns.
@@ -123,12 +155,33 @@ func (sub *Subscription) Close() {
 				break
 			}
 		}
+		stopped := s.stopped
 		s.mu.Unlock()
 		sub.gate.Lock()
+		sub.closed = true
 		close(sub.stop)
+		cbs := sub.onClose
+		sub.onClose = nil
 		sub.gate.Unlock()
-		s.commit()
+		for _, fn := range cbs {
+			fn()
+		}
+		if !stopped {
+			s.commit()
+		}
 	})
+}
+
+func (s *Stream) holdAt(sub *Subscription, seq uint64) {
+	if !sub.held.Swap(true) {
+		s.opts.Log.Warn("yard stream: holding cursor for subscriber", "subscriber", sub.name, "seq", seq)
+	}
+	done := sub.done.Load()
+	s.mu.Lock()
+	if !s.hasHold || done < s.hold {
+		s.hasHold, s.hold = true, done
+	}
+	s.mu.Unlock()
 }
 
 // start runs sub's goroutine; s.mu is held.
@@ -154,9 +207,16 @@ func (s *Stream) start(sub *Subscription) {
 				default:
 				}
 				sub.gate.Unlock()
-				sub.fn(ctx, e)
+				ack := sub.fn(ctx, e)
 				if ctx.Err() != nil {
 					return // fn may have given up on e: a restart gives it again
+				}
+				if !ack {
+					s.holdAt(sub, e.Seq)
+					continue
+				}
+				if sub.held.Load() {
+					continue // an earlier event was not acknowledged
 				}
 				sub.done.Store(e.Seq)
 				s.commit()
@@ -346,6 +406,9 @@ func (s *Stream) commit() {
 	defer s.commitMu.Unlock()
 	s.mu.Lock()
 	low := s.dispatched
+	if s.hasHold {
+		low = min(low, s.hold)
+	}
 	for _, sub := range s.subs {
 		low = min(low, sub.done.Load())
 	}

@@ -329,10 +329,14 @@ func (s *Store) AdvancePeerCursor(ctx context.Context, scope, peer string, value
 
 // PutPeerThread records where a peer's mail thread lives in Telegram.
 func (s *Store) PutPeerThread(ctx context.Context, t PeerThread, now time.Time) error {
+	return putPeerThread(ctx, s.db, t, now)
+}
+
+func putPeerThread(ctx context.Context, db execer, t PeerThread, now time.Time) error {
 	if t.Peer == "" || t.Key == "" {
 		return errors.New("store: peer thread needs a peer and a key")
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO peer_mail (scope, peer, key, thread_id, message_id, updated_at)
+	_, err := db.ExecContext(ctx, `INSERT INTO peer_mail (scope, peer, key, thread_id, message_id, updated_at)
 		VALUES ('thread', ?, ?, ?, ?, ?)
 		ON CONFLICT (scope, peer, key) DO UPDATE SET thread_id = excluded.thread_id,
 			message_id = excluded.message_id, updated_at = excluded.updated_at`,

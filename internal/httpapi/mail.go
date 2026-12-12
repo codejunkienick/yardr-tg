@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"yardr-tg/internal/i18n"
@@ -209,12 +210,27 @@ func (s *Server) StartMail(ctx context.Context, stream *yard.Stream) (*yard.Subs
 	for _, crew := range pm.Crew {
 		s.floor(ctx, floors, crew)
 	}
-	return stream.Subscribe("peer mail", func(ctx context.Context, e yard.Event) { s.peerEvent(ctx, e, floors, rt) }), nil
+	wake := make(chan struct{}, 1)
+	wctx, wcancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		s.runPeerMail(wctx, rt, wake)
+	}()
+	sub := stream.SubscribeAck("peer mail", func(ctx context.Context, e yard.Event) bool {
+		return s.peerEvent(ctx, e, floors, wake)
+	})
+	sub.OnClose(func() {
+		wcancel()
+		wg.Wait()
+	})
+	return sub, nil
 }
 
 // floor reads crew's floor into floors: as stored, else the yard's head
-// now, stored; nothing while neither answers.
-func (s *Server) floor(ctx context.Context, floors map[string]int64, crew string) {
+// now, stored; false while neither answers.
+func (s *Server) floor(ctx context.Context, floors map[string]int64, crew string) bool {
 	v, ok, err := s.st.PeerCursor(ctx, store.PeerInbound, crew)
 	if err == nil && !ok {
 		var head uint64
@@ -224,97 +240,219 @@ func (s *Server) floor(ctx context.Context, floors map[string]int64, crew string
 	}
 	if err != nil {
 		s.log.Warn("httpapi: peer mail crew floor not read; read again at its next event", "crew", crew, "err", err)
-		return
+		return false
 	}
 	floors[crew] = v
+	return true
 }
 
-func (s *Server) peerEvent(ctx context.Context, e yard.Event, floors map[string]int64, rt relay.Route) {
+func fileNames(files []yard.BlobRef) []string {
+	if len(files) == 0 {
+		return nil
+	}
+	out := make([]string, len(files))
+	for i, f := range files {
+		out[i] = f.Name
+	}
+	return out
+}
+
+func blobRefs(names []string) []yard.BlobRef {
+	if len(names) == 0 {
+		return nil
+	}
+	out := make([]yard.BlobRef, len(names))
+	for i, n := range names {
+		out[i].Name = n
+	}
+	return out
+}
+
+func (s *Server) peerEvent(ctx context.Context, e yard.Event, floors map[string]int64, wake chan<- struct{}) bool {
 	var d mailData
 	if len(e.Data) == 0 || json.Unmarshal(e.Data, &d) != nil {
-		return
+		return true
 	}
-	listed := func(crew string) bool {
-		if _, ok := floors[crew]; !ok && slices.Contains(s.cfg.Yardr.PeerMail.Crew, crew) {
-			s.floor(ctx, floors, crew)
+	listed := func(crew string) (above, ok bool) {
+		if !slices.Contains(s.cfg.Yardr.PeerMail.Crew, crew) {
+			return false, true
 		}
-		f, ok := floors[crew]
-		return ok && int64(e.Seq) > f
+		if _, seen := floors[crew]; !seen && !s.floor(ctx, floors, crew) {
+			return false, false
+		}
+		return int64(e.Seq) > floors[crew], true
+	}
+	kick := func() {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
 	}
 	switch {
 	case e.Kind == "mail" && d.FromPeer != "" && d.ToPeer == "":
-		if listed(d.To) && !d.ToUser {
-			s.mirror(ctx, rt, e.Seq, d, true, d.To)
+		if d.ToUser {
+			return true
 		}
+		above, ok := listed(d.To)
+		if !ok {
+			return false
+		}
+		if !above {
+			return true
+		}
+		now := s.now()
+		err := s.st.PutPeerMailPending(ctx, store.PeerMailPending{
+			Seq: e.Seq, Incoming: true, Peer: d.FromPeer, Crew: d.To, Remote: d.From,
+			Text: d.Text, Files: fileNames(d.Files), Ready: true, DueAt: now,
+		}, now)
+		if err != nil {
+			s.log.Warn("httpapi: peer mail pending not recorded", "seq", e.Seq, "err", err)
+			return false
+		}
+		kick()
 	case e.Kind == "mail" && d.ToPeer != "":
-		if listed(e.Actor) && d.ID != "" {
-			if err := s.st.PutPeerMailOut(ctx, d.ToPeer, d.ID, int64(e.Seq), s.now()); err != nil {
-				s.log.Warn("httpapi: peer mail out not recorded", "seq", e.Seq, "err", err)
+		if d.ID == "" {
+			return true
+		}
+		above, ok := listed(e.Actor)
+		if !ok {
+			return false
+		}
+		if !above {
+			return true
+		}
+		if err := s.st.PutPeerMailOut(ctx, d.ToPeer, d.ID, int64(e.Seq), s.now()); err != nil {
+			s.log.Warn("httpapi: peer mail out not recorded", "seq", e.Seq, "err", err)
+			return false
+		}
+	case e.Kind == "peer_message_sent" && d.Kind == "mail" && e.Actor == "yard":
+		queued, err := s.st.QueuePeerMailOut(ctx, d.Peer, d.ID, s.now())
+		if err != nil {
+			s.log.Warn("httpapi: peer mail pending not queued", "peer", d.Peer, "err", err)
+			return false
+		}
+		if queued {
+			kick()
+		}
+	case e.Kind == "peer_message_failed" && d.Kind == "mail" && e.Actor == "yard":
+		if err := s.st.DropPeerMailOut(ctx, d.Peer, d.ID); err != nil {
+			s.log.Warn("httpapi: peer mail out not dropped", "peer", d.Peer, "err", err)
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) peerRetryDelay(attempts int) time.Duration {
+	base := s.sendRetryBackoff
+	if base <= 0 {
+		base = time.Second
+	}
+	wait := base
+	for range min(attempts, 5) {
+		wait = min(wait*2, 30*time.Second)
+	}
+	return wait
+}
+
+// runPeerMail drains pending peer letters from SQLite, retrying readbacks and
+// transient Telegram failures under each part's existing ledger key.
+func (s *Server) runPeerMail(ctx context.Context, rt relay.Route, wake <-chan struct{}) {
+	for ctx.Err() == nil {
+		var alarm <-chan time.Time
+		var timer *time.Timer
+		item, ok, err := s.st.NextPeerMailPending(ctx)
+		if err == nil && ok && !item.DueAt.After(s.now()) {
+			if err = s.processPeerMail(ctx, rt, item); err == nil {
+				continue
 			}
 		}
-	case (e.Kind == "peer_message_sent" || e.Kind == "peer_message_failed") && d.Kind == "mail" && e.Actor == "yard":
-		// The row goes once the letter is mirrored or never will be; a read
-		// or send that may yet work keeps it for the event's replay.
-		seq, ok, err := s.st.PeerMailOut(ctx, d.Peer, d.ID)
-		if err != nil || !ok {
+		if ctx.Err() != nil {
 			return
 		}
-		if e.Kind == "peer_message_sent" {
-			evs, err := s.yard.EventsSince(ctx, uint64(seq)-1, 1)
-			var out mailData
-			var ce *yard.CallError
-			switch {
-			case err != nil && !errors.As(err, &ce):
-				s.log.Warn("httpapi: peer mail not mirrored for now: its letter was not read back", "seq", seq, "err", err)
-				return
-			case err != nil || len(evs) != 1 || evs[0].Seq != uint64(seq) || evs[0].Kind != "mail" || json.Unmarshal(evs[0].Data, &out) != nil:
-				s.log.Warn("httpapi: peer mail not mirrored: its letter was not read back", "seq", seq)
-			default:
-				out.FromPeer = d.Peer // the link as it is called now
-				if !s.mirror(ctx, rt, uint64(seq), out, false, evs[0].Actor) {
-					return
-				}
-			}
+		switch {
+		case err != nil:
+			s.log.Warn("httpapi: peer mail pending queue", "err", err)
+			timer = time.NewTimer(s.peerRetryDelay(0))
+		case ok:
+			timer = time.NewTimer(item.DueAt.Sub(s.now()))
 		}
-		if err := s.st.DropPeerMailOut(ctx, d.Peer, d.ID); err != nil {
-			s.log.Warn("httpapi: peer mail out not dropped", "seq", seq, "err", err)
+		if timer != nil {
+			alarm = timer.C
+		}
+		select {
+		case <-ctx.Done():
+		case <-wake:
+		case <-alarm:
+		}
+		if timer != nil {
+			timer.Stop()
 		}
 	}
 }
 
-// mirror sends one peer letter, retrying a send Telegram did not take for
-// a while; the ledger keeps a part from going twice. It is true once the
-// letter is sent or refused for good.
-func (s *Server) mirror(ctx context.Context, rt relay.Route, seq uint64, d mailData, incoming bool, crew string) bool {
-	cat := i18n.MustFor(s.cfg.Language)
-	remote, peer := d.From, d.FromPeer
-	if !incoming {
-		remote = d.To
+func (s *Server) processPeerMail(ctx context.Context, rt relay.Route, item store.PeerMailPending) error {
+	saveCtx := func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	}
-	remote, _, _ = strings.Cut(remote, "@")
-	head := cat.T("peer_mail.outgoing", map[string]any{"crew": crew, "peer": remote + "@" + peer})
-	if incoming {
-		head = cat.T("peer_mail.incoming", map[string]any{"peer": remote + "@" + peer, "crew": crew})
+	reschedule := func(delay time.Duration) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		now := s.now()
+		wait := max(s.peerRetryDelay(item.Attempts), delay)
+		save, cancel := saveCtx()
+		defer cancel()
+		return s.st.ReschedulePeerMailPending(save, item.Seq, item.Attempts+1, now.Add(wait), now)
 	}
-	parts := mailParts(cat, letter{seq: seq, header: head, text: d.Text, files: d.Files})
-	for wait := time.Second; ; wait = min(wait*2, 30*time.Second) {
-		first, r := s.sendParts(ctx, rt, "peermail:", parts, seq)
+	drop := func() error {
+		save, cancel := saveCtx()
+		defer cancel()
+		return s.st.DropPeerMailPending(save, item.Seq)
+	}
+	if !item.Ready {
+		evs, err := s.yard.EventsSince(ctx, item.Seq-1, 1)
+		var out mailData
+		var ce *yard.CallError
 		switch {
-		case r.Delivered:
-			_ = s.st.PutPeerThread(ctx, store.PeerThread{Peer: peer, Key: strconv.FormatUint(seq, 10), ThreadID: rt.Thread,
-				MessageID: first}, s.now())
-			return true
-		case r.FailureKind == permanent:
-			s.log.Error("httpapi: peer mail part refused; letter left", "seq", seq, "reason", r.Reason)
-			return true
-		case wait >= 30*time.Second:
-			s.log.Error("httpapi: peer mail part not sent; letter left", "seq", seq)
-			return false
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case err != nil && !errors.As(err, &ce):
+			s.log.Warn("httpapi: peer mail not mirrored for now: its letter was not read back", "seq", item.Seq, "err", err)
+			return reschedule(0)
+		case err != nil || len(evs) != 1 || evs[0].Seq != item.Seq || evs[0].Kind != "mail" || json.Unmarshal(evs[0].Data, &out) != nil:
+			s.log.Warn("httpapi: peer mail not mirrored: its letter was not read back", "seq", item.Seq)
+			return drop()
 		}
-		select {
-		case <-ctx.Done():
-			return false
-		case <-time.After(wait):
+		item.Crew, item.Remote, item.Text, item.Files, item.Ready = evs[0].Actor, out.To, out.Text, fileNames(out.Files), true
+		save, cancel := saveCtx()
+		if serr := s.st.SavePeerMailPendingBody(save, item.Seq, item.Crew, item.Remote, item.Text, item.Files, s.now()); serr != nil {
+			s.log.Warn("httpapi: peer mail body not cached", "seq", item.Seq, "err", serr)
 		}
+		cancel()
+	}
+	cat := i18n.MustFor(s.cfg.Language)
+	remote, _, _ := strings.Cut(item.Remote, "@")
+	head := cat.T("peer_mail.outgoing", map[string]any{"crew": item.Crew, "peer": remote + "@" + item.Peer})
+	if item.Incoming {
+		head = cat.T("peer_mail.incoming", map[string]any{"peer": remote + "@" + item.Peer, "crew": item.Crew})
+	}
+	parts := mailParts(cat, letter{seq: item.Seq, header: head, text: item.Text, files: blobRefs(item.Files)})
+	first, r := s.sendParts(ctx, rt, "peermail:", parts, item.Seq)
+	switch {
+	case r.Delivered:
+		save, cancel := saveCtx()
+		defer cancel()
+		return s.st.CompletePeerMailPending(save, item.Seq, store.PeerThread{
+			Peer: item.Peer, Key: strconv.FormatUint(item.Seq, 10), ThreadID: rt.Thread, MessageID: first,
+		}, s.now())
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case r.FailureKind == permanent:
+		s.log.Error("httpapi: peer mail part refused; letter left", "seq", item.Seq, "reason", r.Reason)
+		return drop()
+	default:
+		s.log.Warn("httpapi: peer mail part not sent for now; retrying", "seq", item.Seq, "reason", r.Reason)
+		return reschedule(r.retryAfter)
 	}
 }

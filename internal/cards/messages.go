@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"yardr-tg/internal/store"
 	"yardr-tg/internal/tg"
@@ -51,8 +52,9 @@ func (s *Service) read(ctx context.Context, id string) (*yard.Card, error) {
 	return s.yard.GetCard(ctx, id, true, s.opts.TZ)
 }
 
-// send draws and binds c in the chat's thread, optionally retiring older copies.
-func (s *Service) send(ctx context.Context, c *yard.Card, thread int64, silent bool, retired ...int64) (int64, error) {
+// send draws and binds c in the chat's thread, optionally finishing delivery
+// key and retiring older copies in the same bounded transaction.
+func (s *Service) send(ctx context.Context, c *yard.Card, thread int64, silent bool, key string, retired ...int64) (int64, error) {
 	d := s.draw(c, nil)
 	guard := guardOf(c)
 	kb, bs := markup(d.rows, s.opts.ChatID, 0, c.ID, guard, nil)
@@ -60,12 +62,17 @@ func (s *Service) send(ctx context.Context, c *yard.Card, thread int64, silent b
 		ChatID: s.opts.ChatID, MessageThreadID: thread, Text: d.text, ParseMode: tg.ParseModeHTML,
 		LinkPreviewOptions: &tg.LinkPreviewOptions{IsDisabled: true}, DisableNotification: silent, ReplyMarkup: kb,
 	})
+	if err == nil && (m == nil || m.MessageID <= 0) {
+		err = &tg.DeliveryError{Kind: tg.ErrUnconfirmed, Method: "sendMessage", Err: errors.New("result has no message_id")}
+	}
 	if err != nil {
 		return 0, err
 	}
 	bindTo(bs, m.MessageID)
 	row := store.Card{MessageID: m.MessageID, CardID: c.ID, Kind: c.Kind, ConversationID: yard.Conversation(s.opts.ChatID, thread), Guard: guard}
-	if err := s.st.BindCard(ctx, row, bs, s.opts.Now(), retired...); err != nil {
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := s.st.BindCardDelivery(save, key, row, bs, s.opts.Now(), retired...); err != nil {
 		return m.MessageID, fmt.Errorf("cards: bind sent card: %w", err)
 	}
 	for _, id := range retired {

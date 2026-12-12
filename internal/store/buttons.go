@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"time"
 )
 
@@ -34,6 +35,13 @@ func scanButton(row interface{ Scan(...any) error }) (CardButton, error) {
 // BindCard records the card and its buttons and optionally closes retired
 // messages and drops their buttons in the same transaction.
 func (s *Store) BindCard(ctx context.Context, c Card, buttons []CardButton, now time.Time, retired ...int64) error {
+	return s.BindCardDelivery(ctx, "", c, buttons, now, retired...)
+}
+
+// BindCardDelivery records the card and its buttons, optionally closes retired
+// messages and drops their buttons, and completes delivery key as sent (when
+// key is non-empty) in one transaction.
+func (s *Store) BindCardDelivery(ctx context.Context, key string, c Card, buttons []CardButton, now time.Time, retired ...int64) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		for _, id := range retired {
 			if _, err := closeCardMessage(ctx, tx, id, nil, now); err != nil {
@@ -43,7 +51,13 @@ func (s *Store) BindCard(ctx context.Context, c Card, buttons []CardButton, now 
 		if err := putCard(ctx, tx, c, now); err != nil {
 			return err
 		}
-		return putButtons(ctx, tx, c.MessageID, buttons, now)
+		if err := putButtons(ctx, tx, c.MessageID, buttons, now); err != nil {
+			return err
+		}
+		if key != "" {
+			return finishDelivery(ctx, tx, key, DeliverySent, strconv.FormatInt(c.MessageID, 10), now)
+		}
+		return nil
 	})
 }
 

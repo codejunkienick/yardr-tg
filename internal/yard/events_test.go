@@ -412,3 +412,32 @@ func TestStreamLateSubscribeDuringShutdown(t *testing.T) {
 	wg.Wait()
 	s.Subscribe("after", func(context.Context, Event) {})
 }
+
+func TestStreamHoldAckDoesNotStallSiblings(t *testing.T) {
+	y, st := testutil.NewYard(t), testutil.OpenStore(t)
+	setCursor(t, st, 0)
+	y.EventsFunc = func(w http.ResponseWriter, r *http.Request, after string) {
+		a, _ := strconv.Atoi(after)
+		lines := make([]string, 0, 4-a)
+		for i := a + 1; i <= 4; i++ {
+			lines = append(lines, ev(i))
+		}
+		serve(w, r, true, lines...)
+	}
+	s := newStream(t, y, st, 0)
+	var fast, held, replay recorder
+	sub := s.SubscribeAck("hold", func(cx context.Context, e Event) bool { held.take(cx, e); return e.Seq != 2 })
+	s.Subscribe("fast", fast.take)
+	stop := runStream(t, s)
+	testutil.Wait(t, "both saw 4", func() bool { return len(fast.got()) == 4 && len(held.got()) == 4 })
+	testutil.Wait(t, "cursor 1", func() bool { return cursorOf(t, st) == 1 })
+	sub.Close()
+	stop()
+	if v := cursorOf(t, st); v != 1 {
+		t.Fatalf("cursor %d advanced past held seq 2", v)
+	}
+	s2 := newStream(t, y, st, 0)
+	s2.Subscribe("replay", replay.take)
+	runStream(t, s2)
+	testutil.Wait(t, "replayed from 2", func() bool { return slices.Equal(replay.got(), []uint64{2, 3, 4}) })
+}

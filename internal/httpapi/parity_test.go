@@ -16,6 +16,7 @@ import (
 	"yardr-tg/internal/relay"
 	"yardr-tg/internal/store"
 	"yardr-tg/internal/testutil"
+	"yardr-tg/internal/yard"
 )
 
 // tap is a callback query update from the paired user on message mid.
@@ -314,6 +315,101 @@ func TestPeerMailMirror(t *testing.T) {
 	if sent[0].Body["text"] != "Incoming · clerk@north → yardmaster\n<blockquote>Ledger closed.</blockquote>" ||
 		sent[1].Body["text"] != "Outgoing · yardmaster → clerk@north\n<blockquote>Closed?</blockquote>" {
 		t.Fatalf("mirror %v", sent)
+	}
+}
+
+func TestPeerMailDurabilityReopen(t *testing.T) {
+	state := t.TempDir()
+	dbPath := filepath.Join(state, "yardr-tg.sqlite3")
+	var clock atomic.Int64
+	clock.Store(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC).UnixNano())
+	now := func() time.Time { return time.Unix(0, clock.Load()).UTC() }
+	outEv := eventAs(21, "mail", "yardmaster", `{"to":"clerk","to_peer":"north","id":"w2","text":"Closed?"}`)
+	ev25, ev26 := eventAs(25, "mail", "clerk@north", `{"to":"yardmaster","from":"clerk","from_peer":"north","id":"w5","text":"held-mail"}`), eventAs(26, "note", "yard", `{"ok":true}`)
+	var siblingMax atomic.Uint64
+	b1 := startWith(t, "[yardr.peer_mail]\ncrew = [\"yardmaster\"]", func(f *fakes) {
+		f.stateDir, f.now = state, now
+		f.y.Result("Head", "18")
+		f.y.Handle("EventsSince", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) })
+		f.tg.Reply = func(w http.ResponseWriter, c testutil.Call) bool {
+			txt, _ := c.Body["text"].(string)
+			switch {
+			case c.Method == "sendMessage" && strings.Contains(txt, "bbbb"):
+				testutil.JSON(w, 429, map[string]any{"ok": false, "error_code": 429, "description": "rate", "parameters": map[string]any{"retry_after": 15}})
+				return true
+			case c.Method == "sendMessage" && strings.Contains(txt, "ambig"):
+				conn, _, _ := w.(http.Hijacker).Hijack()
+				conn.Close()
+				return true
+			}
+			return false
+		}
+		f.onStream = func(s *yard.Stream) {
+			s.Subscribe("sibling", func(_ context.Context, e yard.Event) { siblingMax.Store(e.Seq) })
+		}
+	})
+	for _, ev := range []string{outEv, eventAs(22, "peer_message_sent", "yard", `{"peer":"north","kind":"mail","id":"w2"}`),
+		eventAs(23, "mail", "clerk@north", fmt.Sprintf(`{"to":"yardmaster","from":"clerk","from_peer":"north","id":"w3","text":%q}`, strings.Repeat("a", 3900)+"\n"+strings.Repeat("b", 500))),
+		eventAs(24, "mail", "clerk@north", `{"to":"yardmaster","from":"clerk","from_peer":"north","id":"w4","text":"ambig"}`)} {
+		b1.y.Events <- ev
+	}
+	del := func(b *bridge, k string) store.Delivery { d, _, _ := b.st.Delivery(t.Context(), k); return d }
+	cur := func(b *bridge) int64 { v, _, _ := b.st.Cursor(t.Context(), store.CursorYardEventSeq); return v }
+	testutil.Wait(t, "run1 state", func() bool {
+		p, ok, _ := b1.st.NextPeerMailPending(t.Context())
+		return cur(b1) == 24 && del(b1, "peermail:23:0").Status == store.DeliverySent && del(b1, "peermail:23:1").Status == store.DeliveryFailed &&
+			del(b1, "peermail:24:0").Status == store.DeliveryAmbiguous && ok && p.Attempts >= 1
+	})
+	p0 := del(b1, "peermail:23:0")
+	testutil.ExecSQL(t, dbPath, `CREATE TRIGGER fail_pm25 BEFORE INSERT ON peer_mail_pending WHEN NEW.seq = 25 BEGIN SELECT RAISE(ABORT, 'disk'); END`)
+	b1.y.Events <- ev25
+	b1.y.Events <- ev26
+	testutil.Wait(t, "sibling unblocked", func() bool { return siblingMax.Load() == 26 })
+	if v := cur(b1); v != 24 {
+		t.Fatalf("cursor advanced past unpersisted seq 25: %d", v)
+	}
+	_ = b1.st.PutPeerMailPending(t.Context(), store.PeerMailPending{Seq: 24, Incoming: true, Peer: "north", Crew: "yardmaster", Remote: "clerk", Text: "ambig", Ready: true, DueAt: now().Add(30 * time.Second)}, now())
+	_ = b1.st.PutPeerMailPending(t.Context(), store.PeerMailPending{Seq: 28, Incoming: true, Peer: "north", Crew: "yardmaster", Remote: "clerk", Text: "conf", Ready: true, DueAt: now().Add(30 * time.Second)}, now())
+	_, _, _ = b1.st.ReserveDeliveryIn(t.Context(), "peermail:28:0", "other", "1001", now())
+	_ = b1.st.FinishDelivery(t.Context(), "peermail:28:0", store.DeliveryFailed, "", now())
+	b1.stop()
+	testutil.ExecSQL(t, dbPath, `DROP TRIGGER fail_pm25; UPDATE deliveries SET status='pending' WHERE key='peermail:24:0'; CREATE TRIGGER fail_res_ins BEFORE INSERT ON deliveries WHEN NEW.key='peermail:21:0' BEGIN SELECT RAISE(ABORT,'busy'); END; CREATE TRIGGER fail_res_upd BEFORE UPDATE ON deliveries WHEN NEW.key='peermail:23:1' BEGIN SELECT RAISE(ABORT,'busy'); END`)
+	clock.Store(now().Add(time.Minute).UnixNano())
+	b2 := startWith(t, "[yardr.peer_mail]\ncrew = [\"yardmaster\"]", func(f *fakes) {
+		f.stateDir, f.now = state, now
+		f.y.Result("EventsSince", "["+outEv+"]")
+		f.y.EventsFunc = func(w http.ResponseWriter, r *http.Request, after string) {
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			if after == "24" {
+				fmt.Fprintf(w, "%s\n%s\n", ev25, ev26)
+				w.(http.Flusher).Flush()
+			}
+			<-r.Context().Done()
+		}
+	})
+	testutil.Wait(t, "pre-send errors rescheduled", func() bool {
+		p, ok, _ := b2.st.NextPeerMailPending(t.Context())
+		return ok && p.DueAt.After(now()) && cur(b2) == 26 && del(b2, "peermail:25:0").Status == store.DeliverySent
+	})
+	if del(b2, "peermail:21:0").Key != "" || del(b2, "peermail:23:1").Status != store.DeliveryFailed || len(b2.called("sendMessage")) != 1 {
+		t.Fatalf("blocked reserve: d21=%+v d23=%+v sent=%d", del(b2, "peermail:21:0"), del(b2, "peermail:23:1"), len(b2.called("sendMessage")))
+	}
+	testutil.ExecSQL(t, dbPath, `DROP TRIGGER fail_res_ins; DROP TRIGGER fail_res_upd`)
+	clock.Store(now().Add(time.Minute).UnixNano())
+	testutil.Wait(t, "recovered after reopen", func() bool {
+		_, hasPending, _ := b2.st.NextPeerMailPending(t.Context())
+		return !hasPending && del(b2, "peermail:21:0").Status == store.DeliverySent && del(b2, "peermail:23:1").Status == store.DeliverySent
+	})
+	sent := b2.called("sendMessage")
+	th, thOK, _ := b2.st.PeerThreadOf(t.Context(), "north", "23")
+	if o := b2.y.OpenedAfter(); len(o) == 0 || o[0] != "24" || len(sent) != 3 || !thOK || strconv.FormatInt(th.MessageID, 10) != p0.Receipt ||
+		del(b2, "peermail:24:0").Status != store.DeliveryPending || del(b2, "peermail:28:0").Status != store.DeliveryFailed {
+		t.Fatalf("reopen after=%v sent=%d th=%+v d24=%+v d28=%+v", o, len(sent), th, del(b2, "peermail:24:0"), del(b2, "peermail:28:0"))
+	}
+	for _, c := range sent {
+		if txt, _ := c.Body["text"].(string); strings.Contains(txt, "aaaa") || strings.Contains(txt, "ambig") || strings.Contains(txt, "conf") {
+			t.Fatalf("resent sent/ambiguous/conflict mail: %q", txt)
+		}
 	}
 }
 

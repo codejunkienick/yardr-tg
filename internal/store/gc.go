@@ -15,14 +15,15 @@ const (
 
 // GCResult counts the rows one RunGC pruned.
 type GCResult struct {
-	Deliveries  int64
-	Cards       int64
-	Buttons     int64
-	ReadStates  int64
-	Asks        int64
-	PeerMailOut int64
-	Carousels   int64
-	Checklists  int64
+	Deliveries      int64
+	Cards           int64
+	Buttons         int64
+	ReadStates      int64
+	Asks            int64
+	PeerMailOut     int64
+	PeerMailPending int64
+	Carousels       int64
+	Checklists      int64
 }
 
 // RunGC prunes, in one transaction, deliveries untouched for DeliveryTTL,
@@ -46,6 +47,7 @@ func (s *Store) RunGC(ctx context.Context, now time.Time) (GCResult, error) {
 			// An agent ask answers taps as long as its send's key is kept.
 			{`DELETE FROM agent_asks WHERE updated_at < ?`, DeliveryTTL, &r.Asks},
 			{`DELETE FROM peer_mail_out WHERE created_at < ?`, DeliveryTTL, &r.PeerMailOut},
+			{`DELETE FROM peer_mail_pending WHERE created_at < ?`, DeliveryTTL, &r.PeerMailPending},
 			{`DELETE FROM carousels WHERE updated_at < ?`, DeliveryTTL, &r.Carousels},
 			{`DELETE FROM checklists WHERE updated_at < ?`, DeliveryTTL, &r.Checklists},
 		} {

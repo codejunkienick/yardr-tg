@@ -14,15 +14,26 @@ import (
 
 var t0 = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
-func open(t *testing.T) (*Store, string) {
+func openAt(t *testing.T, path string) *Store {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "bridge.db")
 	s, err := Open(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	return s, path
+	return s
+}
+
+func open(t *testing.T) (*Store, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "bridge.db")
+	return openAt(t, path), path
+}
+
+func reopen(t *testing.T, s *Store, path string) *Store {
+	t.Helper()
+	s.Close()
+	return openAt(t, path)
 }
 
 func TestOpenWALPragmasAndSchema(t *testing.T) {
@@ -53,7 +64,7 @@ func TestOpenWALPragmasAndSchema(t *testing.T) {
 		tables = append(tables, n)
 	}
 	rows.Close()
-	want := "agent_asks,card_buttons,cards,carousels,checklist_batches,checklists,cursor,deliveries,messages,peer_mail,peer_mail_out,pins,read_states,schema_migrations,topics"
+	want := "agent_asks,card_buttons,cards,carousels,checklist_batches,checklists,cursor,deliveries,messages,peer_mail,peer_mail_out,peer_mail_pending,pins,read_states,schema_migrations,topics"
 	if strings.Join(tables, ",") != want {
 		t.Fatalf("tables %v, want %s", tables, want)
 	}
@@ -62,15 +73,9 @@ func TestOpenWALPragmasAndSchema(t *testing.T) {
 	if versions != 1 {
 		t.Fatalf("schema_migrations v1 rows %d", versions)
 	}
-	s.Close()
-
-	// Reopening applies nothing again.
-	s2, err := Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s2 := reopen(t, s, path)
 	s2.db.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&versions)
-	if versions != SchemaVersion() || SchemaVersion() != 10 {
+	if versions != SchemaVersion() || SchemaVersion() != 11 {
 		t.Fatalf("schema_migrations rows after reopen %d", versions)
 	}
 	// A newer schema than this binary knows is refused.
@@ -160,11 +165,7 @@ func TestDeliveryLedger(t *testing.T) {
 
 func TestReserveDeliveryIsExclusiveUnderConcurrency(t *testing.T) {
 	s, path := open(t)
-	other, err := Open(context.Background(), path) // a CLI process beside the daemon
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer other.Close()
+	other := openAt(t, path) // a CLI process beside the daemon
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	wins := 0
@@ -230,11 +231,7 @@ func TestMessageRingBuffer(t *testing.T) {
 
 func TestMessageRingBufferConcurrentWriters(t *testing.T) {
 	s, path := open(t)
-	other, err := Open(context.Background(), path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer other.Close()
+	other := openAt(t, path)
 	var wg sync.WaitGroup
 	for w := 0; w < 8; w++ {
 		wg.Add(1)
@@ -458,7 +455,7 @@ func TestLastInbound(t *testing.T) {
 }
 
 func TestPeerMail(t *testing.T) {
-	s, _ := open(t)
+	s, path := open(t)
 	ctx := context.Background()
 	for _, step := range []struct {
 		scope string
@@ -489,6 +486,25 @@ func TestPeerMail(t *testing.T) {
 	}
 	if err := s.PutPeerThread(ctx, PeerThread{Peer: "mars"}, t0); err == nil {
 		t.Fatal("empty key accepted")
+	}
+	if err := s.PutPeerMailOut(ctx, "mars", "w1", 21, t0); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.QueuePeerMailOut(ctx, "mars", "w1", t0); err != nil || !ok {
+		t.Fatalf("queue out: %v %v", ok, err)
+	}
+	if _, outOK, _ := s.PeerMailOut(ctx, "mars", "w1"); outOK || s.SavePeerMailPendingBody(ctx, 21, "yardmaster", "clerk", "hi", []string{"a.txt"}, t0) != nil ||
+		s.ReschedulePeerMailPending(ctx, 21, 1, t0.Add(time.Minute), t0) != nil {
+		t.Fatal("pending update failed")
+	}
+	s2 := reopen(t, s, path)
+	if p, ok, err := s2.NextPeerMailPending(ctx); err != nil || !ok || p.Seq != 21 || !p.Ready || p.Attempts != 1 || len(p.Files) != 1 || p.Files[0] != "a.txt" ||
+		s2.CompletePeerMailPending(ctx, 21, PeerThread{Peer: "mars", Key: "21", ThreadID: 5, MessageID: 77}, t0) != nil {
+		t.Fatalf("pending reopen/complete: %+v %v %v", p, ok, err)
+	}
+	_, stillPending, _ := s2.NextPeerMailPending(ctx)
+	if th, ok, _ := s2.PeerThreadOf(ctx, "mars", "21"); stillPending || !ok || th.MessageID != 77 {
+		t.Fatalf("complete: pending=%v thread=%+v %v", stillPending, th, ok)
 	}
 }
 
@@ -571,11 +587,7 @@ func TestMigratesAV1DatabaseToCardButtons(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Close()
-	s, err := Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	s := openAt(t, path)
 	c, ok, err := s.CardByMessage(ctx, 7)
 	if err != nil || !ok || c.Guard != "" || c.CardID != "ask:b:1" {
 		t.Fatalf("v1 card after v2: %+v %v %v", c, ok, err)
@@ -589,7 +601,7 @@ func TestMigratesAV1DatabaseToCardButtons(t *testing.T) {
 }
 
 func TestCardButtons(t *testing.T) {
-	s, _ := open(t)
+	s, path := open(t)
 	ctx := context.Background()
 	tok := func(c byte) string { return strings.Repeat(string(c), 22) }
 	card := Card{MessageID: 10, CardID: "ask:b:1", Kind: "ask", ConversationID: "42", Guard: "open/t1"}
@@ -664,5 +676,17 @@ func TestCardButtons(t *testing.T) {
 	}
 	if _, ok, _ := s.CardButtonByToken(ctx, tok('h')); !ok {
 		t.Fatal("gc dropped an open card's button")
+	}
+	_, _, _ = s.ReserveDelivery(ctx, "card:k1", "fp", t0)
+	bad := Card{MessageID: 15, CardID: "ask:b:2", Kind: "ask", ConversationID: "42", Guard: "open/t1"}
+	errBad := s.BindCardDelivery(ctx, "card:k1", bad, []CardButton{{Token: "short", MessageID: 15, Verb: "pick"}}, t0)
+	if d, _, _ := s.Delivery(ctx, "card:k1"); errBad == nil || d.Status != DeliveryPending ||
+		s.BindCardDelivery(ctx, "card:k1", bad, []CardButton{{Token: tok('z'), ChatID: 42, MessageID: 15, CardID: "ask:b:2", Guard: "open/t1", Verb: "pick"}}, t0) != nil {
+		t.Fatalf("BindCardDelivery rollback/commit: err=%v d=%+v", errBad, d)
+	}
+	s2 := reopen(t, s, path)
+	d, dok, _ := s2.Delivery(ctx, "card:k1")
+	if b, bok, _ := s2.CardButtonByToken(ctx, tok('z')); !dok || d.Status != DeliverySent || d.Receipt != "15" || !bok || b.MessageID != 15 {
+		t.Fatalf("reopen atomic bind: d=%+v b=%+v", d, b)
 	}
 }

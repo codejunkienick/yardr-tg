@@ -100,7 +100,10 @@ func (s *Service) publish(ctx context.Context, r PublishRequest, matchFilter boo
 	}
 	if len(retired) > 0 {
 		// An explicit re-send replaces the binding without reusing its delivery key.
-		id, err := s.send(ctx, c, r.ThreadID, r.Silent, retired...)
+		id, err := s.send(ctx, c, r.ThreadID, r.Silent, "", retired...)
+		if err != nil && id > 0 {
+			return Published{MessageID: id}, fmt.Errorf("%w: %w", ErrUnconfirmed, err)
+		}
 		return Published{MessageID: id}, err
 	}
 	key := r.Key
@@ -115,26 +118,35 @@ func (s *Service) publish(ctx context.Context, r PublishRequest, matchFilter boo
 		return Published{}, err
 	}
 	if !reserved {
-		if id, err := strconv.ParseInt(d.Receipt, 10, 64); err == nil && d.Status == store.DeliverySent {
-			return Published{MessageID: id, Already: true}, nil
+		if id, err := strconv.ParseInt(d.Receipt, 10, 64); err == nil && id > 0 && d.Status == store.DeliverySent {
+			if row, ok, cerr := s.st.CardByMessage(ctx, id); cerr != nil {
+				return Published{}, cerr
+			} else if ok && row.CardID == c.ID {
+				return Published{MessageID: id, Already: true}, nil
+			}
 		}
 		return Published{}, ErrUnconfirmed
 	}
-	id, err := s.send(ctx, c, r.ThreadID, r.Silent)
-	if id == 0 {
-		status := store.DeliveryFailed
-		if tg.IsUnconfirmed(err) {
-			status = store.DeliveryAmbiguous
+	id, err := s.send(ctx, c, r.ThreadID, r.Silent, key)
+	if err != nil {
+		save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if id == 0 {
+			status := store.DeliveryFailed
+			if tg.IsUnconfirmed(err) {
+				status = store.DeliveryAmbiguous
+			}
+			if ferr := s.st.FinishDelivery(save, key, status, "", s.opts.Now()); ferr != nil {
+				s.opts.Log.Error("cards: record card send", "err", ferr)
+			}
+			return Published{}, err
 		}
-		if ferr := s.st.FinishDelivery(ctx, key, status, "", s.opts.Now()); ferr != nil {
-			s.opts.Log.Error("cards: record card send", "err", ferr)
+		if ferr := s.st.FinishDelivery(save, key, store.DeliveryAmbiguous, strconv.FormatInt(id, 10), s.opts.Now()); ferr != nil {
+			s.opts.Log.Error("cards: record unconfirmed card bind", "err", ferr)
 		}
-		return Published{}, err
+		return Published{MessageID: id}, fmt.Errorf("%w: %w", ErrUnconfirmed, err)
 	}
-	if ferr := s.st.FinishDelivery(ctx, key, store.DeliverySent, strconv.FormatInt(id, 10), s.opts.Now()); ferr != nil && err == nil {
-		err = ferr
-	}
-	return Published{MessageID: id}, err
+	return Published{MessageID: id}, nil
 }
 
 // Close draws a decided card's outcome on every message of it and takes

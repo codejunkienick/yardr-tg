@@ -291,6 +291,26 @@ var migrations = []migration{{
 		_, err := tx.ExecContext(ctx, `UPDATE checklists SET updated_at = ? WHERE updated_at = 0`, ms(time.Now()))
 		return err
 	},
+}, {
+	version: 11,
+	name:    "peer mail pending",
+	stmts: []string{
+		`CREATE TABLE peer_mail_pending (
+			seq        INTEGER PRIMARY KEY CHECK (seq > 0),
+			incoming   INTEGER NOT NULL CHECK (incoming IN (0, 1)),
+			peer       TEXT NOT NULL,
+			crew       TEXT NOT NULL DEFAULT '',
+			remote     TEXT NOT NULL DEFAULT '',
+			text       TEXT NOT NULL DEFAULT '',
+			files_json TEXT NOT NULL DEFAULT '[]',
+			ready      INTEGER NOT NULL CHECK (ready IN (0, 1)),
+			attempts   INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+			due_at     INTEGER NOT NULL,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		) STRICT`,
+		`CREATE INDEX peer_mail_pending_due ON peer_mail_pending (due_at, seq)`,
+	},
 }}
 
 // foldTopic is the key configured topic names match and conflict by.
