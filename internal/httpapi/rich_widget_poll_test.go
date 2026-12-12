@@ -60,6 +60,18 @@ func TestWidgetRouteAndQueryAck(t *testing.T) {
 	if code, _ := b.post(t, "/v1/widget", secret, map[string]any{"html": strings.Repeat("a", 40000)}); code != 400 || len(b.called("sendWidget")) != 2 {
 		t.Fatalf("oversize widget: %d", code)
 	}
+	for _, data := range []string{"cb1:x", "hb1:x", "cl1:x:0", "car:x", "nh:c:1:clear", "rs1:x", "ask:0123456789abcdef:y", "act:0123456789abcdef:y"} {
+		rm := map[string]any{"inline_keyboard": []any{[]any{map[string]any{"text": "x", "callback_data": data}}}}
+		if code, _ := b.post(t, "/v1/widget", secret, map[string]any{"html": "<b>x</b>", "reply_markup": rm}); code != 400 {
+			t.Fatalf("widget accepted %q: %d", data, code)
+		}
+	}
+	if code, _ := b.post(t, "/v1/widget", secret, map[string]any{"html": "<b>x</b>", "reply_markup": `{"inline_keyboard":[[{"text":"x","callback_data":"hb1:s"}]]}`}); code != 400 {
+		t.Fatalf("widget accepted json string reply_markup: %d", code)
+	}
+	if len(b.called("sendWidget")) != 2 {
+		t.Fatalf("refused widget markup still sent: %d", len(b.called("sendWidget")))
+	}
 	if code, _ := b.post(t, "/v1/widget/data", secret, map[string]any{"message_id": 1, "public_data": "d"}); code != 200 || len(b.called("editMessageWidgetData")) != 1 {
 		t.Fatalf("widget data: %d", code)
 	}

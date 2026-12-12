@@ -131,6 +131,9 @@ func TestNudgeHeldPaneTail(t *testing.T) {
 		{"bot url", "curl https://api.telegram.org/bot123:secret/sendMessage\n› draft\n", "", ""},
 		{"other bot url", "curl https://api.telegram.org/bot987654:SYNTHETIC_SECRET_VALUE_ABC/sendMessage\n", "", ""},
 		{"bare token", "› draft\n123:secret\n", "", ""},
+		{"wrap key", "OPENAI_API_\nKEY=SYNTHETIC_VAL\n", "", ""},
+		{"wrap val", "OPENAI_API_KEY=\nSYNTHETIC_VAL\n", "", ""},
+		{"wrap token", "› draft\n123:sec\nret\n", "", ""},
 		{"token prose", "token expired\nask\n", "", "<pre>token expired\nask</pre>"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

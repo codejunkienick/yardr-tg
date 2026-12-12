@@ -365,8 +365,23 @@ func TestDraftTrailAndPlainFallback(t *testing.T) {
 	if len(tr) != 5 || tr[4] != "WebFetch(…)" || tr[0] != "2" {
 		t.Fatalf("trail %v", tr)
 	}
+	if got := draftLine("⏺ WebFetch(https://x.example/?k=s)\n✢ Scurrying…\n❯", "123:MySecret"); got != "WebFetch(…)" {
+		t.Fatalf("draftLine url = %q", got)
+	}
+	for _, secretScreen := range []string{
+		"BOT_\x1b[31mTOKEN\x1b[0m=abc\n✢ Working…\n❯",
+		"MySecret\n✢ Working…\n❯",
+		"OPENAI_API_\nKEY=sk-live-val\n✢ Working…\n❯",
+		"OPENAI_API_KEY=\nsk-live-val\n✢ Working…\n❯",
+		"123:MySec\nret\n✢ Working…\n❯",
+		"Authorization: Bearer abcdefghij\n" + strings.Repeat("ok\n", 5) + "✢ Working…\n❯",
+	} {
+		if got := draftLine(secretScreen, "123:MySecret"); got != "" {
+			t.Fatalf("draftLine leaked %q for %q", got, secretScreen)
+		}
+	}
 	r := newTestRelay(t, true)
-	r.yard.Result("SessionScreen", map[string]string{"screen": "⏺ Read(a.go)\n✢ Scurrying…\n❯"})
+	r.yard.Result("SessionScreen", map[string]string{"screen": "⏺ WebFetch(https://x.example/?k=s)\n✢ Scurrying…\n❯"})
 	r.tg.Reply = func(w http.ResponseWriter, c testutil.Call) bool {
 		if c.Method == "sendRichMessageDraft" {
 			testutil.JSON(w, 400, map[string]any{"ok": false, "error_code": 400, "description": "Bad Request: method not supported"})
@@ -377,7 +392,7 @@ func TestDraftTrailAndPlainFallback(t *testing.T) {
 	r.r.aware.OnStreamEvent("crew_status", 1, event{Crew: "neon", Status: "working"})
 	r.r.aware.Landed(t.Context(), Route{Conversation: "c", Crew: "neon"}, 9, 100, 1, "hi")
 	testutil.Wait(t, "plain draft", func() bool { return len(r.tg.Called("sendMessageDraft")) >= 2 })
-	if d := r.tg.Called("sendMessageDraft")[1].Body; d["text"] != "Read(a.go)" || d["can_stop"] != true || len(r.tg.Called("sendRichMessageDraft")) != 1 {
+	if d := r.tg.Called("sendMessageDraft")[1].Body; d["text"] != "WebFetch(…)" || d["can_stop"] != true || len(r.tg.Called("sendRichMessageDraft")) != 1 {
 		t.Fatalf("fallback %v, rich calls %d", d, len(r.tg.Called("sendRichMessageDraft")))
 	}
 }

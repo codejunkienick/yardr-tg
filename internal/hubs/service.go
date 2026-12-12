@@ -38,24 +38,26 @@ type Bot interface {
 
 // Options configure a Service.
 type Options struct {
-	Config *config.Config
-	Yard   *yard.Client
-	Bot    Bot
-	Store  *store.Store
-	Log    *slog.Logger
-	Now    func() time.Time
+	Config   *config.Config
+	Yard     *yard.Client
+	Bot      Bot
+	BotToken string
+	Store    *store.Store
+	Log      *slog.Logger
+	Now      func() time.Time
 }
 
 // Service answers the hub commands and taps. Hub work is serialised.
 type Service struct {
-	cfg  *config.Config
-	yard *yard.Client
-	bot  Bot
-	st   *store.Store
-	cat  *i18n.Catalog
-	log  *slog.Logger
-	now  func() time.Time
-	tz   *time.Location
+	cfg   *config.Config
+	yard  *yard.Client
+	bot   Bot
+	token string
+	st    *store.Store
+	cat   *i18n.Catalog
+	log   *slog.Logger
+	now   func() time.Time
+	tz    *time.Location
 
 	mu sync.Mutex
 }
@@ -82,7 +84,17 @@ func New(o Options) (*Service, error) {
 	if tz == nil {
 		tz = time.UTC
 	}
-	return &Service{cfg: o.Config, yard: o.Yard, bot: o.Bot, st: o.Store, cat: cat, log: o.Log, now: o.Now, tz: tz}, nil
+	return &Service{cfg: o.Config, yard: o.Yard, bot: o.Bot, token: o.BotToken, st: o.Store, cat: cat, log: o.Log, now: o.Now, tz: tz}, nil
+}
+
+func (s *Service) botToken() string {
+	if s.token != "" {
+		return s.token
+	}
+	if c, ok := s.bot.(*tg.Client); ok {
+		return c.Token
+	}
+	return ""
 }
 
 func (s *Service) t(key string, args map[string]any) string { return s.cat.T(key, args) }

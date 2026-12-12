@@ -728,9 +728,16 @@ func TestMiniScreen(t *testing.T) {
 		{"tail40", many, want40},
 		{"cap16k", strings.Repeat("x", 20000), strings.Repeat("x", 16384)},
 		{"cap_rune", strings.Repeat("é", 8999) + "x", strings.Repeat("é", 8191) + "x"},
+		{"secret_assign", "ok\nBOT_TOKEN=abc\n", ""},
+		{"secret_ansi", "BOT_\x1b[31mTOKEN\x1b[0m=abc", ""},
+		{"secret_token", "ok\n" + testToken[strings.IndexByte(testToken, ':')+1:], ""},
+		{"secret_wrap_key", "OPENAI_API_\nKEY=sk-live-val\n", ""},
+		{"secret_wrap_val", "OPENAI_API_KEY=\nsk-live-val\n", ""},
+		{"secret_wrap_token", testToken[:len(testToken)-4] + "\n" + testToken[len(testToken)-4:], ""},
+		{"secret_preclip", "API_KEY=leaked\n" + many, ""},
 	} {
 		t.Run("tail/"+tc.name, func(t *testing.T) {
-			if got := screenTail(tc.in); got != tc.want {
+			if got := screenTail(tc.in, testToken); got != tc.want {
 				t.Fatalf("got %q want %q", got, tc.want)
 			}
 		})

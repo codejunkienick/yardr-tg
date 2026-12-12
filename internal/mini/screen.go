@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"yardr-tg/internal/config"
 	"yardr-tg/internal/yard"
 )
 
@@ -56,44 +57,48 @@ func (s *Server) handleScreen(w http.ResponseWriter, r *http.Request, id string)
 		Session: sessions[0].ID,
 		Stage:   sessions[0].Stage,
 		Model:   sessions[0].Model,
-		Lines:   screenTail(screen),
+		Lines:   screenTail(screen, s.botToken),
 	})
 }
 
 // screenTail strips a styled session screen to plain text: ANSI CSI/OSC
-// sequences and other controls go, \n and \t stay, \r breaks a line. The
-// answer is the last screenLines lines trimmed of trailing blanks, capped
-// at screenBytes on a UTF-8 boundary.
-func screenTail(screen string) string {
+// sequences and other controls go, \n and \t stay, \r breaks a line. Any
+// screen carrying a credential or botToken is suppressed before clipping.
+// Otherwise the answer is the last screenLines lines trimmed of trailing
+// blanks, capped at screenBytes on a UTF-8 boundary.
+func screenTail(screen, botToken string) string {
+	stripped := config.StripANSI(screen)
 	var b strings.Builder
-	b.Grow(len(screen))
-	for i := 0; i < len(screen); {
-		c := screen[i]
+	b.Grow(len(stripped))
+	for i := 0; i < len(stripped); {
+		c := stripped[i]
 		switch {
-		case c == 0x1b:
-			i = skipEscape(screen, i)
 		case c == '\n' || c == '\t':
 			b.WriteByte(c)
 			i++
 		case c == '\r':
 			b.WriteByte('\n')
 			i++
-			if i < len(screen) && screen[i] == '\n' {
+			if i < len(stripped) && stripped[i] == '\n' {
 				i++
 			}
 		case c < 0x20 || c == 0x7f:
 			i++
 		default:
-			_, size := utf8.DecodeRuneInString(screen[i:])
+			_, size := utf8.DecodeRuneInString(stripped[i:])
 			if size <= 1 && c >= 0x80 {
 				i++
 				continue
 			}
-			b.WriteString(screen[i : i+size])
+			b.WriteString(stripped[i : i+size])
 			i += size
 		}
 	}
-	lines := strings.Split(b.String(), "\n")
+	plain := b.String()
+	if config.HasSecret(plain, botToken) {
+		return ""
+	}
+	lines := strings.Split(plain, "\n")
 	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
 		lines = lines[:len(lines)-1]
 	}
@@ -109,39 +114,4 @@ func screenTail(screen string) string {
 		out = out[cut:]
 	}
 	return out
-}
-
-// skipEscape consumes one escape sequence at s[i] == ESC: CSI (ESC [ …
-// final), OSC (ESC ] … BEL or ESC \) and single-character sequences.
-func skipEscape(s string, i int) int {
-	j := i + 1
-	if j >= len(s) {
-		return j
-	}
-	switch s[j] {
-	case '[':
-		for j++; j < len(s); j++ {
-			if s[j] >= 0x40 && s[j] <= 0x7e {
-				return j + 1
-			}
-		}
-		return len(s)
-	case ']':
-		for j++; j < len(s); j++ {
-			if s[j] == 0x07 {
-				return j + 1
-			}
-			if s[j] == 0x1b && j+1 < len(s) && s[j+1] == '\\' {
-				return j + 2
-			}
-		}
-		return len(s)
-	case '(', ')', '#':
-		if j+1 < len(s) {
-			return j + 2
-		}
-		return len(s)
-	default:
-		return j + 1
-	}
 }

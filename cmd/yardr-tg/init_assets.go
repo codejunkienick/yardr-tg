@@ -433,19 +433,27 @@ func writePrivateFile(path string, data []byte, force bool) error {
 			werr = cerr
 		}
 		if werr != nil {
+			_ = os.Remove(path)
 			return fmt.Errorf("init: cannot write %s", path)
 		}
 		return nil
 	}
 	// Replace atomically via a fresh 0600 temp file so secrets are never written
 	// into a pre-existing file with wider permissions.
+	return writeAtomicFile(path, data, 0o600)
+}
+
+func writeAtomicFile(path string, data []byte, perm os.FileMode) error {
+	if st, err := os.Lstat(path); err == nil && st.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("init: refusing to write symlink: %s", path)
+	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".yardr-tg-init-*")
 	if err != nil {
 		return fmt.Errorf("init: cannot write %s", path)
 	}
 	tmpPath := tmp.Name()
 	cleanup := func() { _ = os.Remove(tmpPath) }
-	werr := tmp.Chmod(0o600)
+	werr := tmp.Chmod(perm)
 	if werr == nil {
 		_, werr = tmp.Write(data)
 	}
@@ -509,9 +517,6 @@ func writeSystemdUnit(unitPath, yard, settingsPath, exePath string) error {
 	if err := os.MkdirAll(filepath.Dir(unitPath), 0o700); err != nil {
 		return fmt.Errorf("init: cannot create systemd user directory for %s", unitPath)
 	}
-	if st, err := os.Lstat(unitPath); err == nil && st.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("init: refusing to write symlink: %s", unitPath)
-	}
 	unit := fmt.Sprintf(`[Unit]
 Description=yardr-tg Telegram bridge (%s)
 After=network-online.target
@@ -534,11 +539,8 @@ SystemCallArchitectures=native
 
 [Install]
 WantedBy=default.target
-`, yard, settingsPath, exePath)
-	if err := os.WriteFile(unitPath, []byte(unit), 0o644); err != nil {
-		return fmt.Errorf("init: cannot write %s", unitPath)
-	}
-	return nil
+`, yard, settingsPath, strings.ReplaceAll(strconv.Quote(exePath), "%", "%%"))
+	return writeAtomicFile(unitPath, []byte(unit), 0o644)
 }
 
 func xmlEscape(s string) string {
@@ -550,9 +552,6 @@ func xmlEscape(s string) string {
 func writeLaunchdPlist(plistPath, label, settingsPath, stateDir, exePath string) error {
 	if err := os.MkdirAll(filepath.Dir(plistPath), 0o700); err != nil {
 		return fmt.Errorf("init: cannot create LaunchAgents directory for %s", plistPath)
-	}
-	if st, err := os.Lstat(plistPath); err == nil && st.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("init: refusing to write symlink: %s", plistPath)
 	}
 	stdoutLog := filepath.Join(stateDir, "yardr-tg.log")
 	stderrLog := filepath.Join(stateDir, "yardr-tg.err.log")
@@ -591,8 +590,5 @@ func writeLaunchdPlist(plistPath, label, settingsPath, stateDir, exePath string)
 </dict>
 </plist>
 `, xmlEscape(label), xmlEscape(exePath), xmlEscape(settingsPath), xmlEscape(stdoutLog), xmlEscape(stderrLog))
-	if err := os.WriteFile(plistPath, []byte(plist), 0o644); err != nil {
-		return fmt.Errorf("init: cannot write %s", plistPath)
-	}
-	return nil
+	return writeAtomicFile(plistPath, []byte(plist), 0o644)
 }

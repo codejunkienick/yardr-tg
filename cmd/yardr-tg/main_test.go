@@ -69,6 +69,40 @@ account_id = "b"
 	}
 }
 
+func TestPostRefusesRedirectAndUnitQuoting(t *testing.T) {
+	hits := 0
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+	redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	defer redir.Close()
+	dir := t.TempDir()
+	sec := filepath.Join(dir, "callback")
+	os.WriteFile(sec, []byte("cb-secret\n"), 0o600)
+	cfg := &config.Config{CallbackSecretFile: sec, HTTP: config.HTTP{Listen: strings.TrimPrefix(redir.URL, "http://")}}
+	var out bytes.Buffer
+	if _, err := post(cfg, "/v1/send", map[string]any{"text": "x"}, &out); err == nil || hits != 0 {
+		t.Fatalf("redirect not refused: err=%v hits=%d", err, hits)
+	}
+	unit := filepath.Join(dir, "yardr-tg.service")
+	if err := writeSystemdUnit(unit, "y", "/etc/s.toml", "/opt/my apps/yardr-tg"); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(unit)
+	if !strings.Contains(string(raw), `ExecStart="/opt/my apps/yardr-tg" serve`) {
+		t.Fatalf("ExecStart not quoted:\n%s", raw)
+	}
+	link := filepath.Join(dir, "link.plist")
+	os.Symlink(unit, link)
+	if err := writeLaunchdPlist(link, "lbl", "/etc/s.toml", dir, "/opt/my apps/yardr-tg"); err == nil {
+		t.Fatal("writeLaunchdPlist followed symlink")
+	}
+}
+
 // The "/" menu is the hubs served, then [[menu]] and the [[command]]s
 // shown; /quota stays the [[command]]'s.
 func TestMenu(t *testing.T) {

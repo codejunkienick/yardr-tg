@@ -290,9 +290,17 @@ func TestNudgeConfirmationShowsPaneTail(t *testing.T) {
 		{"error", "", "", true, nil, []string{"line"}, 1},
 		{"blank", " \n\t\n", "", false, nil, []string{"line"}, 1},
 		{"visible-fit", strings.Repeat(row+"\n", 10), longWords, false, []string{"&lt;a&amp;b&gt;", longWords}, nil, 2},
+		{"secret-assign", "ok\nBOT_\x1b[31mTOKEN\x1b[0m=abc\n", "", false, nil, []string{"TOKEN", "abc"}, 1},
+		{"secret-botpath", "curl https://api.telegram.org/bot12345:XYZ_secret/getMe\n", "", false, nil, []string{"XYZ_secret"}, 1},
+		{"secret-token", "ok\nHubSecretHalf\n", "", false, nil, []string{"HubSecretHalf"}, 1},
+		{"secret-wrap-key", "OPENAI_API_\nKEY=sk-live-val\n", "", false, nil, []string{"sk-live-val"}, 1},
+		{"secret-wrap-val", "OPENAI_API_KEY=\nsk-live-val\n", "", false, nil, []string{"sk-live-val"}, 1},
+		{"secret-wrap-token", "12345:HubSec\nretHalf\n", "", false, nil, []string{"HubSec", "retHalf"}, 1},
+		{"secret-preclip", "API_KEY=topsecret\n" + strings.Join(many, "\n"), "", false, nil, []string{"topsecret", "line13"}, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t, nil)
+			h.s.token = "12345:HubSecretHalf"
 			h.y.Result("Crew", []any{})
 			h.y.Result("ListSessions", []any{liveSession("s1")})
 			h.y.Result("AddNotedAs", map[string]any{"seq": 1, "kind": "note", "author": "nick", "text": "x", "notify": "s1"})

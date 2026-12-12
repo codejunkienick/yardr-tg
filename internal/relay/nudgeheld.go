@@ -7,7 +7,6 @@ import (
 	"html"
 	"math"
 	"os/exec"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -105,28 +104,12 @@ const (
 	nudgeHeldScreenWait = 2 * time.Second
 )
 
-// nudgeHeldSecretRE recognizes credential-bearing pane output: secret
-// assignments (BOT_TOKEN=…, "token": …) and authorization headers. A
-// match suppresses the preview, never the alert.
-var nudgeHeldSecretRE = regexp.MustCompile(`(?i)[A-Za-z0-9_.-]*(token|secret|credential|passw(?:or)?d|api[-_]?key)[A-Za-z0-9_.-]*\s*=\s*\S|[A-Za-z0-9_.-]*(token|secret|credential|passw(?:or)?d|api[-_]?key)\b["']?\s*:\s*\S|Authorization\s*:\s*\S+`)
-
-// nudgeHeldBotPathRE recognizes a Bot API request path carrying a
-// credential (/bot<id>:<secret>/…), which names no assignment or header.
-var nudgeHeldBotPathRE = regexp.MustCompile(`/bot\d+:[A-Za-z0-9_-]+`)
-
-// nudgeHeldHasToken reports whether ln carries the active bot credential,
-// mirroring tg.Client's scrub: the full token or its secret half.
-func nudgeHeldHasToken(bot *tg.Client, ln string) bool {
-	if bot == nil || bot.Token == "" {
-		return false
+// botToken returns bot's token when bot is non-nil.
+func botToken(bot *tg.Client) string {
+	if bot == nil {
+		return ""
 	}
-	if strings.Contains(ln, bot.Token) {
-		return true
-	}
-	if i := strings.IndexByte(bot.Token, ':'); i > 0 && i+1 < len(bot.Token) {
-		return strings.Contains(ln, bot.Token[i+1:])
-	}
-	return false
+	return bot.Token
 }
 
 // nudgeHeldTail is a compact HTML-escaped tail of crew's live pane for the
@@ -142,26 +125,26 @@ func (r *Relay) nudgeHeldTail(ctx context.Context, crew string) string {
 	if err != nil {
 		return ""
 	}
+	plain := config.StripANSI(screen)
+	tok := botToken(r.bot)
+	if config.HasSecret(plain, tok) {
+		return ""
+	}
 	var lines []string
-	for _, ln := range strings.Split(ansi.ReplaceAllString(screen, ""), "\n") {
+	for _, ln := range strings.Split(plain, "\n") {
 		ln = strings.TrimRight(strings.Map(nudgeHeldRune, strings.TrimSuffix(ln, "\r")), " \t")
 		if ln == "" || strings.Trim(strings.TrimSpace(ln), "─━―‐‑‒–—-_=*#│┃┌┐└┘├┤┬┴┼╭╮╰╯") == "" {
 			continue
 		}
 		lines = append(lines, ln)
 	}
-	// Scan before truncation: a credential anywhere in the pane
-	// suppresses the preview, never the alert.
-	for _, ln := range lines {
-		if nudgeHeldSecretRE.MatchString(ln) || nudgeHeldBotPathRE.MatchString(ln) || nudgeHeldHasToken(r.bot, ln) {
-			return ""
-		}
+	// Scan normalized screen before truncation: a credential anywhere in
+	// the pane suppresses the preview, never the alert.
+	if len(lines) == 0 || config.HasSecret(strings.Join(lines, "\n"), tok) {
+		return ""
 	}
 	if len(lines) > nudgeHeldTailLines {
 		lines = lines[len(lines)-nudgeHeldTailLines:]
-	}
-	if len(lines) == 0 {
-		return ""
 	}
 	s := strings.Join(lines, "\n")
 	// Drop oldest lines first so the newest text survives; a single

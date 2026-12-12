@@ -293,7 +293,7 @@ func TestInitEndToEnd(t *testing.T) {
 			unitPath := filepath.Join(home, ".config", "systemd", "user", tc.wantYard+"-telegram.service")
 			unitBytes, err := os.ReadFile(unitPath)
 			if tc.wantUnit {
-				if err != nil || !strings.Contains(string(unitBytes), "ExecStart=/usr/local/bin/yardr-tg serve") ||
+				if err != nil || !strings.Contains(string(unitBytes), `ExecStart="/usr/local/bin/yardr-tg" serve`) ||
 					!strings.Contains(string(unitBytes), "TELEGRAM_BRIDGE_SETTINGS="+settingsPath) {
 					t.Fatalf("unexpected unit: err=%v\n%s", err, unitBytes)
 				}

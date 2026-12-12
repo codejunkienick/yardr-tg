@@ -5,6 +5,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -785,6 +786,24 @@ func TestSecrets(t *testing.T) {
 	os.WriteFile(p, []byte("two words"), 0o600)
 	if _, err := ReadSecret(p); err == nil || strings.Contains(err.Error(), "words") {
 		t.Fatalf("a malformed secret: %v", err)
+	}
+	fifo := filepath.Join(dir, "settings.fifo")
+	must0(t, syscall.Mkfifo(fifo, 0o600))
+	done := make(chan error, 1)
+	go func() { _, err := readPrivate(fifo); done <- err }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("readPrivate accepted FIFO")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("readPrivate blocked on FIFO")
+	}
+	if !HasSecret("BOT_\x1b[31mTOKEN\x1b[0m=abc", "") || !HasSecret("Bearer abcdefghij", "") ||
+		!HasSecret("https://api.telegram.org/bot123:abc_1/getMe", "") || !HasSecret("s3cr3t", "99:s3cr3t") ||
+		!HasSecret("OPENAI_API_\nKEY=sk-live-1", "") || !HasSecret("OPENAI_API_KEY=\nsk-live-1", "") ||
+		!HasSecret("99:s3c\nr3t", "99:s3cr3t") || HasSecret("clean output", "99:s3cr3t") {
+		t.Fatal("HasSecret mismatch")
 	}
 }
 

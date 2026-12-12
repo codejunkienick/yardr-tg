@@ -229,13 +229,24 @@ func post(cfg *config.Config, path string, body map[string]any, out io.Writer) (
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+secret)
-	client := &http.Client{Transport: &http.Transport{Proxy: nil}}
+	client := &http.Client{
+		Transport: &http.Transport{Proxy: nil},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, errors.New("the daemon did not answer: is yardr-tg serve running?")
 	}
 	defer resp.Body.Close()
-	answer, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return 0, fmt.Errorf("the daemon returned an unexpected redirect (HTTP %d)", resp.StatusCode)
+	}
+	answer, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return 0, errors.New("the daemon response could not be read")
+	}
 	fmt.Fprintln(out, strings.TrimSpace(string(answer)))
 	var a struct {
 		Delivered *bool `json:"delivered"`

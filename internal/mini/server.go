@@ -52,6 +52,7 @@ type Server struct {
 	cfg          *config.Config
 	base         string
 	key          [sha256.Size]byte
+	botToken     string
 	userID       int64
 	maxAge       time.Duration
 	yardName     string
@@ -105,6 +106,7 @@ func New(o Options) (*Server, error) {
 		cfg:          cfg,
 		base:         base,
 		key:          deriveKey(o.BotToken),
+		botToken:     o.BotToken,
 		userID:       cfg.Bot.UserID,
 		maxAge:       time.Duration(cfg.Mini.MaxAgeSeconds) * time.Second,
 		yardName:     cfg.Yard,

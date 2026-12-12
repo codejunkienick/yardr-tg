@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"yardr-tg/internal/config"
 	"yardr-tg/internal/tg"
 )
 
@@ -23,8 +24,6 @@ const (
 )
 
 var draftURL = regexp.MustCompile(`https?://[^\s)]+`)
-
-var ansi = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
 
 const (
 	draftSpinner = `(?:[\x{2800}-\x{28ff}✻✽✶✳✢·∴•◦*] ?)?`
@@ -55,7 +54,7 @@ var (
 // lastLine prefers a recognizable action in the current turn to its spinner.
 // A visible tool call or exploration summary can outlive the working indicator.
 func lastLine(screen string) string {
-	lines := strings.Split(ansi.ReplaceAllString(screen, ""), "\n")
+	lines := strings.Split(config.StripANSI(screen), "\n")
 	var activity, thought, command, fallback string
 	var inputSeen, queued, busy bool
 scan:
@@ -214,6 +213,17 @@ func permanent4xx(err error) bool {
 	return errors.As(err, &api) && api.Code >= 400 && api.Code < 500 && api.Code != 429
 }
 
+// draftLine extracts a live draft row after pre-clip secret filtering and
+// URL scrubbing so neither rich drafts nor the plain-text fallback can leak
+// credentials or raw URLs.
+func draftLine(screen, tok string) string {
+	plain := config.StripANSI(screen)
+	if config.HasSecret(plain, tok) {
+		return ""
+	}
+	return draftURL.ReplaceAllString(lastLine(plain), "…")
+}
+
 // streamDraft polls the crew's screen and pushes stoppable draft bubbles to
 // Telegram until ctx is cancelled by Awareness. The bubble is a rich thinking
 // block of recent screen rows; a chat that refuses it gets plain text instead.
@@ -225,7 +235,7 @@ func (r *Relay) streamDraft(ctx context.Context, thread, id int64, crew string, 
 	for {
 		line := ""
 		if screen, err := r.aware.yard.SessionScreen(ctx, crew); err == nil {
-			line = lastLine(screen)
+			line = draftLine(screen, botToken(r.bot))
 			trail = addTrail(trail, line)
 		}
 		unlock, err := r.LockThreadPost(ctx, thread)

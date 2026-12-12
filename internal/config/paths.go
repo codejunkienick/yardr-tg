@@ -271,7 +271,10 @@ func ReadSecret(path string) (string, error) {
 		return "", fail("secret file must be an owner-only regular file (mode 0600): %s", path)
 	}
 	raw := make([]byte, MaxSecretBytes+1)
-	n, _ := io.ReadFull(f, raw)
+	n, err := io.ReadFull(f, raw)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return "", fail("secret file is unreadable: %s", path)
+	}
 	v := strings.TrimSpace(string(raw[:n]))
 	if n > MaxSecretBytes || v == "" || strings.ContainsFunc(v, unicode.IsSpace) {
 		return "", fail("secret file is empty or malformed: %s", path)
@@ -290,6 +293,7 @@ func EnsureSecret(path string) (string, error) {
 		var b [32]byte
 		if _, err := rand.Read(b[:]); err != nil {
 			f.Close()
+			_ = os.Remove(path)
 			return "", fail("no randomness for %s", path)
 		}
 		_, werr := f.WriteString(base64.RawURLEncoding.EncodeToString(b[:]) + "\n")
@@ -300,6 +304,7 @@ func EnsureSecret(path string) (string, error) {
 			werr = cerr
 		}
 		if werr != nil {
+			_ = os.Remove(path)
 			return "", fail("secret file not written: %s", path)
 		}
 	} else if !errors.Is(err, fs.ErrExist) {

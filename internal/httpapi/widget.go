@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -48,12 +49,56 @@ func (s *Server) apiWidget(ctx context.Context, req request, key string) (any, e
 			return nil, err
 		}
 	}
-	p.ReplyMarkup = req["reply_markup"]
+	if req["reply_markup"] != nil {
+		rm, err := s.widgetReplyMarkup(key, req["reply_markup"])
+		if err != nil {
+			return nil, err
+		}
+		p.ReplyMarkup = rm
+	}
 	m, err := s.bot.SendWidget(ctx, p)
 	if err != nil {
 		return s.widgetErr(err)
 	}
 	return receipt{Delivered: true, MessageID: strconv.FormatInt(m.MessageID, 10)}, nil
+}
+
+// widgetReplyMarkup validates reply_markup on /v1/widget so callers cannot
+// smuggle bridge-owned or foreign inline_keyboard callback prefixes while
+// keeping non-inline markup (such as force_reply) working.
+func (s *Server) widgetReplyMarkup(key string, v any) (any, error) {
+	if text, ok := v.(string); ok {
+		var parsed any
+		if json.Unmarshal([]byte(text), &parsed) != nil {
+			return nil, refuse("reply_markup must be a JSON object")
+		}
+		v = parsed
+	}
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil, refuse("reply_markup must be a JSON object")
+	}
+	ik, hasIK := m["inline_keyboard"]
+	if !hasIK || ik == nil {
+		return m, nil
+	}
+	if rows, ok := ik.([]any); ok && len(rows) == 0 {
+		return m, nil
+	}
+	o := outbound{key: key}
+	reason := s.agentKeyboard(&o, ik)
+	if reason == "" && len(o.asks) > 0 {
+		reason = "invalid_keyboard"
+	}
+	if reason != "" {
+		return nil, refuse("reply_markup: %s", reason)
+	}
+	out := make(map[string]any, len(m))
+	for k, val := range m {
+		out[k] = val
+	}
+	out["inline_keyboard"] = o.keyboard.InlineKeyboard
+	return out, nil
 }
 
 // apiWidgetData is /v1/widget/data: new public_data and chat_data for a
