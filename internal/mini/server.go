@@ -2,14 +2,19 @@
 package mini
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"yardr-tg/internal/cards"
@@ -64,6 +69,10 @@ type Server struct {
 	log          *slog.Logger
 	now          func() time.Time
 	bootstrap    []byte
+	indexGzip    []byte
+	indexETag    string
+	openAskMu    sync.Mutex
+	openAskLast  map[string]openAskEntry
 }
 
 // New assembles the Mini App for a validated config. A disabled Mini App is
@@ -102,6 +111,10 @@ func New(o Options) (*Server, error) {
 	if base == "" {
 		base = config.DefaultMiniBasePath
 	}
+	indexGzip, err := gzipBytes(indexHTML)
+	if err != nil {
+		return nil, err
+	}
 	return &Server{
 		cfg:          cfg,
 		base:         base,
@@ -120,9 +133,12 @@ func New(o Options) (*Server, error) {
 				return errRedirectRefused
 			},
 		},
-		log:       log,
-		now:       now,
-		bootstrap: payload,
+		log:         log,
+		now:         now,
+		bootstrap:   payload,
+		indexGzip:   indexGzip,
+		indexETag:   weakETag(indexHTML),
+		openAskLast: make(map[string]openAskEntry),
 	}, nil
 }
 
@@ -149,6 +165,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case (p == s.base || p == s.base+"/") && r.Method == http.MethodGet:
 		h.Set("Content-Type", "text/html; charset=utf-8")
+		h.Set("Vary", "Accept-Encoding")
+		if s.indexETag != "" {
+			h.Set("ETag", s.indexETag)
+			if etagMatches(r.Header.Get("If-None-Match"), s.indexETag) {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+		}
+		if len(s.indexGzip) > 0 && acceptsGzip(r.Header.Get("Accept-Encoding")) {
+			h.Set("Content-Encoding", "gzip")
+			_, _ = w.Write(s.indexGzip)
+			return
+		}
 		_, _ = w.Write(indexHTML)
 		return
 	}
@@ -211,6 +240,84 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	}
 	w.WriteHeader(status)
 	_, _ = w.Write(raw)
+}
+
+func writeJSONWithETag(w http.ResponseWriter, r *http.Request, v any) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "encode failed")
+		return
+	}
+	etag := weakETag(raw)
+	w.Header().Set("ETag", etag)
+	w.Header().Add("Vary", initDataHeader)
+	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
+
+func weakETag(data []byte) string {
+	sum := sha256.Sum256(data)
+	return `W/"` + hex.EncodeToString(sum[:16]) + `"`
+}
+
+func etagMatches(inm, etag string) bool {
+	inm = strings.TrimSpace(inm)
+	if inm == "" || etag == "" {
+		return false
+	}
+	if inm == "*" {
+		return true
+	}
+	target := strings.TrimPrefix(etag, "W/")
+	for part := range strings.SplitSeq(inm, ",") {
+		cand := strings.TrimPrefix(strings.TrimSpace(part), "W/")
+		if cand == target {
+			return true
+		}
+	}
+	return false
+}
+
+func acceptsGzip(header string) bool {
+	for part := range strings.SplitSeq(header, ",") {
+		enc, params, _ := strings.Cut(part, ";")
+		if !strings.EqualFold(strings.TrimSpace(enc), "gzip") {
+			continue
+		}
+		q := 1.0
+		for param := range strings.SplitSeq(params, ";") {
+			k, v, ok := strings.Cut(param, "=")
+			if ok && strings.EqualFold(strings.TrimSpace(k), "q") {
+				if parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
+					q = parsed
+				}
+			}
+		}
+		if q > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func gzipBytes(data []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	gz, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := gz.Write(data); err != nil {
+		_ = gz.Close()
+		return nil, err
+	}
+	if err := gz.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 func writeError(w http.ResponseWriter, status int, msg string) {

@@ -2,12 +2,14 @@ package mini
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -258,12 +261,34 @@ func TestMiniHome(t *testing.T) {
 		p := byID[id]
 		if p.State != "idle" || !p.Filters.YourTurn || p.OpenAsk ||
 			(id == "yt-default" && (p.DefaultAt == nil || !p.DefaultAt.Equal(deadline))) ||
-			(id != "yt-default" && (!p.ParkedMove || len(p.Moves) != 1 || p.Revision == "")) {
+			(id != "yt-default" && !p.ParkedMove) {
 			t.Errorf("quiet your-turn parcel %s: %+v", id, p)
 		}
 	}
 	if byID["yt-run"].Model != "neon" || byID["yt-run"].StageDots != (stageDots{Total: 4, Current: 1}) {
 		t.Errorf("running parcel: %+v", byID["yt-run"])
+	}
+	for _, unused := range []string{`"held_by"`, `"ask_card_id"`, `"revision"`, `"moves"`} {
+		if strings.Contains(w.Body.String(), unused) {
+			t.Errorf("unused parcel field %s serialized", unused)
+		}
+	}
+	etag := w.Header().Get("ETag")
+	if etag == "" || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("etag=%q cc=%q", etag, w.Header().Get("Cache-Control"))
+	}
+	w304, r304 := httptest.NewRecorder(), httptest.NewRequest("GET", "/mini/api/home", nil)
+	r304.Header.Set(initDataHeader, signInitData(now, 0, `{"id":7}`, ""))
+	r304.Header.Set("If-None-Match", etag)
+	s.ServeHTTP(w304, r304)
+	if w304.Code != 304 || w304.Body.Len() != 0 {
+		t.Fatalf("home 304: code=%d body=%d", w304.Code, w304.Body.Len())
+	}
+	wUnauth, rUnauth := httptest.NewRecorder(), httptest.NewRequest("GET", "/mini/api/home", nil)
+	rUnauth.Header.Set("If-None-Match", etag)
+	s.ServeHTTP(wUnauth, rUnauth)
+	if wUnauth.Code != 403 {
+		t.Fatalf("home unauth etag: code=%d", wUnauth.Code)
 	}
 }
 
@@ -431,11 +456,12 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 
 	var logBuf bytes.Buffer
 	resurf := &fakeResurfacer{}
+	clock := now
 	cfg := config.Config{Yard: "example", Language: "en", Bot: config.Bot{UserID: 7},
 		Yardr: config.Yardr{CardFilter: config.CardFilter{CardsExcludeAskers: []string{"other-bot"}}},
 		Mini:  config.Mini{Enabled: true, LocalReadURL: local.URL, MaxAgeSeconds: 3600}}
 	s, err := New(Options{Config: &cfg, BotToken: testToken, Yard: y.Client(t, "nick"), Cards: resurf,
-		Log: slog.New(slog.NewTextHandler(&logBuf, nil)), Now: func() time.Time { return now }})
+		Log: slog.New(slog.NewTextHandler(&logBuf, nil)), Now: func() time.Time { return clock }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -507,6 +533,16 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 			if got.Stops[1].Error != sessErr || got.Stops[3].Status != "current" || got.Stops[3].Tone != "wait" {
 				t.Fatalf("stop details: [1]=%+v [3]=%+v", got.Stops[1], got.Stops[3])
 			}
+			if tc.m == 0 {
+				etag := w.Header().Get("ETag")
+				w304, r304 := httptest.NewRecorder(), httptest.NewRequest("GET", "/mini/api/beads/yt-loop", nil)
+				r304.Header.Set(initDataHeader, hdr)
+				r304.Header.Set("If-None-Match", etag)
+				s.ServeHTTP(w304, r304)
+				if etag == "" || w304.Code != 304 || w304.Body.Len() != 0 {
+					t.Fatalf("bead 304: etag=%q code=%d body=%d", etag, w304.Code, w304.Body.Len())
+				}
+			}
 		})
 	}
 
@@ -521,23 +557,26 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 		t.Fatalf("connect fallback code=%d log=%s", w.Code, logBuf.String())
 	}
 
-	// POST /mini/api/beads/{id}/open-ask resurfaces canonical ask card & maps errors.
+	// POST /mini/api/beads/{id}/open-ask resurfaces canonical ask card, debounces rapid taps, & maps errors.
 	for _, tc := range []struct {
 		name, body string
+		advance    time.Duration
 		err        error
 		wantCode   int
 	}{
-		{"default ask", `{}`, nil, 200},
-		{"explicit ask", `{"card_id":"ask:yt-loop:42"}`, nil, 200},
-		{"change default", `{"card_id":"ask:yt-loop:45"}`, nil, 200},
-		{"other recipient", `{"card_id":"ask:yt-loop:41"}`, nil, 404},
-		{"put aside", `{"card_id":"ask:yt-loop:43"}`, nil, 404},
-		{"filtered ask", `{"card_id":"ask:yt-loop:44"}`, nil, 404},
-		{"wrong card", `{"card_id":"ask:other:1"}`, nil, 404},
-		{"unconfirmed", `{}`, cards.ErrUnconfirmed, 409},
-		{"bad json", `{bad`, nil, 400},
+		{"default ask", `{}`, 0, nil, 200},
+		{"debounced tap", `{"card_id":"ask:yt-loop:42"}`, time.Second, nil, 200},
+		{"explicit ask after window", `{"card_id":"ask:yt-loop:42"}`, openAskDebounce, nil, 200},
+		{"change default", `{"card_id":"ask:yt-loop:45"}`, 0, nil, 200},
+		{"other recipient", `{"card_id":"ask:yt-loop:41"}`, 0, nil, 404},
+		{"put aside", `{"card_id":"ask:yt-loop:43"}`, 0, nil, 404},
+		{"filtered ask", `{"card_id":"ask:yt-loop:44"}`, 0, nil, 404},
+		{"wrong card", `{"card_id":"ask:other:1"}`, 0, nil, 404},
+		{"unconfirmed", `{}`, openAskDebounce, cards.ErrUnconfirmed, 409},
+		{"bad json", `{bad`, 0, nil, 400},
 	} {
 		t.Run("open-ask/"+tc.name, func(t *testing.T) {
+			clock = clock.Add(tc.advance)
 			resurf.err = tc.err
 			w, r := httptest.NewRecorder(), httptest.NewRequest("POST", "/mini/api/beads/yt-loop/open-ask", strings.NewReader(tc.body))
 			r.Header.Set(initDataHeader, hdr)
@@ -547,7 +586,7 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 			}
 		})
 	}
-	if len(resurf.called) != 4 || resurf.called[0] != "ask:yt-loop:42" || resurf.called[2] != "ask:yt-loop:45" {
+	if len(resurf.called) != 4 || resurf.called[0] != "ask:yt-loop:42" || resurf.called[1] != "ask:yt-loop:42" || resurf.called[2] != "ask:yt-loop:45" {
 		t.Fatalf("resurfaced=%v", resurf.called)
 	}
 }
@@ -744,7 +783,10 @@ func TestMiniScreen(t *testing.T) {
 	}
 
 	now := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
-	live := []yard.Session{{ID: "s9", Bead: "yt-run", Stage: "review", Model: "muse/spark", State: "running", StartedAt: now}}
+	live := []yard.Session{
+		{ID: "s8", Bead: "yt-run", Stage: "new", Model: "old", State: "running", StartedAt: now.Add(-time.Minute)},
+		{ID: "s9", Bead: "yt-run", Stage: "review", Model: "muse/spark", State: "running", StartedAt: now},
+	}
 	y := testutil.NewYard(t)
 	y.Result("ListSessions", live)
 	y.Result("SessionScreen", map[string]string{"screen": "\x1b[32mhi\x1b[0m"})
@@ -836,6 +878,94 @@ func TestMiniBasePath(t *testing.T) {
 				t.Fatalf("GET %s: %d, want %d", tc.path, w.Code, tc.want)
 			}
 		})
+	}
+}
+
+func TestMiniShellGzipAndParallelReads(t *testing.T) {
+	now := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	hdr := signInitData(now, 0, `{"id":7}`, "")
+	y := testutil.NewYard(t)
+
+	barrier := func(n int) func(context.Context) {
+		var wg sync.WaitGroup
+		wg.Add(n)
+		done := make(chan struct{})
+		go func() { wg.Wait(); close(done) }()
+		return func(ctx context.Context) {
+			wg.Done()
+			select {
+			case <-done:
+			case <-ctx.Done():
+			}
+		}
+	}
+
+	homeWait, beadWait := barrier(4), barrier(4)
+	for m, res := range map[string]any{"Flows": yard.FlowsBoard{}, "Cards": []any{}, "Waiting": []any{}, "Arrivals": yard.ArrivalBoard{}} {
+		y.Handle(m, func(w http.ResponseWriter, r *http.Request) {
+			homeWait(r.Context())
+			testutil.JSON(w, 200, map[string]any{"result": res})
+		})
+	}
+	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		beadWait(r.Context())
+		testutil.JSON(w, 200, localBeadPage{Bead: &yard.Bead{ID: "yt-p", Stage: "new", Status: "open"}})
+	}))
+	defer local.Close()
+	for m, res := range map[string]any{"Bead": yard.BeadView{ID: "yt-p", Stage: "new"}, "Links": []any{}, "BeadMoves": []any{}} {
+		y.Handle(m, func(w http.ResponseWriter, r *http.Request) {
+			beadWait(r.Context())
+			testutil.JSON(w, 200, map[string]any{"result": res})
+		})
+	}
+
+	cfg := config.Config{Yard: "example", Language: "en", Bot: config.Bot{UserID: 7},
+		Mini: config.Mini{Enabled: true, LocalReadURL: local.URL, MaxAgeSeconds: 3600}}
+	s, err := New(Options{Config: &cfg, BotToken: testToken, Yard: y.Client(t, "nick"), Now: func() time.Time { return now }})
+	must0(t, err)
+
+	req := func(path, enc, inm, auth string) *httptest.ResponseRecorder {
+		w, r := httptest.NewRecorder(), httptest.NewRequest("GET", path, nil)
+		if enc != "" {
+			r.Header.Set("Accept-Encoding", enc)
+		}
+		if inm != "" {
+			r.Header.Set("If-None-Match", inm)
+		}
+		if auth != "" {
+			r.Header.Set(initDataHeader, auth)
+		}
+		s.ServeHTTP(w, r)
+		return w
+	}
+	w := req("/mini/", "br, gzip", "", "")
+	if w.Code != 200 || w.Header().Get("Content-Encoding") != "gzip" || w.Header().Get("Vary") != "Accept-Encoding" ||
+		w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("ETag") == "" {
+		t.Fatalf("gzip shell: code=%d hdr=%v", w.Code, w.Header())
+	}
+	gz, err := gzip.NewReader(bytes.NewReader(w.Body.Bytes()))
+	must0(t, err)
+	raw, err := io.ReadAll(gz)
+	must0(t, err)
+	if !bytes.Equal(raw, indexHTML) {
+		t.Fatal("gzip shell mismatch")
+	}
+	if w304 := req("/mini/", "gzip", w.Header().Get("ETag"), ""); w304.Code != 304 || w304.Body.Len() != 0 {
+		t.Fatalf("shell 304: code=%d len=%d", w304.Code, w304.Body.Len())
+	}
+	if wQ0 := req("/mini/", "gzip;q=0", "", ""); wQ0.Code != 200 || wQ0.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("q=0 shell: code=%d enc=%q", wQ0.Code, wQ0.Header().Get("Content-Encoding"))
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	for _, path := range []string{"/mini/api/home", "/mini/api/beads/yt-p"} {
+		wp, rp := httptest.NewRecorder(), httptest.NewRequest("GET", path, nil).WithContext(ctx)
+		rp.Header.Set(initDataHeader, hdr)
+		s.ServeHTTP(wp, rp)
+		if wp.Code != 200 {
+			t.Fatalf("parallel %s: code=%d body=%s", path, wp.Code, wp.Body.String())
+		}
 	}
 }
 

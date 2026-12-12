@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -12,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"yardr-tg/internal/cards"
@@ -20,14 +20,19 @@ import (
 
 var (
 	beadIDRE           = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-	movedHistoryRE     = regexp.MustCompile(`^moved from ([^\s(]+) to ([^\s(]+)(?: \(([^)]+)\))?$`)
 	errRedirectRefused = errors.New("mini: redirects refused")
 )
 
 const (
 	maxLocalReadBytes = 4 << 20
 	maxActionBody     = 4 << 10
+	openAskDebounce   = 3 * time.Second
 )
+
+type openAskEntry struct {
+	at        time.Time
+	messageID int64
+}
 
 type localBeadPage struct {
 	Bead     *yard.Bead      `json:"bead"`
@@ -86,26 +91,6 @@ type beadAskItem struct {
 	Since      time.Time  `json:"since"`
 }
 
-type timelineStop struct {
-	Stage       string     `json:"stage"`
-	Label       string     `json:"label"`
-	Attempt     int        `json:"attempt"`
-	Status      string     `json:"status"`
-	Tone        string     `json:"tone"`
-	Terminal    bool       `json:"terminal,omitempty"`
-	Model       string     `json:"model,omitempty"`
-	DurationSec int64      `json:"duration_sec,omitempty"`
-	Outcome     string     `json:"outcome,omitempty"`
-	Error       string     `json:"error,omitempty"`
-	Notes       []stopNote `json:"notes,omitempty"`
-}
-
-type stopNote struct {
-	Author string    `json:"author,omitempty"`
-	Text   string    `json:"text"`
-	At     time.Time `json:"at,omitempty"`
-}
-
 func (s *Server) handleBead(w http.ResponseWriter, r *http.Request, id string) {
 	if !beadIDRE.MatchString(id) {
 		writeError(w, http.StatusBadRequest, "invalid bead id")
@@ -116,13 +101,45 @@ func (s *Server) handleBead(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	ctx := r.Context()
-	view, viewErr := s.yard.Bead(ctx, id)
+	p1Ctx, p1Cancel := context.WithCancel(ctx)
+	defer p1Cancel()
+
+	var (
+		view          *yard.BeadView
+		viewErr       error
+		local         *localBeadPage
+		localNotFound bool
+		links         []yard.Link
+		movesRow      *yard.WaitingBead
+		movesErr      error
+		wg            sync.WaitGroup
+	)
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		view, viewErr = s.yard.Bead(p1Ctx, id)
+		if errors.Is(viewErr, yard.ErrNotFound) {
+			p1Cancel()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		local, localNotFound = s.fetchLocalBead(p1Ctx, id)
+	}()
+	go func() {
+		defer wg.Done()
+		links, _ = s.yard.Links(p1Ctx, id)
+	}()
+	go func() {
+		defer wg.Done()
+		movesRow, movesErr = s.yard.BeadMoves(p1Ctx, id)
+	}()
+	wg.Wait()
+
 	if errors.Is(viewErr, yard.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "not found")
 		return
 	}
-
-	local, localNotFound := s.fetchLocalBead(ctx, id)
 	if localNotFound && viewErr != nil {
 		writeError(w, http.StatusNotFound, "not found")
 		return
@@ -157,21 +174,46 @@ func (s *Server) handleBead(w http.ResponseWriter, r *http.Request, id string) {
 		}
 	} else {
 		fallback = true
-		var err error
-		bead, err = s.yard.GetBead(ctx, id)
-		if errors.Is(err, yard.ErrNotFound) {
+		fbCtx, fbCancel := context.WithCancel(ctx)
+		defer fbCancel()
+		var (
+			getBeadErr error
+			ns         *yard.NextStages
+			nsErr      error
+			sessErr    error
+			fbWG       sync.WaitGroup
+		)
+		fbWG.Add(3)
+		go func() {
+			defer fbWG.Done()
+			bead, getBeadErr = s.yard.GetBead(fbCtx, id)
+			if getBeadErr != nil {
+				fbCancel()
+			}
+		}()
+		go func() {
+			defer fbWG.Done()
+			sessions, sessErr = s.yard.ListSessions(fbCtx, yard.SessionFilter{All: true, Bead: id})
+		}()
+		go func() {
+			defer fbWG.Done()
+			ns, nsErr = s.yard.NextStages(fbCtx, id)
+		}()
+		fbWG.Wait()
+
+		if errors.Is(getBeadErr, yard.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not found")
 			return
 		}
-		if err != nil {
-			s.log.Warn("mini: fallback GetBead failed", "bead", id, "err", err)
+		if getBeadErr != nil {
+			s.log.Warn("mini: fallback GetBead failed", "bead", id, "err", getBeadErr)
 			writeError(w, http.StatusServiceUnavailable, "yard unavailable")
 			return
 		}
-		if ss, err := s.yard.ListSessions(ctx, yard.SessionFilter{All: true, Bead: id}); err == nil {
-			sessions = ss
+		if sessErr != nil {
+			sessions = nil
 		}
-		if ns, err := s.yard.NextStages(ctx, id); err == nil && ns != nil {
+		if nsErr == nil && ns != nil {
 			route = append([]string{bead.Stage}, ns.Stages...)
 		}
 		working = hasActiveSession(sessions)
@@ -207,10 +249,10 @@ func (s *Server) handleBead(w http.ResponseWriter, r *http.Request, id string) {
 	var changes beadChanges
 	revision := bead.Revision
 	if viewErr == nil && view != nil && view.ID == id && bead.ID == id {
-		actions, revision = s.beadActions(ctx, bead)
-		changes = s.beadChanges(ctx, id, depot)
+		actions, revision = beadActionsFromRow(bead, movesRow, movesErr)
+		changes = s.beadChangesWithLinks(ctx, id, depot, links)
 	}
-	writeJSON(w, http.StatusOK, beadDetailResponse{
+	writeJSONWithETag(w, r, beadDetailResponse{
 		beadActions: actions,
 		beadChanges: changes,
 		ID:          bead.ID,
@@ -365,9 +407,14 @@ func (s *Server) handleOpenAsk(w http.ResponseWriter, r *http.Request, id string
 		writeError(w, http.StatusNotFound, "no open ask")
 		return
 	}
+	if msgID, ok := s.recentOpenAsk(cardID, s.now()); ok {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "card_id": cardID, "message_id": msgID})
+		return
+	}
 	pub, err := s.cards.Resurface(r.Context(), cardID)
 	switch {
 	case err == nil:
+		s.recordOpenAsk(cardID, pub.MessageID, s.now())
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "card_id": cardID, "message_id": pub.MessageID})
 	case errors.Is(err, cards.ErrNoCard), errors.Is(err, cards.ErrNotOpen):
 		writeError(w, http.StatusNotFound, "no open ask")
@@ -379,353 +426,26 @@ func (s *Server) handleOpenAsk(w http.ResponseWriter, r *http.Request, id string
 	}
 }
 
-type stageMove struct {
-	from, to string
-	at       time.Time
-	outcome  string
-	note     string
+func (s *Server) recentOpenAsk(cardID string, now time.Time) (int64, bool) {
+	s.openAskMu.Lock()
+	defer s.openAskMu.Unlock()
+	entry, ok := s.openAskLast[cardID]
+	if !ok || now.Before(entry.at) || now.Sub(entry.at) >= openAskDebounce {
+		return 0, false
+	}
+	return entry.messageID, true
 }
 
-type visit struct {
-	stage     string
-	enteredAt time.Time
-	exitedAt  time.Time
-	outcome   string
-	moveNote  string
-	sessions  []yard.Session
-	notes     []stopNote
-}
-
-func buildTimeline(
-	bead *yard.Bead,
-	route, terminal []string,
-	moves []yard.BeadMove,
-	sessions []yard.Session,
-	notes []yard.BeadNote,
-	history []localHistory,
-	blockingAsk bool,
-	working bool,
-	now time.Time,
-) []timelineStop {
-	transitions := extractTransitions(moves, history)
-	orderedSessions := slices.Clone(sessions)
-	slices.SortFunc(orderedSessions, func(a, b yard.Session) int {
-		return a.StartedAt.Compare(b.StartedAt)
-	})
-
-	var visits []visit
-	if len(transitions) > 0 {
-		visits = append(visits, visit{
-			stage:     transitions[0].from,
-			enteredAt: bead.CreatedAt,
-			exitedAt:  transitions[0].at,
-			outcome:   transitions[0].outcome,
-			moveNote:  transitions[0].note,
-		})
-		for i, tr := range transitions {
-			v := visit{stage: tr.to, enteredAt: tr.at}
-			if i+1 < len(transitions) {
-				v.exitedAt = transitions[i+1].at
-				v.outcome = transitions[i+1].outcome
-				v.moveNote = transitions[i+1].note
-			}
-			visits = append(visits, v)
-		}
-	} else {
-		for _, sess := range orderedSessions {
-			if sess.Stage == "" {
-				continue
-			}
-			if n := len(visits); n > 0 && visits[n-1].stage == sess.Stage {
-				if sess.EndedAt != nil {
-					visits[n-1].exitedAt = *sess.EndedAt
-				}
-				continue
-			}
-			v := visit{stage: sess.Stage, enteredAt: sess.StartedAt}
-			if sess.EndedAt != nil {
-				v.exitedAt = *sess.EndedAt
-			}
-			visits = append(visits, v)
+func (s *Server) recordOpenAsk(cardID string, messageID int64, now time.Time) {
+	s.openAskMu.Lock()
+	defer s.openAskMu.Unlock()
+	if s.openAskLast == nil {
+		s.openAskLast = make(map[string]openAskEntry)
+	}
+	for id, entry := range s.openAskLast {
+		if now.Before(entry.at) || now.Sub(entry.at) >= openAskDebounce {
+			delete(s.openAskLast, id)
 		}
 	}
-
-	if len(visits) == 0 {
-		visits = append(visits, visit{stage: bead.Stage, enteredAt: bead.CreatedAt})
-	} else if bead.Stage != "" && visits[len(visits)-1].stage != bead.Stage {
-		if visits[len(visits)-1].exitedAt.IsZero() {
-			visits[len(visits)-1].exitedAt = bead.UpdatedAt
-		}
-		visits = append(visits, visit{stage: bead.Stage, enteredAt: bead.UpdatedAt})
-	}
-
-	// Attach sessions to the matching visit window.
-	for _, sess := range orderedSessions {
-		idx := matchSessionVisit(visits, sess)
-		if idx >= 0 {
-			visits[idx].sessions = append(visits[idx].sessions, sess)
-		}
-	}
-
-	// Drop leading backlog visit when the bead moved past backlog with no session there.
-	if len(visits) > 1 && visits[0].stage == "backlog" && len(visits[0].sessions) == 0 {
-		visits = visits[1:]
-	}
-
-	// Attach plain notes and hold reasons to their visit window, excluding
-	// structured ask/answer records (which may carry run arguments or values).
-	for _, n := range notes {
-		if n.Kind == "ask" || n.Kind == "answer" {
-			continue
-		}
-		text := strings.TrimSpace(n.Text)
-		if text == "" {
-			continue
-		}
-		idx := matchTimeVisit(visits, n.At)
-		visits[idx].notes = append(visits[idx].notes, stopNote{Author: n.Author, Text: clampText(text, 1200), At: n.At})
-	}
-	for _, h := range history {
-		if h.Kind != "held" || strings.TrimSpace(h.Note) == "" {
-			continue
-		}
-		idx := matchTimeVisit(visits, h.At)
-		if !hasNoteText(visits[idx].notes, h.Note) {
-			visits[idx].notes = append(visits[idx].notes, stopNote{Author: h.Actor, Text: clampText(h.Note, 600), At: h.At})
-		}
-	}
-
-	attempts := map[string]int{}
-	stops := make([]timelineStop, 0, len(visits)+len(route))
-	closed := bead.Status == "closed"
-	for i, v := range visits {
-		attempts[v.stage]++
-		att := attempts[v.stage]
-		label := v.stage
-		if att > 1 {
-			label = fmt.Sprintf("%s (attempt %d)", v.stage, att)
-		}
-		isCurrent := !closed && i == len(visits)-1
-		model, durSec, sessErr := summarizeSessions(v.sessions, now)
-		if durSec == 0 {
-			end := v.exitedAt
-			if end.IsZero() && isCurrent {
-				end = now
-			}
-			if !v.enteredAt.IsZero() && !end.IsZero() && end.After(v.enteredAt) {
-				durSec = int64(end.Sub(v.enteredAt).Seconds())
-			}
-		}
-		stopNotes := slices.Clone(v.notes)
-		if v.moveNote != "" && !hasNoteText(stopNotes, v.moveNote) {
-			stopNotes = append(stopNotes, stopNote{Text: clampText(v.moveNote, 600), At: v.exitedAt})
-		}
-		status, tone := "completed", "done"
-		if sessErr != "" {
-			tone = "fault"
-		}
-		if isCurrent {
-			status = "current"
-			switch {
-			case bead.Hold || sessErr != "":
-				tone = "fault"
-			case blockingAsk:
-				tone = "wait"
-			case working:
-				tone = "run"
-			default:
-				tone = "idle"
-			}
-		}
-		outcome := v.outcome
-		if outcome == "" && closed && i == len(visits)-1 {
-			outcome = "closed"
-		}
-		stops = append(stops, timelineStop{
-			Stage:       v.stage,
-			Label:       label,
-			Attempt:     att,
-			Status:      status,
-			Tone:        tone,
-			Model:       model,
-			DurationSec: durSec,
-			Outcome:     outcome,
-			Error:       sessErr,
-			Notes:       stopNotes,
-		})
-	}
-
-	if !closed {
-		if idx := slices.Index(route, bead.Stage); idx >= 0 {
-			termSet := map[string]bool{}
-			for _, t := range terminal {
-				termSet[t] = true
-			}
-			if len(termSet) == 0 && len(route) > 1 {
-				termSet[route[len(route)-1]] = true
-			}
-			for _, st := range route[idx+1:] {
-				if attempts[st] > 0 && !termSet[st] {
-					continue
-				}
-				stops = append(stops, timelineStop{
-					Stage:    st,
-					Label:    st,
-					Attempt:  1,
-					Status:   "upcoming",
-					Tone:     "upcoming",
-					Terminal: termSet[st],
-				})
-			}
-		}
-	}
-	return stops
-}
-
-func extractTransitions(moves []yard.BeadMove, history []localHistory) []stageMove {
-	var histMoves []stageMove
-	for _, h := range history {
-		if h.Kind != "advanced" {
-			continue
-		}
-		m := movedHistoryRE.FindStringSubmatch(strings.TrimSpace(h.Text))
-		if m == nil {
-			continue
-		}
-		histMoves = append(histMoves, stageMove{from: m[1], to: m[2], at: h.At, outcome: m[3], note: strings.TrimSpace(h.Note)})
-	}
-	if len(moves) == 0 {
-		return histMoves
-	}
-	out := make([]stageMove, 0, len(moves))
-	used := make([]bool, len(histMoves))
-	for _, mv := range moves {
-		sm := stageMove{from: mv.From, to: mv.To, at: mv.At, outcome: mv.Outcome}
-		for j, hm := range histMoves {
-			if !used[j] && hm.from == mv.From && hm.to == mv.To {
-				used[j] = true
-				if sm.outcome == "" {
-					sm.outcome = hm.outcome
-				}
-				sm.note = hm.note
-				break
-			}
-		}
-		out = append(out, sm)
-	}
-	return out
-}
-
-func matchSessionVisit(visits []visit, sess yard.Session) int {
-	// Prefer a visit of the same stage whose window contains sess.StartedAt.
-	for i, v := range visits {
-		if v.stage != sess.Stage {
-			continue
-		}
-		afterStart := v.enteredAt.IsZero() || !sess.StartedAt.Before(v.enteredAt.Add(-2*time.Second))
-		beforeEnd := v.exitedAt.IsZero() || !sess.StartedAt.After(v.exitedAt.Add(2*time.Second))
-		if afterStart && beforeEnd {
-			return i
-		}
-	}
-	// Fallback: first matching stage visit without a session yet, else last matching stage visit.
-	last := -1
-	for i, v := range visits {
-		if v.stage != sess.Stage {
-			continue
-		}
-		if len(v.sessions) == 0 {
-			return i
-		}
-		last = i
-	}
-	return last
-}
-
-func matchTimeVisit(visits []visit, at time.Time) int {
-	if len(visits) == 0 {
-		return 0
-	}
-	if at.IsZero() {
-		return len(visits) - 1
-	}
-	for i, v := range visits {
-		beforeEnd := v.exitedAt.IsZero() || !at.After(v.exitedAt.Add(2*time.Second))
-		if beforeEnd {
-			return i
-		}
-	}
-	return len(visits) - 1
-}
-
-func summarizeSessions(sessions []yard.Session, now time.Time) (string, int64, string) {
-	var model, errText string
-	var total time.Duration
-	for _, s := range sessions {
-		if m := shortModel(s.Model, s.Kind, s.Group); m != "" {
-			model = m
-		}
-		if s.Error != nil && strings.TrimSpace(*s.Error) != "" {
-			errText = strings.TrimSpace(*s.Error)
-		}
-		if !s.StartedAt.IsZero() {
-			end := now
-			if s.EndedAt != nil {
-				end = *s.EndedAt
-			}
-			if end.After(s.StartedAt) {
-				total += end.Sub(s.StartedAt)
-			}
-		}
-	}
-	return model, int64(total.Seconds()), errText
-}
-
-func hasActiveSession(sessions []yard.Session) bool {
-	for _, s := range sessions {
-		if !s.Stopped && s.EndedAt == nil && (s.State == "running" || s.State == "working" || s.State == "active" || s.State == "") {
-			return true
-		}
-	}
-	return false
-}
-
-func currentBeadState(bead *yard.Bead, blockingAsk bool, working bool, stops []timelineStop) string {
-	if bead.Status == "closed" {
-		return "closed"
-	}
-	for _, st := range stops {
-		if st.Status == "current" {
-			return st.Tone
-		}
-	}
-	switch {
-	case bead.Hold:
-		return "fault"
-	case blockingAsk:
-		return "wait"
-	case working:
-		return "run"
-	default:
-		return "idle"
-	}
-}
-
-func hasNoteText(notes []stopNote, text string) bool {
-	want := strings.TrimSpace(text)
-	for _, n := range notes {
-		if strings.TrimSpace(n.Text) == want {
-			return true
-		}
-	}
-	return false
-}
-
-func clampText(s string, maxLen int) string {
-	s = strings.TrimSpace(s)
-	runes := []rune(s)
-	if len(runes) <= maxLen {
-		return s
-	}
-	return strings.TrimSpace(string(runes[:maxLen])) + "…"
+	s.openAskLast[cardID] = openAskEntry{at: now, messageID: messageID}
 }

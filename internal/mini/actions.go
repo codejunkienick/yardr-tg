@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -90,13 +91,12 @@ type beadActions struct {
 	CanRelease bool        `json:"can_release,omitempty"`
 }
 
-func (s *Server) beadActions(ctx context.Context, b *yard.Bead) (beadActions, string) {
+func beadActionsFromRow(b *yard.Bead, row *yard.WaitingBead, err error) (beadActions, string) {
 	revision := b.Revision
 	var actions beadActions
 	if b.Status != "open" {
 		return actions, revision
 	}
-	row, err := s.yard.BeadMoves(ctx, b.ID)
 	if err == nil && row != nil && row.Bead == b.ID && row.Stage == b.Stage && row.Revision != "" &&
 		(revision == "" || revision == row.Revision) {
 		actions.Moves = row.Actions
@@ -116,19 +116,48 @@ type beadChanges struct {
 }
 
 func (s *Server) beadChanges(ctx context.Context, id, depotName string) beadChanges {
+	var (
+		links []yard.Link
+		depot *yard.Depot
+		err   error
+		wg    sync.WaitGroup
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		links, _ = s.yard.Links(ctx, id)
+	}()
+	if depotName != "" && beadIDRE.MatchString(id) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			depot, err = s.yard.GetDepot(ctx, depotName)
+		}()
+	}
+	wg.Wait()
+	return s.beadChangesResolved(ctx, id, links, depot, err)
+}
+
+func (s *Server) beadChangesWithLinks(ctx context.Context, id, depotName string, links []yard.Link) beadChanges {
+	var (
+		depot *yard.Depot
+		err   error
+	)
+	if depotName != "" && beadIDRE.MatchString(id) {
+		depot, err = s.yard.GetDepot(ctx, depotName)
+	}
+	return s.beadChangesResolved(ctx, id, links, depot, err)
+}
+
+func (s *Server) beadChangesResolved(ctx context.Context, id string, links []yard.Link, depot *yard.Depot, depotErr error) beadChanges {
 	var result beadChanges
-	links, _ := s.yard.Links(ctx, id)
 	for _, link := range links {
 		if u := forgeURL(link.URL); u != nil {
 			result.ForgeURL = u.String()
 			break
 		}
 	}
-	if depotName == "" || !beadIDRE.MatchString(id) {
-		return result
-	}
-	depot, err := s.yard.GetDepot(ctx, depotName)
-	if err != nil || depot == nil || depot.Kind == "dir" || !filepath.IsAbs(depot.Path) ||
+	if depotErr != nil || depot == nil || depot.Kind == "dir" || !filepath.IsAbs(depot.Path) ||
 		s.cfg.IsProtectedPath(depot.Path) || !gitBaseRE.MatchString(depot.Base) || strings.Contains(depot.Base, "..") {
 		return result
 	}
@@ -139,19 +168,38 @@ func (s *Server) beadChanges(ctx context.Context, id, depotName string) beadChan
 	if _, err := gitOutput(gitCtx, depot.Path, "rev-parse", "--verify", "--quiet", "--end-of-options", ref+"^{commit}"); err != nil {
 		return result
 	}
-	if stat, err := gitOutput(gitCtx, depot.Path, "diff", "--stat", "--no-color", "--no-ext-diff", "--no-textconv",
-		"--end-of-options", depot.Base+"..."+ref); err == nil {
+	var (
+		stat    string
+		statErr error
+		origin  string
+		origErr error
+		wg      sync.WaitGroup
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		stat, statErr = gitOutput(gitCtx, depot.Path, "diff", "--stat", "--no-color", "--no-ext-diff", "--no-textconv",
+			"--end-of-options", depot.Base+"..."+ref)
+	}()
+	base := forgeURL(s.cfg.Mini.ForgeBaseURL)
+	needOrigin := result.ForgeURL == "" && base == nil
+	if needOrigin {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			origin, origErr = gitOutput(gitCtx, depot.Path, "config", "--local", "--get", "remote.origin.url")
+		}()
+	}
+	wg.Wait()
+	if statErr == nil {
 		result.DiffStat = strings.TrimRight(stat, "\n")
 	}
 	if result.ForgeURL != "" {
 		return result
 	}
-	base := forgeURL(s.cfg.Mini.ForgeBaseURL)
-	if base == nil {
-		if origin, err := gitOutput(gitCtx, depot.Path, "config", "--local", "--get", "remote.origin.url"); err == nil {
-			if u := forgeURL(strings.TrimSpace(origin)); u != nil && u.Scheme == "https" && u.Path != "" && u.Path != "/" {
-				base = u
-			}
+	if needOrigin && origErr == nil {
+		if u := forgeURL(strings.TrimSpace(origin)); u != nil && u.Scheme == "https" && u.Path != "" && u.Path != "/" {
+			base = u
 		}
 	}
 	if base != nil && base.Fragment == "" {

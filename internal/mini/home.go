@@ -2,9 +2,11 @@ package mini
 
 import (
 	"cmp"
+	"context"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"yardr-tg/internal/config"
@@ -16,49 +18,6 @@ type homeResponse struct {
 	Counts  homeCounts   `json:"counts"`
 	Parcels []parcelItem `json:"parcels"`
 	Lines   []depotLine  `json:"lines"`
-}
-
-type lineSeats struct {
-	Taken  int  `json:"taken"`
-	Limit  int  `json:"limit"`
-	Capped bool `json:"capped"`
-}
-
-type lineBead struct {
-	ID      string `json:"id"`
-	Title   string `json:"title"`
-	State   string `json:"state"`
-	Working bool   `json:"working,omitempty"`
-	Held    bool   `json:"held,omitempty"`
-	OpenAsk bool   `json:"open_ask,omitempty"`
-}
-
-type lineStage struct {
-	Stage  string     `json:"stage"`
-	Human  bool       `json:"human,omitempty"`
-	Open   int        `json:"open"`
-	Badges []string   `json:"badges,omitempty"`
-	Beads  []lineBead `json:"beads"`
-}
-
-type lineBacklog struct {
-	Count int        `json:"count"`
-	Beads []lineBead `json:"beads"`
-}
-
-type lineLanding struct {
-	Bead     string    `json:"bead"`
-	Title    string    `json:"title"`
-	LandedAt time.Time `json:"landed_at"`
-}
-
-type depotLine struct {
-	Depot    string        `json:"depot"`
-	Seats    lineSeats     `json:"seats"`
-	Badges   []string      `json:"badges,omitempty"`
-	Stages   []lineStage   `json:"stages,omitempty"`
-	Backlog  lineBacklog   `json:"backlog"`
-	Landings []lineLanding `json:"landings,omitempty"`
 }
 
 type homeCounts struct {
@@ -89,12 +48,8 @@ type parcelItem struct {
 	State      string        `json:"state"`
 	Working    bool          `json:"working,omitempty"`
 	Held       bool          `json:"held,omitempty"`
-	HeldBy     string        `json:"held_by,omitempty"`
 	OpenAsk    bool          `json:"open_ask,omitempty"`
-	AskCardID  string        `json:"ask_card_id,omitempty"`
 	AskNumber  uint64        `json:"ask_number,omitempty"`
-	Revision   string        `json:"revision,omitempty"`
-	Moves      []yard.Move   `json:"moves,omitempty"`
 	DefaultAt  *time.Time    `json:"default_at,omitempty"`
 	ParkedMove bool          `json:"parked_move,omitempty"`
 	Model      string        `json:"model,omitempty"`
@@ -113,28 +68,63 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "yard unavailable")
 		return
 	}
-	board, err := s.yard.Flows(r.Context())
-	if err != nil {
-		s.log.Warn("mini: flows read failed", "err", err)
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	var (
+		board       *yard.FlowsBoard
+		flowsErr    error
+		openCards   []yard.Card
+		cardsErr    error
+		waiting     []yard.WaitingBead
+		waitingErr  error
+		arrivals    *yard.ArrivalBoard
+		arrivalsErr error
+		wg          sync.WaitGroup
+	)
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		board, flowsErr = s.yard.Flows(ctx)
+		if flowsErr != nil {
+			cancel()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		openCards, cardsErr = s.yard.Cards(ctx, yard.CardsQuery{User: s.yard.Actor(), State: yard.CardOpen})
+		if cardsErr != nil {
+			cancel()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		waiting, waitingErr = s.yard.Waiting(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		arrivals, arrivalsErr = s.yard.Arrivals(ctx)
+	}()
+	wg.Wait()
+
+	if flowsErr != nil {
+		s.log.Warn("mini: flows read failed", "err", flowsErr)
 		writeError(w, http.StatusServiceUnavailable, "yard unavailable")
 		return
 	}
-	openCards, err := s.yard.Cards(r.Context(), yard.CardsQuery{User: s.yard.Actor(), State: yard.CardOpen})
-	if err != nil {
-		s.log.Warn("mini: open cards read failed", "err", err)
+	if cardsErr != nil {
+		s.log.Warn("mini: open cards read failed", "err", cardsErr)
 		writeError(w, http.StatusServiceUnavailable, "yard unavailable")
 		return
 	}
-	waiting, err := s.yard.Waiting(r.Context())
-	if err != nil {
-		s.log.Warn("mini: waiting read failed", "err", err)
+	if waitingErr != nil {
+		s.log.Warn("mini: waiting read failed", "err", waitingErr)
 	}
-	arrivals, err := s.yard.Arrivals(r.Context())
-	if err != nil {
-		s.log.Warn("mini: arrivals read failed; keeping attention order", "err", err)
+	if arrivalsErr != nil {
+		s.log.Warn("mini: arrivals read failed; keeping attention order", "err", arrivalsErr)
 		arrivals = nil
 	}
-	writeJSON(w, http.StatusOK, buildHome(s.yardName, board, openCards, waiting, arrivals, s.cardFilter))
+	writeJSONWithETag(w, r, buildHome(s.yardName, board, openCards, waiting, arrivals, s.cardFilter))
 }
 
 func buildHome(yardName string, board *yard.FlowsBoard, openCards []yard.Card, waiting []yard.WaitingBead, arrivals *yard.ArrivalBoard, filter config.CardFilter) homeResponse {
@@ -200,7 +190,6 @@ func buildHome(yardName string, board *yard.FlowsBoard, openCards []yard.Card, w
 			Stage:      stage,
 			Working:    moving,
 			Held:       held,
-			HeldBy:     b.HeldBy,
 			OpenAsk:    blockingAsk,
 			ParkedMove: parkedMove,
 			Model:      shortModel(b.Model, b.Kind, b.Worker),
@@ -209,9 +198,6 @@ func buildHome(yardName string, board *yard.FlowsBoard, openCards []yard.Card, w
 			Since:      b.EnteredStageAt,
 			StageDots:  dots,
 			Filters:    parcelFilters{InTransit: inTransit, Moving: moving, YourTurn: yourTurn, Held: held},
-		}
-		if parkedMove {
-			p.Moves, p.Revision = move.Actions, move.Revision
 		}
 		if !blockingAsk && hasDefault {
 			p.DefaultAt = defaultAsk.DefaultAt
@@ -222,7 +208,6 @@ func buildHome(yardName string, board *yard.FlowsBoard, openCards []yard.Card, w
 			p.Expected = cleanExpected(arrivals.Rows[rank].Expected)
 		}
 		if hasAsk {
-			p.AskCardID = askCard.ID
 			p.AskNumber = askCard.Ask
 			if !askCard.Since.IsZero() {
 				since := askCard.Since
@@ -319,170 +304,6 @@ func buildHome(yardName string, board *yard.FlowsBoard, openCards []yard.Card, w
 		parcels = []parcelItem{}
 	}
 	return homeResponse{Yard: yardName, Counts: counts, Parcels: parcels, Lines: buildLines(board, asksByBead)}
-}
-
-// lineBadgeOrder keeps depot and stage badges stable: flow health first,
-// then what waits on the operator.
-var lineBadgeOrder = []string{"paused", "unrouted", "waits", "your_turn", "held"}
-
-// buildLines projects the Lines tab from the same Flows snapshot the parcels
-// use: per-depot seat sums over distinct routed groups (Taken is yard-wide
-// per group on FlowsStage, so each group counts once), bottleneck badges,
-// a folded backlog and the depot's 24h landings newest first.
-func buildLines(board *yard.FlowsBoard, asksByBead map[string]yard.Card) []depotLine {
-	lines := []depotLine{}
-	if board == nil {
-		return lines
-	}
-	for _, d := range board.Depots {
-		line := depotLine{Backlog: lineBacklog{Beads: []lineBead{}}}
-		line.Depot = d.Name
-		seenGroup := map[string]bool{}
-		seenBead := map[string]bool{}
-		badgeSet := map[string]bool{}
-		stageByName := map[string]int{}
-		stageSets := map[string]map[string]bool{}
-		landings := map[string]lineLanding{}
-		take := func(b yard.FlowBead) (lineBead, bool) {
-			if b.Bead == "" || seenBead[b.Bead] {
-				return lineBead{}, false
-			}
-			seenBead[b.Bead] = true
-			return toLineBead(b, asksByBead), true
-		}
-		for _, f := range d.Flows {
-			for _, l := range f.Landings {
-				if l.Bead == "" {
-					continue
-				}
-				if prev, ok := landings[l.Bead]; !ok || l.LandedAt.After(prev.LandedAt) {
-					landings[l.Bead] = lineLanding{Bead: l.Bead, Title: l.Title, LandedAt: l.LandedAt}
-				}
-			}
-			for _, st := range f.Stages {
-				if st.Group != "" && !seenGroup[st.Group] {
-					seenGroup[st.Group] = true
-					if st.Limit != nil {
-						line.Seats.Capped = true
-						line.Seats.Limit += *st.Limit
-						if st.Taken != nil {
-							line.Seats.Taken += *st.Taken
-						}
-					}
-				}
-				if len(st.Beads) == 0 {
-					continue
-				}
-				if st.Stage == "backlog" {
-					for _, b := range st.Beads {
-						lb, ok := take(b)
-						if !ok {
-							continue
-						}
-						line.Backlog.Beads = append(line.Backlog.Beads, lb)
-						if lb.OpenAsk {
-							badgeSet["your_turn"] = true
-						}
-						if lb.Held {
-							badgeSet["held"] = true
-						}
-					}
-					continue
-				}
-				stage := lineStage{Stage: st.Stage, Human: st.Human}
-				set := map[string]bool{}
-				if st.Limit != nil && *st.Limit == 0 {
-					set["paused"] = true
-				}
-				if st.Group == "" && st.Limit == nil && !st.Terminal {
-					set["unrouted"] = true
-				}
-				full := st.Limit != nil && *st.Limit > 0 && st.Taken != nil && *st.Taken >= *st.Limit
-				for _, b := range st.Beads {
-					lb, ok := take(b)
-					if !ok {
-						continue
-					}
-					stage.Beads = append(stage.Beads, lb)
-					if lb.OpenAsk {
-						set["your_turn"] = true
-					}
-					if lb.Held {
-						set["held"] = true
-					}
-					if full && !b.Working {
-						set["waits"] = true
-					}
-				}
-				if len(stage.Beads) == 0 {
-					continue
-				}
-				stage.Open = len(stage.Beads)
-				if idx, dup := stageByName[st.Stage]; dup {
-					cur := &line.Stages[idx]
-					cur.Human = cur.Human || stage.Human
-					cur.Beads = append(cur.Beads, stage.Beads...)
-					cur.Open = len(cur.Beads)
-					for badge := range set {
-						stageSets[st.Stage][badge] = true
-						badgeSet[badge] = true
-					}
-					cur.Badges = orderedBadges(stageSets[st.Stage])
-					continue
-				}
-				stage.Badges = orderedBadges(set)
-				stageByName[st.Stage] = len(line.Stages)
-				stageSets[st.Stage] = set
-				for _, badge := range stage.Badges {
-					badgeSet[badge] = true
-				}
-				line.Stages = append(line.Stages, stage)
-			}
-		}
-		line.Backlog.Count = len(line.Backlog.Beads)
-		for _, l := range landings {
-			line.Landings = append(line.Landings, l)
-		}
-		slices.SortFunc(line.Landings, func(a, b lineLanding) int {
-			if c := b.LandedAt.Compare(a.LandedAt); c != 0 {
-				return c
-			}
-			return cmp.Compare(a.Bead, b.Bead)
-		})
-		if len(line.Stages) == 0 && line.Backlog.Count == 0 && len(line.Landings) == 0 {
-			continue
-		}
-		line.Badges = orderedBadges(badgeSet)
-		lines = append(lines, line)
-	}
-	return lines
-}
-
-func toLineBead(b yard.FlowBead, asksByBead map[string]yard.Card) lineBead {
-	_, hasAsk := asksByBead[b.Bead]
-	lb := lineBead{ID: b.Bead, Title: b.Title, Working: b.Working,
-		Held: b.Hold || b.HeldBy != "" || b.Tone == "red", OpenAsk: hasAsk}
-	switch {
-	case hasAsk:
-		lb.State = "wait"
-	case lb.Held:
-		lb.State = "fault"
-	case b.Working:
-		lb.State = "run"
-	default:
-		lb.State = "idle"
-	}
-	return lb
-}
-
-func orderedBadges(set map[string]bool) []string {
-	var out []string
-	for _, b := range lineBadgeOrder {
-		if set[b] {
-			out = append(out, b)
-		}
-	}
-	return out
 }
 
 func flowStageDots(stages []yard.FlowsStage, current int) stageDots {

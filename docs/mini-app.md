@@ -7,8 +7,27 @@ watching bead parcels and their lines. The canonical asks stay in Telegram
 chat, answered through the resurfaced native cards; the Mini App never takes
 over asking. This guide covers the threat model, the `[mini]` settings, the
 Cloudflare Tunnel ingress rule that exposes only `/mini/*`, and the BotFather
-Web App setup. Phase 1.1 ships the shell, the auth gate and
-`GET /mini/api/bootstrap`; parcel reads arrive in later phases.
+Web App setup.
+
+### Shipped endpoints
+
+All API routes sit under `<base_path>/api` and require `X-Telegram-Init-Data`:
+
+- `GET <base_path>` / `GET <base_path>/` — self-contained Svelte shell (gzip when
+  accepted, `Vary: Accept-Encoding`, weak SHA-256 `ETag` with `304 Not Modified`).
+- `GET /api/bootstrap` — yard name, bot username, language and `mini.*` strings.
+- `GET /api/home` — parcel list, attention counts, ETA ranks and depot `Lines`
+  projection (parallel `yard.sock` reads, weak SHA-256 `ETag` / `304`).
+- `GET /api/beads/{id}` — bead timeline, open/default asks, available moves,
+  `diff --stat`, forge link and visual attachments (reads `local_read_url` with
+  `yard.sock` fallback, weak SHA-256 `ETag` / `304`).
+- `GET /api/beads/{id}/screen` — ANSI-stripped, secret-filtered tail of the
+  most recently started running session.
+- `GET /api/media/{id}/{hash}` — authenticated visual blob read (`ETag` / `304`).
+- `POST /api/beads/{id}/open-ask` — resurfaces the canonical ask card in chat
+  (debounced per card ID).
+- `POST /api/beads/{id}/move` and `POST /api/beads/{id}/release` — revision-checked
+  stage moves and session releases.
 
 ## Architecture & threat model
 
@@ -109,7 +128,7 @@ operator — both fail closed by design.
 [mini]
 enabled         = false                        # true serves <base_path>/* (needs [yardr] home + operator)
 # base_path    = "/example"                    # mount prefix, default "/mini"
-local_read_url  = "http://127.0.0.1:8793"      # loopback read endpoint for later phases
+local_read_url  = "http://127.0.0.1:8793"      # loopback read endpoint for parcel details
 max_age_seconds = 3600                         # initData replay window, 60..86400
 # forge_base_url = "https://forge.example"     # optional outbound link base
 ```
@@ -123,7 +142,8 @@ max_age_seconds = 3600                         # initData replay window, 60..864
   `https://mini.example.com/example/`). A trailing slash is trimmed; `/`,
   `/v1` and anything under `/v1/` are refused.
 - `local_read_url` (default `http://127.0.0.1:8793`) is the loopback HTTP
-  endpoint later phases read parcels through. It must be an `http://`
+  endpoint parcel detail views read through (falling back to `yard.sock` when
+  unreachable). It must be an `http://`
   URL on `127.0.0.1`, `::1` or `localhost` with an explicit port and no
   userinfo, query, fragment or path traversal.
 - `max_age_seconds` (default `3600`, valid `60`–`86400`) bounds how old a
@@ -135,7 +155,7 @@ max_age_seconds = 3600                         # initData replay window, 60..864
 Unknown `[mini]` keys are reported, never fatal, like every other table.
 See [`configuration.md`](configuration.md) for the full settings reference.
 
-## UX scope & guardrails (Phase 1.1)
+## UX scope & guardrails
 
 - **Two tabs only**: `Parcels` and `Lines`. No third surface, no settings
   screen, no in-app asking.

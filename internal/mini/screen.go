@@ -43,7 +43,13 @@ func (s *Server) handleScreen(w http.ResponseWriter, r *http.Request, id string)
 		writeError(w, http.StatusNotFound, "no live session")
 		return
 	}
-	screen, err := s.yard.SessionScreen(r.Context(), sessions[0].ID)
+	best := sessions[0]
+	for _, sess := range sessions[1:] {
+		if c := sess.StartedAt.Compare(best.StartedAt); c > 0 || (c == 0 && sess.ID > best.ID) {
+			best = sess
+		}
+	}
+	screen, err := s.yard.SessionScreen(r.Context(), best.ID)
 	if errors.Is(err, yard.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "no live session")
 		return
@@ -54,9 +60,9 @@ func (s *Server) handleScreen(w http.ResponseWriter, r *http.Request, id string)
 		return
 	}
 	writeJSON(w, http.StatusOK, screenResponse{
-		Session: sessions[0].ID,
-		Stage:   sessions[0].Stage,
-		Model:   sessions[0].Model,
+		Session: best.ID,
+		Stage:   best.Stage,
+		Model:   best.Model,
 		Lines:   screenTail(screen, s.botToken),
 	})
 }
