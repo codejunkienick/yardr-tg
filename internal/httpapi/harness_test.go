@@ -33,6 +33,7 @@ const (
 // fakes are the Telegram Bot API, the yard's hook and yard.sock.
 type fakes struct {
 	tg    *testutil.Telegram
+	bot   *tg.Client
 	y     *testutil.Yard
 	hooks testutil.Log
 	// noCards leaves native cards unowned: relay and API get nil Cards.
@@ -102,8 +103,8 @@ func startBare(t *testing.T) *bridge {
 func startWith(t *testing.T, reactions string, setup ...func(*fakes)) *bridge {
 	t.Helper()
 	f := &fakes{y: testutil.NewYard(t)}
-	var bot *tg.Client
-	f.tg, bot = testutil.NewTelegram(t)
+	f.tg, f.bot = testutil.NewTelegram(t)
+	bot := f.bot
 	const card = `{"id":"ask:yt-2:1","kind":"stage_ask","state":"open","turn":1,"bead":"yt-2","ask":1,
 		"since":"2026-12-01T09:00:00Z","title":"Ship it?","options":[{"label":"Yes"},{"label":"No"}],
 		"actions":[{"action":"pick","label":"Pick","options":[{"number":1,"label":"Yes"},{"number":2,"label":"No"}]}]}`

@@ -23,7 +23,7 @@ const (
 	ErrNotSent DeliveryKind = iota + 1
 	// ErrUnconfirmed: the request was written but no usable answer came back
 	// (timeout, EOF, reset, a 5xx, an unreadable 2xx). Telegram may have acted
-	// on it; the caller decides whether duplicate delivery is acceptable.
+	// on it; the caller must reconcile and never resend blind.
 	ErrUnconfirmed
 )
 

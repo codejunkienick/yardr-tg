@@ -241,15 +241,21 @@ func (c *Client) decode(method string, mutating, written bool, resp *http.Respon
 		err = errors.New("response larger than the cap")
 	}
 	if err != nil {
+		if resp.StatusCode == http.StatusTooManyRequests {
+			return &RateLimitError{Method: method, RetryAfter: time.Second, Description: "unreadable response body"}
+		}
 		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
 			return &APIError{Method: method, Code: resp.StatusCode, Description: "unreadable response body"}
+		}
+		if resp.StatusCode >= 500 {
+			de := c.transportError(method, mutating, written, err)
+			de.Transport = readFailed
+			de.Code, de.Description = resp.StatusCode, "unreadable response body"
+			return de
 		}
 		// A request answered at all was written; its verdict is lost.
 		de := c.transportError(method, mutating, true, err)
 		de.Transport = readFailed
-		if resp.StatusCode >= 500 {
-			de.Code, de.Description = resp.StatusCode, "unreadable response body"
-		}
 		return de
 	}
 	var env apiResponse

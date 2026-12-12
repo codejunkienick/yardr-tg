@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -24,11 +23,12 @@ import (
 
 // Answer reasons and failure kinds, as the Python bridge's receipts.
 const (
-	permanent       = "permanent"
-	transient       = "transient"
-	reasonNotSent   = "transport_unavailable_not_sent"
-	reasonAmbiguous = "ambiguous_delivery_requires_manual_reconciliation"
-	reasonTooLong   = "text_required_maximum_4096_utf16_units"
+	permanent        = "permanent"
+	transient        = "transient"
+	reasonNotSent    = "transport_unavailable_not_sent"
+	reasonAmbiguous  = "ambiguous_delivery_requires_manual_reconciliation"
+	reasonTooLong    = "text_required_maximum_4096_utf16_units"
+	maxRateLimitWait = 10 * time.Second
 )
 
 // receipt is a delivery's answer.
@@ -71,8 +71,6 @@ type outbound struct {
 	files            []file
 	keyboard         *tg.InlineKeyboardMarkup
 	asks             []store.AgentAsk // the ask: and act: ids the keyboard carries
-
-	retryAmbiguous bool // ordinary /v1/send only
 }
 
 // optionLineRE is one lettered option line of the visible text: a bullet,
@@ -271,47 +269,41 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 }
 
 func (s *Server) deliver(ctx context.Context, o outbound, body string, files []media.Outbound) ([]string, string, error) {
-	var last, ambiguous error
-attempts:
 	for attempt := 0; ; attempt++ {
 		ids, fallback, err := s.telegram(ctx, o, body, files)
-		if err == nil || !o.retryAmbiguous {
+		if err == nil || attempt == 2 || ctx.Err() != nil {
 			return ids, fallback, err
 		}
-		last = err
-		if tg.IsUnconfirmed(err) {
-			ambiguous = err
+		delay, ok := s.retryDelay(err, attempt)
+		if !ok {
+			return nil, "", err
 		}
-		if attempt == 2 || !retryableSend(err) {
-			break
-		}
-		timer := time.NewTimer(time.Duration(attempt+1) * s.sendRetryBackoff)
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			break attempts
+			return nil, "", err
 		case <-timer.C:
 		}
 	}
-	if ambiguous != nil {
-		// A later refusal cannot prove that an earlier attempt was not sent.
-		return nil, "", ambiguous
-	}
-	return nil, "", last
 }
 
-func retryableSend(err error) bool {
+// retryDelay reports whether err proves Telegram did not accept the request
+// and how long to wait before retrying inside the same ledger reservation.
+func (s *Server) retryDelay(err error, attempt int) (time.Duration, bool) {
+	backoff := time.Duration(attempt+1) * s.sendRetryBackoff
+	var rl *tg.RateLimitError
+	if errors.As(err, &rl) {
+		if rl.RetryAfter > maxRateLimitWait {
+			return 0, false
+		}
+		return max(rl.RetryAfter, backoff), true
+	}
 	var de *tg.DeliveryError
-	if !errors.As(err, &de) {
-		return false
+	if errors.As(err, &de) && de.Kind == tg.ErrNotSent && (de.Transport || de.Code >= 500) {
+		return backoff, true
 	}
-	switch de.Code {
-	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-		return true
-	case 0:
-		return de.Kind == tg.ErrUnconfirmed && de.Transport
-	}
-	return false
+	return 0, false
 }
 
 func attachmentRefusal(fs []file, spoiler bool) string {
@@ -403,7 +395,9 @@ func (s *Server) telegram(ctx context.Context, o outbound, body string, files []
 		if err != nil {
 			return nil, "", err
 		}
-		sent = []tg.Message{*m}
+		if m != nil {
+			sent = []tg.Message{*m}
+		}
 	case 1:
 		p := tg.SendMediaParams{ChatID: chat, MessageThreadID: thread, File: files[0].File,
 			DisableNotification: o.silent, HasSpoiler: o.spoiler, ReplyParameters: reply, PlainFallback: true, ReplyMarkup: o.keyboard}
@@ -418,7 +412,9 @@ func (s *Server) telegram(ctx context.Context, o outbound, body string, files []
 		if err != nil {
 			return nil, "", err
 		}
-		sent = []tg.Message{*m}
+		if m != nil {
+			sent = []tg.Message{*m}
+		}
 	default:
 		group := make([]tg.InputMedia, len(files))
 		for i, f := range files {
@@ -434,11 +430,15 @@ func (s *Server) telegram(ctx context.Context, o outbound, body string, files []
 		}
 		sent = ms
 	}
-	if len(sent) == 0 {
-		return nil, "", &tg.DeliveryError{Kind: tg.ErrUnconfirmed, Method: "send", Err: errors.New("no message in the answer")}
+	want := max(1, len(files))
+	if len(sent) != want {
+		return nil, "", &tg.DeliveryError{Kind: tg.ErrUnconfirmed, Method: "send", Err: errors.New("incomplete message receipt in the answer")}
 	}
 	ids := make([]string, len(sent))
 	for i, m := range sent {
+		if m.MessageID <= 0 {
+			return nil, "", &tg.DeliveryError{Kind: tg.ErrUnconfirmed, Method: "send", Err: errors.New("non-positive message_id in the answer")}
+		}
 		ids[i] = strconv.FormatInt(m.MessageID, 10)
 	}
 	return ids, sent[0].FormatFallback, nil

@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -719,6 +720,21 @@ func TestServerErrorsAndUnreadableAnswersAreUnconfirmed(t *testing.T) {
 		if strings.Contains(err.Error(), "not json") || strings.Contains(err.Error(), "bad gateway") {
 			t.Fatalf("answer %d error echoes the body: %v", i, err)
 		}
+	}
+	// Pre-write 503 with unreadable body stays NotSent; unreadable 429 is a RateLimitError.
+	badBody := func(code int) *Client {
+		cl := New(testToken)
+		cl.HTTP = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: code, Header: http.Header{}, Body: io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))}, nil
+		})}
+		return cl
+	}
+	if _, err := badBody(503).SendMessage(context.Background(), SendMessageParams{ChatID: 1, Text: "x"}); !IsNotSent(err) {
+		t.Fatalf("pre-write unreadable 503: %v", err)
+	}
+	var rl *RateLimitError
+	if _, err := badBody(429).SendMessage(context.Background(), SendMessageParams{ChatID: 1, Text: "x"}); !errors.As(err, &rl) || rl.RetryAfter != time.Second {
+		t.Fatalf("unreadable 429: %v", err)
 	}
 }
 

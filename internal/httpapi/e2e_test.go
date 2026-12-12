@@ -3,6 +3,7 @@ package httpapi_test
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -321,7 +322,7 @@ func TestSendRefusals(t *testing.T) {
 }
 
 // A key is one delivery: replays use the ledger, another text under the
-// same key is refused, and an exhausted delivery stays ambiguous.
+// same key is refused, and a cut-after-accept stays ambiguous without retrying.
 func TestSendLedger(t *testing.T) {
 	b := start(t)
 	for range 2 {
@@ -343,46 +344,93 @@ func TestSendLedger(t *testing.T) {
 		t.Fatalf("unconfirmed send %v", ans)
 	}
 	b.tg.Cut.Store(false)
-	if _, ans := b.post(t, "/v1/send", secret, map[string]any{"text": "lost", "key": "u"}); ans["delivered"] != false {
-		t.Fatalf("retry of an unconfirmed send %v", ans)
+	if _, ans := b.post(t, "/v1/send", secret, map[string]any{"text": "lost", "key": "u"}); ans["delivered"] != false || ans["reason"] != "ambiguous_delivery_requires_manual_reconciliation" {
+		t.Fatalf("replay of an unconfirmed send %v", ans)
 	}
-	if n := len(b.called("sendMessage")); n != 4 {
-		t.Fatalf("sendMessage %d times, want one success and three cuts", n)
+	if n := len(b.called("sendMessage")); n != 2 {
+		t.Fatalf("sendMessage %d times, want one success and one cut", n)
 	}
 }
 
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
+
 func TestSendRetryPolicy(t *testing.T) {
-	const cut = -1
+	const (
+		cut           = -1
+		preWriteErr   = -2
+		preWrite503   = -3
+		zeroID        = -4
+		shortAlbum    = -5
+		zeroAlbumID   = -6
+		rateLimitLong = -7
+		ambiguous     = "ambiguous_delivery_requires_manual_reconciliation"
+	)
 	for _, tc := range []struct {
 		name, path, method string
 		replies            []int
 		reason             string
+		replayRecovers     bool
 	}{
-		{"cut recovers", "/v1/send", "sendMessage", []int{cut, 200}, ""},
-		{"gateway recovers", "/v1/send", "sendMessage", []int{502, 503, 200}, ""},
-		{"multipart reopens", "/v1/send", "sendDocument", []int{504, 200}, ""},
-		{"rate limit", "/v1/send", "sendMessage", []int{429}, "telegram_rejected_not_sent_429"},
-		{"rejection", "/v1/send", "sendMessage", []int{400}, "telegram_rejected_not_sent_400"},
-		{"other server error", "/v1/send", "sendMessage", []int{500}, "ambiguous_delivery_requires_manual_reconciliation"},
-		{"later rejection", "/v1/send", "sendMessage", []int{502, 400}, "ambiguous_delivery_requires_manual_reconciliation"},
-		{"native ask", "/v1/run-ask", "sendMessage", []int{cut}, "ambiguous_delivery_requires_manual_reconciliation"},
+		{"pre-write transport recovers", "/v1/send", "sendMessage", []int{preWriteErr, 200}, "", false},
+		{"pre-write 503 recovers", "/v1/send", "sendMessage", []int{preWrite503, 200}, "", false},
+		{"multipart reopens", "/v1/send", "sendDocument", []int{preWriteErr, 200}, "", false},
+		{"rate limit recovers", "/v1/send", "sendMessage", []int{429, 200}, "", false},
+		{"rate limit over cap", "/v1/send", "sendMessage", []int{rateLimitLong}, "telegram_rejected_not_sent_429", true},
+		{"cut stays ambiguous", "/v1/send", "sendMessage", []int{cut}, ambiguous, false},
+		{"gateway 502 ambiguous", "/v1/send", "sendMessage", []int{502}, ambiguous, false},
+		{"gateway 504 ambiguous", "/v1/send", "sendMessage", []int{504}, ambiguous, false},
+		{"server 500 ambiguous", "/v1/send", "sendMessage", []int{500}, ambiguous, false},
+		{"rejection", "/v1/send", "sendMessage", []int{400}, "telegram_rejected_not_sent_400", false},
+		{"native ask cut", "/v1/run-ask", "sendMessage", []int{cut}, ambiguous, false},
+		{"zero message id", "/v1/send", "sendMessage", []int{zeroID}, ambiguous, false},
+		{"short album receipt", "/v1/send", "sendMediaGroup", []int{shortAlbum}, ambiguous, false},
+		{"album zero message id", "/v1/send", "sendMediaGroup", []int{zeroAlbumID}, ambiguous, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var attempts atomic.Int32
 			b := startWith(t, "", func(f *fakes) {
+				base := f.bot.HTTP.Transport
+				f.bot.HTTP.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					if strings.HasSuffix(r.URL.Path, "/"+tc.method) {
+						i := int(attempts.Add(1) - 1)
+						if i < len(tc.replies) {
+							switch tc.replies[i] {
+							case preWriteErr:
+								return nil, errors.New("dial tcp: connection refused")
+							case preWrite503:
+								return &http.Response{StatusCode: 503, Header: http.Header{},
+									Body: io.NopCloser(strings.NewReader(`{"ok":false,"error_code":503,"description":"Service Unavailable"}`))}, nil
+							}
+						}
+					}
+					return base.RoundTrip(r)
+				})
 				f.tg.Reply = func(w http.ResponseWriter, c testutil.Call) bool {
 					if c.Method != tc.method {
 						return false
 					}
-					i := len(f.called(tc.method)) - 1
+					i := int(attempts.Load() - 1)
 					if i >= len(tc.replies) {
 						return false
 					}
 					status := tc.replies[i]
 					f.tg.Cut.Store(status == cut)
-					if status == cut || status == 200 {
+					switch status {
+					case cut, 200:
 						return false
+					case rateLimitLong:
+						testutil.JSON(w, 429, map[string]any{"ok": false, "error_code": 429, "parameters": map[string]any{"retry_after": 30}})
+					case zeroID:
+						testutil.JSON(w, 200, map[string]any{"ok": true, "result": map[string]any{"message_id": 0}})
+					case shortAlbum:
+						testutil.JSON(w, 200, map[string]any{"ok": true, "result": []map[string]any{{"message_id": 10}}})
+					case zeroAlbumID:
+						testutil.JSON(w, 200, map[string]any{"ok": true, "result": []map[string]any{{"message_id": 10}, {"message_id": 0}}})
+					default:
+						testutil.JSON(w, status, map[string]any{"ok": false, "error_code": status})
 					}
-					testutil.JSON(w, status, map[string]any{"ok": false, "error_code": status})
 					return true
 				}
 			})
@@ -397,15 +445,39 @@ func TestSendRetryPolicy(t *testing.T) {
 				}
 				body["attachment"] = path
 			}
+			if tc.method == "sendMediaGroup" {
+				dir := t.TempDir()
+				var paths []string
+				for _, name := range []string{"a.txt", "b.txt"} {
+					p := filepath.Join(dir, name)
+					if err := os.WriteFile(p, []byte(name), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					paths = append(paths, p)
+				}
+				body["attachments"] = paths
+			}
 			code, ans := b.post(t, tc.path, secret, body)
 			if code != 200 || ans["delivered"] != (tc.reason == "") || tc.reason != "" && ans["reason"] != tc.reason {
 				t.Fatalf("response %d %v", code, ans)
 			}
-			if n := len(b.called(tc.method)); n != len(tc.replies) {
+			if n := int(attempts.Load()); n != len(tc.replies) {
 				t.Fatalf("%s attempts %d, want %d", tc.method, n, len(tc.replies))
 			}
 			if tc.method == "sendDocument" && b.tg.Last().Document != "file.txt:payload" {
 				t.Fatalf("retried document was not uploaded")
+			}
+			// Same-key replay: delivered and ambiguous stay idempotent; proven non-delivery can retry.
+			if tc.reason == "" || tc.reason == ambiguous {
+				_, replay := b.post(t, tc.path, secret, body)
+				if replay["delivered"] != (tc.reason == "") || replay["message_id"] != ans["message_id"] || int(attempts.Load()) != len(tc.replies) {
+					t.Fatalf("replay %v (attempts %d)", replay, attempts.Load())
+				}
+			} else if tc.replayRecovers {
+				_, replay := b.post(t, tc.path, secret, body)
+				if replay["delivered"] != true || int(attempts.Load()) != len(tc.replies)+1 {
+					t.Fatalf("failed-key replay %v (attempts %d)", replay, attempts.Load())
+				}
 			}
 		})
 	}
