@@ -748,6 +748,14 @@ export class MiniState {
   selectInboxFilter = (next: InboxFilter) => {
     if (this.inboxFilter === next) return;
     this.inboxFilter = next;
+    if (
+      this.inboxSelectedKey &&
+      !filterInboxItems(this.inboxItems, next).some(
+        (item) => item.key === this.inboxSelectedKey,
+      )
+    ) {
+      this.inboxSelectedKey = "";
+    }
     this.inboxScrollTop = 0;
     haptic?.selectionChanged();
   };
@@ -760,6 +768,8 @@ export class MiniState {
     } catch {}
     this.inbox = undefined;
     this.inboxSelectedKey = "";
+    this.inboxFocusKey = "";
+    this.inboxUpdatedAt = undefined;
     this.inboxScrollTop = 0;
     haptic?.selectionChanged();
     void this.loadInbox();
@@ -807,11 +817,17 @@ export class MiniState {
     const request = new AbortController();
     this.#inboxRequest = request;
     const startedSeq = this.#inboxStaleSeq;
+    const scope = this.inboxScope;
     this.inboxLoading = true;
     this.inboxIssue = undefined;
     try {
-      const result = await this.api.inbox(request.signal, this.inboxScope);
-      if (request.signal.aborted || !this.inboxOpen) return;
+      const result = await this.api.inbox(request.signal, scope);
+      if (
+        request.signal.aborted ||
+        !this.inboxOpen ||
+        scope !== this.inboxScope
+      )
+        return;
       if (
         !result ||
         !Array.isArray(result.items) ||

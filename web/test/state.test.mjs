@@ -180,10 +180,16 @@ describe("mini back stack and toasts", () => {
     assert.equal(s.inboxFiltered.length, 1);
     s.selectInboxItem("mail:2");
     assert.equal(s.inboxSelectedItem?.key, "mail:2");
+    // A filter that hides the selected item clears the selection.
+    s.selectInboxFilter("internal");
+    assert.equal(s.inboxSelectedKey, "");
+    s.selectInboxFilter("external");
+    s.selectInboxItem("mail:2");
 
     // Switching scope refetches with the scope and drops the selection.
     s.selectInboxScope("crew");
     assert.equal(s.inboxSelectedKey, "");
+    assert.equal(s.inbox, undefined);
     await s.loadInbox();
     assert.ok(urls.at(-1).endsWith("/inbox?scope=crew"));
     s.selectInboxScope("mine");
@@ -270,6 +276,47 @@ describe("mini back stack and toasts", () => {
       s.inbox?.items.map((i) => i.key),
       ["mail:fresh"],
     );
+  });
+
+  test("late response for the previous scope never lands after a scope switch", async () => {
+    const release = {};
+    const page = (key) =>
+      new Response(
+        JSON.stringify({
+          items: [
+            {
+              key,
+              kind: "mail",
+              origin: "internal",
+              at: "2026-12-12T10:00:00Z",
+            },
+          ],
+          unavailable: [],
+          limited: [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    // Ignores the abort signal, like a response already in flight.
+    globalThis.fetch = (url) =>
+      new Promise((resolve) => {
+        release[String(url).split("scope=")[1]] = () =>
+          resolve(page(`mail:${String(url).split("scope=")[1]}`));
+      });
+    try {
+      const s = new state.MiniState();
+      const first = s.openInbox();
+      s.selectInboxScope("crew");
+      release.crew();
+      release.mine();
+      await first;
+      await new Promise((r) => setTimeout(r, 0));
+      assert.deepEqual(
+        s.inbox?.items.map((i) => i.key),
+        ["mail:crew"],
+      );
+    } finally {
+      globalThis.sessionStorage?.removeItem("mini.inbox_scope");
+    }
   });
 
   test("403 clears inbox, disables actions and stops retries until relaunch", async () => {

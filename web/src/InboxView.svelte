@@ -17,6 +17,7 @@
   } from "./api";
   import InboxDetail from "./InboxDetail.svelte";
   import InboxSources from "./InboxSources.svelte";
+  import { listKeys } from "./listKeys";
   import type { Issue } from "./state.svelte";
 
   interface Props {
@@ -97,7 +98,7 @@
 
   const filters: InboxFilter[] = ["all", "internal", "external"];
   const scopes: InboxScope[] = ["mine", "crew"];
-  let feedEl = $state<HTMLDivElement>();
+  let feedEl = $state<HTMLElement>();
   let sourcesBtnEl = $state<HTMLButtonElement>();
 
   onMount(() => {
@@ -358,7 +359,7 @@
           {/each}
         </fieldset>
 
-        <div class="feed" bind:this={feedEl}>
+        <section class="feed" bind:this={feedEl} aria-label={tr("mini.inbox_title")} onkeydown={listKeys}>
           {#if inbox?.unavailable?.length}
             <div class="partial-alert" role="status">
               <span>{tr("mini.inbox_partial_banner", { sections: sectionNames(inbox.unavailable) })}</span>
@@ -420,6 +421,7 @@
                   type="button"
                   class="entry pinned"
                   class:selected={selectedKey === it.key}
+                  data-row
                   data-inbox-key={it.key}
                   aria-current={selectedKey === it.key ? "true" : undefined}
                   onclick={() => pick(it.key)}
@@ -454,6 +456,7 @@
                   type="button"
                   class="entry"
                   class:selected={selectedKey === it.key}
+                  data-row
                   data-inbox-key={it.key}
                   aria-current={selectedKey === it.key ? "true" : undefined}
                   onclick={() => pick(it.key)}
@@ -526,7 +529,7 @@
               {/each}
             {/if}
           {/if}
-        </div>
+        </section>
 
         <button
           type="button"
@@ -705,7 +708,7 @@
     cursor: pointer;
   }
 
-  .filters button:first-child {
+  .filters:not(.scopes) button:first-child {
     flex: 0.72;
   }
 
