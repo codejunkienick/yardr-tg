@@ -386,18 +386,22 @@ and the app asks you to reconnect first when the view is stale.
   `Couldn't refresh` banner with `Retry`; the `Parcels` header, `Crew` and
   `Timers` mark their own data stale. `Tests stale` and `Expert stale` mean the
   head moved. `403` anywhere (an expired `initData` or another account) clears
-  what was shown, stops the event stream and every read, disables chat handoff
-  and shows `Session expired`: reopen the Mini App from Telegram.
+  `Inbox`, `Crew`, `Timers` and the open crew terminal, stops the event stream
+  and every read, disables chat handoff and shows `Session expired`: reopen
+  the Mini App from Telegram. An already-loaded `Parcels` list or parcel
+  reader stays on screen behind the banner.
 
 ### Credential safeguards
 
 What the app protects against is enforced by the bridge before bytes reach the
 browser, not by the page.
 
-- Terminal output (worker and crew) is stripped of ANSI and control characters
-  and withheld whole (`Screen withheld`) when it, or its rows rejoined, match a
-  secret: configured token values, private-key headers, `user:pass@` URLs and
-  netrc-style credentials. Output is tailed to 40 lines and 16 KiB.
+- Terminal output is stripped of ANSI and control characters and tailed to 40
+  lines and 16 KiB. A worker screen whose plain text matches a configured
+  secret comes back blank (empty `lines`, no notice). A crew screen is checked
+  harder — raw, plain and rejoined rows against credential shapes, private-key
+  headers, `user:pass@` URLs and netrc-style credentials — and withheld whole
+  (`Screen withheld`) on a match.
 - Mail, notifications and hook text that looks like a credential is withheld
   before clipping and shown as `Content withheld for safety`; a timer reason
   is shown as `Reason withheld`. Sensitive asks show a placeholder and point to
