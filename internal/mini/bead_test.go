@@ -374,6 +374,39 @@ func TestMiniScreen(t *testing.T) {
 		})
 	}
 
+	// A crew line's tail runs every check over the whole screen before
+	// clipping, rows rejoined, and says hidden apart from blank.
+	mark := func(s string) bool { return match(s) || strings.Contains(s, "MARK") }
+	for _, tc := range []struct {
+		name, in, want string
+		hidden         bool
+	}{
+		{"blank", "\x1b[0m\n  \n", "", false},
+		{"harmless", "see https://example.com/a?b=1 ~/.netrc /etc/ssh/id_ed25519.pub\n", "see https://example.com/a?b=1 ~/.netrc /etc/ssh/id_ed25519.pub", false},
+		{"tail40", many, want40, false},
+		{"private_key_preclip", "-----BEGIN \x1b[1mOPENSSH PRIVATE KEY-----\n" + many, "", true},
+		{"url_credential", "git clone https://bob:hunter2@example.com/r.git", "", true},
+		{"url_credential_wrapped", "https://bob:hun\nter2@example.com/r\n", "", true},
+		{"netrc_preclip", "machine example.com\nlogin bob\npassword hunter2\n" + many, "", true},
+		{"matcher_wrapped", "ok MA\nRK\n", "", true},
+		{"token_preclip", "BOT_TOKEN=abc\n" + many, "", true},
+		{"key_format_char", "-----BEGIN OPENSSH PRI\u200bVATE KEY-----\n", "", true},
+		{"key_c1_wrapped", "-----BEGIN RSA PRIV\u0081\nATE KEY-----\n", "", true},
+		{"key_wrap_at_space", "-----BEGIN RSA PRIVATE \nKEY-----\n", "", true},
+		{"key_wrap_trimmed", "-----BEGIN RSA PRIVATE\nKEY-----\n", "", true},
+		{"pgp_key_block", "-----BEGIN PGP PRIVATE KEY BLOCK-----\n", "", true},
+		{"url_token_userinfo", "remote https://ghp_synthetic0token@example.com/r.git\n", "", true},
+		{"url_token_empty_password", "origin\thttps://AbC0synthetic9xyz:@example.com/r.git (fetch)\n", "", true},
+		{"netrc_glued_wrap", "$ cat ~/.netrc\nmachine example.com pass\nword hunter2\n", "", true},
+		{"ssh_and_format", "git@example.com:r.git ssh://git@example.com/r a\u200bb c\n", "git@example.com:r.git ssh://git@example.com/r ab c", false},
+	} {
+		t.Run("crew_tail/"+tc.name, func(t *testing.T) {
+			if got, hidden := crewScreenTail(tc.in, mark); got != tc.want || hidden != tc.hidden {
+				t.Fatalf("got %q hidden=%v", got, hidden)
+			}
+		})
+	}
+
 	now := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
 	live := []yard.Session{
 		{ID: "s8", Bead: "yt-run", Stage: "new", Model: "old", State: "running", StartedAt: now.Add(-time.Minute)},

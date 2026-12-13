@@ -75,6 +75,7 @@ func (s *Server) handleCrew(w http.ResponseWriter, r *http.Request) {
 // and mark the answer partial.
 func (s *Server) projectCrew(crew []yard.CrewMember) crewResponse {
 	resp := crewResponse{Members: []crewMember{}}
+	names := crewNameCounts(crew)
 	seen := make(map[string]bool, len(crew))
 	for _, m := range crew {
 		if !exactLineName(m.Name, s.hasSecret) || seen[m.Name] {
@@ -86,12 +87,14 @@ func (s *Server) projectCrew(crew []yard.CrewMember) crewResponse {
 			resp.Limited = true
 			continue
 		}
-		resp.Members = append(resp.Members, s.projectCrewMember(m))
+		resp.Members = append(resp.Members, s.projectCrewMember(m, names[m.Name] == 1))
 	}
 	return resp
 }
 
-func (s *Server) projectCrewMember(m yard.CrewMember) crewMember {
+// projectCrewMember keys only a line handleCrewScreen would read: unique
+// is whether the roster carries m's name once.
+func (s *Server) projectCrewMember(m yard.CrewMember, unique bool) crewMember {
 	out := crewMember{Name: m.Name, Enabled: m.Enabled, State: "unknown"}
 	switch m.State {
 	case "running", "stopped", "failed":
@@ -116,7 +119,7 @@ func (s *Server) projectCrewMember(m yard.CrewMember) crewMember {
 			pct := m.ContextPct
 			out.ContextPct, out.ContextAt = &pct, m.ContextAt
 		}
-		if m.Generation != "" {
+		if _, _, ok := lineTarget(m, s.hasSecret); ok && unique {
 			out.LineKey = s.lineKey(m.Name, m.Generation)
 		}
 	}

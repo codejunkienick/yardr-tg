@@ -288,6 +288,15 @@ func (c *Client) ListSessions(ctx context.Context, f SessionFilter) ([]Session, 
 	return out, c.Call(ctx, "ListSessions", []any{f}, &out)
 }
 
+// GetSession reads one session by its id.
+func (c *Client) GetSession(ctx context.Context, id string) (*Session, error) {
+	var s Session
+	if err := c.Call(ctx, "GetSession", []any{id}, &s); err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
 // Routes lists the routes.
 func (c *Client) Routes(ctx context.Context) ([]Route, error) {
 	var out []Route

@@ -260,6 +260,14 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, expiresAt t
 	case p == api+"/timers" && r.Method == http.MethodGet:
 		s.handleTimers(w, r)
 		return true
+	case strings.HasPrefix(p, api+"/crew/"):
+		// One escaped segment: an encoded slash or any query selects nothing.
+		key, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.EscapedPath(), api+"/crew/"), "/screen")
+		if !ok || r.Method != http.MethodGet || r.URL.RawQuery != "" || !lineKeyRE.MatchString(key) {
+			return false
+		}
+		s.handleCrewScreen(w, r, key)
+		return true
 	case p == api+"/events" && r.Method == http.MethodGet:
 		s.handleEvents(w, r, expiresAt)
 		return true

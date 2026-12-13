@@ -3,7 +3,9 @@ package mini
 import (
 	"errors"
 	"net/http"
+	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"yardr-tg/internal/config"
@@ -107,12 +109,91 @@ func (s *Server) handleInterrupt(w http.ResponseWriter, r *http.Request, id stri
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "session": best.ID})
 }
 
-// screenTail strips a styled session screen to plain text: ANSI CSI/OSC
-// sequences and other controls go, \n and \t stay, \r breaks a line. Any
-// screen the secret matcher flags is suppressed before clipping.
-// Otherwise the answer is the last screenLines lines trimmed of trailing
-// blanks, capped at screenBytes on a UTF-8 boundary.
+// screenTail strips a styled session screen to plain text (screenPlain).
+// Any screen the secret matcher flags is suppressed before clipping;
+// otherwise the answer is clipScreen of it.
 func screenTail(screen string, hasSecret func(string) bool) string {
+	plain := screenPlain(screen)
+	if secretMatcher(hasSecret)(plain) {
+		return ""
+	}
+	return clipScreen(plain)
+}
+
+// crewSecretRE adds crew-screen credential shapes beyond isSuspectText:
+// any private key header (armored OpenPGP's "PRIVATE KEY BLOCK" included)
+// with its words fused or spread by a wrap, and HTTP(S) userinfo, which
+// carries an access token even with no or an empty password. SSH usernames,
+// credential-free URLs, paths and filenames do not match.
+var crewSecretRE = regexp.MustCompile(`(?i)-----\s*BEGIN[A-Z0-9\s]*PRIVATE\s*KEY|https?://[^\s/@:?#]+:?@`)
+
+// crewScanWindow bounds each row-start rescan of a fused join.
+const crewScanWindow = 1 << 10
+
+// crewScreenTail is screenTail for a crew line, reporting a withheld screen
+// apart from a blank one. Unicode format characters and remaining controls
+// go and Unicode spaces become plain ones (crewPlain). Before any clipping,
+// the raw screen, its plain text and its rows rejoined fused (a wrap inside
+// a word) and spaced (a wrap at a word break, trailing blanks trimmed) go
+// through the secret matcher, the Mini's private key, URL credential and
+// netrc checks (isSuspectText) and crewSecretRE. Fused joins are rescanned
+// from every row start, where a split record's left boundary is.
+func crewScreenTail(screen string, hasSecret func(string) bool) (lines string, hidden bool) {
+	match := secretMatcher(hasSecret)
+	suspect := func(text string) bool { return isSuspectText(text, match) || crewSecretRE.MatchString(text) }
+	plain := screenPlain(screen)
+	clean := crewPlain(plain)
+	rows := strings.Split(clean, "\n")
+	trimmed := make([]string, len(rows))
+	for i, row := range rows {
+		trimmed[i] = strings.TrimRight(row, " \t")
+	}
+	for _, text := range []string{screen, plain, clean, strings.Join(trimmed, " ")} {
+		if suspect(text) {
+			return "", true
+		}
+	}
+	for _, rs := range [][]string{rows, trimmed} {
+		fused := strings.Join(rs, "")
+		if suspect(fused) {
+			return "", true
+		}
+		for off, i := 0, 0; i < len(rs)-1; i++ {
+			off += len(rs[i])
+			if suspect(fused[off:min(len(fused), off+crewScanWindow)]) {
+				return "", true
+			}
+		}
+	}
+	return clipScreen(clean), false
+}
+
+// crewPlain drops Unicode format characters and controls other than \n and
+// \t from plain and turns other Unicode spaces into ' '.
+func crewPlain(plain string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n' || r == '\t':
+			return r
+		case unicode.IsControl(r) || unicode.Is(unicode.Cf, r):
+			return -1
+		case unicode.IsSpace(r):
+			return ' '
+		}
+		return r
+	}, plain)
+}
+
+func secretMatcher(hasSecret func(string) bool) func(string) bool {
+	if hasSecret == nil {
+		return func(s string) bool { return config.HasSecret(s, "") }
+	}
+	return hasSecret
+}
+
+// screenPlain strips ANSI CSI/OSC sequences and other controls: \n and \t
+// stay, \r breaks a line, and invalid UTF-8 goes.
+func screenPlain(screen string) string {
 	stripped := config.StripANSI(screen)
 	var b strings.Builder
 	b.Grow(len(stripped))
@@ -140,14 +221,12 @@ func screenTail(screen string, hasSecret func(string) bool) string {
 			i += size
 		}
 	}
-	plain := b.String()
-	match := hasSecret
-	if match == nil {
-		match = func(s string) bool { return config.HasSecret(s, "") }
-	}
-	if match(plain) {
-		return ""
-	}
+	return b.String()
+}
+
+// clipScreen is the last screenLines lines of plain trimmed of trailing
+// blanks, capped at screenBytes on a UTF-8 boundary.
+func clipScreen(plain string) string {
 	lines := strings.Split(plain, "\n")
 	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
 		lines = lines[:len(lines)-1]
