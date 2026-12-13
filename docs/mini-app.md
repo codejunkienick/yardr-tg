@@ -2,38 +2,89 @@
 
 The Bead Parcel Tracker is a Telegram Mini App served by this bridge at
 `<base_path>/*` (`/mini/*` unless `[mini] base_path` says otherwise): a
-read-heavy mobile shell with two tabs (`Parcels`, `Lines`) for
-watching bead parcels and their lines. The canonical asks stay in Telegram
+phone-first shell with two tabs (`Parcels`, `Lines`) and an `Inbox` drill-in for
+watching bead parcels, their lines, the crew and the operator's mail. Detail is
+always shown; there is no simple/detailed switch. It can also make a few
+explicit, revision-checked changes to one parcel (move, note, hold, release,
+cancel, interrupt a worker turn, below). The canonical asks stay in Telegram
 chat, answered through the resurfaced native cards; the Mini App never takes
-over asking. This guide covers the threat model, the `[mini]` settings, the
-Cloudflare Tunnel ingress rule that exposes only `/mini/*`, and the BotFather
-Web App setup.
+over asking. This guide covers how to use the app, its endpoints, the threat
+model, the `[mini]` settings, the Cloudflare Tunnel ingress rule that exposes
+only `/mini/*`, and the BotFather Web App setup.
+
+It describes what the source ships. It enables, installs and exposes nothing:
+`[mini] enabled` stays `false` until an operator sets it, and tunnel and
+BotFather changes are separate operator steps.
 
 ### Shipped endpoints
 
-All API routes sit under `<base_path>/api` and require `X-Telegram-Init-Data`:
+All API routes sit under `<base_path>/api` and require `X-Telegram-Init-Data`.
+A request that fails auth is `403`, a disabled app is `404`, and a route or
+method not listed here is `404`. Every `POST` takes a JSON body of at most
+4 KiB, and every bead id is checked against the bead-id pattern (`400`).
 
-- `GET <base_path>` / `GET <base_path>/` — self-contained Svelte shell (gzip when
+Reads (`GET`):
+
+- `<base_path>` and `<base_path>/` — self-contained Svelte shell (gzip when
   accepted, `Vary: Accept-Encoding`, weak SHA-256 `ETag` with `304 Not Modified`).
-- `GET /api/bootstrap` — yard name, bot username, language and `mini.*` strings.
-- `GET /api/events` — authenticated `text/event-stream` invalidation ticks
+  The only unauthenticated route.
+- `/api/bootstrap` — yard name, bot username, language and `mini.*` strings.
+- `/api/events` — authenticated `text/event-stream` invalidation ticks
   (`{"seq", "kind", "bead"}`), 25 s keepalive comments, `X-Accel-Buffering: no`,
   non-blocking per-client queue and replay-window expiry close.
-- `GET /api/home` — parcel list, attention counts, ETA ranks and depot `Lines`
-  projection (parallel `yard.sock` reads, weak SHA-256 `ETag` / `304`).
-- `GET /api/inbox` — read-only operator inbox projection of addressed mail,
-  notifications, open asks and matched external hook threads/receivers
-  (weak SHA-256 `ETag` / `304`, `Vary: X-Telegram-Init-Data`).
-- `GET /api/beads/{id}` — bead timeline, open/default asks, available moves,
-  `diff --stat`, forge link and visual attachments (reads `local_read_url` with
-  `yard.sock` fallback, weak SHA-256 `ETag` / `304`).
-- `GET /api/beads/{id}/screen` — ANSI-stripped, secret-filtered tail of the
-  most recently started running session.
-- `GET /api/media/{id}/{hash}` — authenticated visual blob read (`ETag` / `304`).
-- `POST /api/beads/{id}/open-ask` — resurfaces the canonical ask card in chat
-  (debounced per card ID).
-- `POST /api/beads/{id}/move` and `POST /api/beads/{id}/release` — revision-checked
-  stage moves and session releases.
+- `/api/home` — parcel list, attention counts, ETA ranks, quota and the depot
+  `Lines` projection: stages, a backlog count and list, and landings from the
+  last 24 hours (parallel `yard.sock` reads, weak SHA-256 `ETag` / `304`).
+- `/api/inbox[?scope=mine|crew]` — read-only inbox projection (see
+  [Unified Inbox](#unified-inbox)); weak `ETag` / `304`,
+  `Vary: X-Telegram-Init-Data`.
+- `/api/beads/{id}` — bead timeline, open/default asks, available moves,
+  `diff --stat`, test, expert and landing evidence, children, forge links and
+  visual attachments (reads `local_read_url` with `yard.sock` fallback, weak
+  `ETag` / `304`).
+- `/api/beads/{id}/screen` — ANSI-stripped, secret-filtered tail of the most
+  recently started running worker session of that bead (`404` when none).
+- `/api/media/{id}/{hash}` — authenticated visual blob read (`ETag` / `304`).
+- `/api/crew` — allowlisted crew roster: name, enabled, state, status, start
+  time, model, optional context percentage and sample time, and an opaque
+  `line_key` only for a running line the reader may open. At most 64 rows;
+  `limited` and `partial` flag cut or unusable rows. `503` when the yard is
+  unreachable; no `ETag`.
+- `/api/timers` — allowlisted live timers: id, owner (`by`), target (`to`,
+  `to_user`), due time, optional period and end, optional condition
+  (`unless`) and a sanitized reason (or `reason_hidden`). Earliest 100 rows in
+  the yard's order; `limited` and `partial` flag cut or unusable rows. Read
+  only: the app has no timer create, change or cancel route. `503` when the
+  yard is unreachable.
+- `/api/crew/{line_key}/screen` — read-only terminal tail of the one running
+  crew line the key names (see [Terminal views](#terminal-views)). The key
+  must be 32 lowercase hex characters, with no query string and no encoded
+  slash; anything else selects nothing. `404 "no live line"` when the key no
+  longer names the same running session, `503` when the yard cannot answer.
+
+Writes (`POST`), each one explicit tap in the app:
+
+- `/api/beads/{id}/open-ask` — resurfaces the canonical ask card in chat
+  (debounced per card ID); optional `card_id`. `404` without an open ask,
+  `503` when cards are unavailable.
+- `/api/beads/{id}/move` — `revision` plus exactly one of `outcome` or `to`
+  (the move the detail offered, with a note when the move requires one).
+- `/api/beads/{id}/release` — `revision`; clears the current assignment.
+- `/api/beads/{id}/note` — `text`, non-empty and at most 1200 runes.
+- `/api/beads/{id}/hold` — `revision` and `hold` (`true` holds, `false`
+  lifts); both are required.
+- `/api/beads/{id}/cancel` — `revision` and `reason`, non-empty and at most
+  300 runes; closes the bead permanently.
+- `/api/beads/{id}/interrupt` — no body; interrupts the current turn of the
+  bead's most recently started live worker session (`404 "no live session"`
+  when none). It never targets a crew line.
+
+`move`, `release`, `hold` and `cancel` need the current bead `revision`; a
+changed bead answers `409 "bead changed"`, an unknown one `404`, and any other
+yard failure `502 "bead action failed"` (`503` when the bridge has no yard
+connection).
+No `POST` runs implicitly: loading, selecting, expanding, Live, refresh and
+event ticks only `GET`.
 
 ## Architecture & threat model
 
@@ -163,14 +214,223 @@ max_age_seconds = 3600                         # initData replay window, 60..864
 Unknown `[mini]` keys are reported, never fatal, like every other table.
 See [`configuration.md`](configuration.md) for the full settings reference.
 
+## Using the Mini App
+
+The app opens on the `Parcels` tab. Everything the operator can reach is two
+tabs and one drill-in: `Parcels` and `Lines` along the bottom of the list
+screens, and `Inbox` from the `Parcels` top bar. A parcel opens from either
+tab and Back returns to where it was opened. The refresh button re-reads the
+current view; a view also refreshes itself when the yard signals a change
+(coalesced, never on a timer), and again when the page becomes visible.
+
+### Parcels
+
+- **Queue.** Filter chips (`in transit`, `moving`, `your turn`, `held`) overlap
+  rather than partition, and the sort is `Attention` or `ETA`. The top bar
+  shows `Updated <age> ago` (the queue beside an open parcel is labelled
+  `Queue snapshot · <age>`), so an old snapshot reads as old.
+- **Open a parcel.** Tap a row or focus it and press `Enter`. On a phone the
+  parcel replaces the queue; from `821 px` it opens beside the queue and the
+  reader's `×` closes it.
+- **Detail is permanent.** The reader always shows the parcel head, any open
+  asks, the actions below, history, evidence, children and media; nothing is
+  hidden behind a mode.
+- **Asks stay in chat.** An open ask shows its question, options, reason and a
+  high-impact warning for weighty asks. `Open Ask in Chat` resurfaces the
+  existing native card in Telegram (`open-ask`); it answers nothing. `Ask
+  yardmaster` opens a chat with the bot, prefilled with the bead id for you to
+  send, or copies the id when Telegram cannot open the link.
+- **Actions.** `Move` (the moves the detail offers, each reviewed with its
+  `from → to`, a required note when the move asks for one and a terminal-stage
+  warning), `Note`, `Hold` / `Unhold` (with an `Undo` toast) and, under
+  `More`, `Release` (only when the parcel has an assignment) and `Cancel bead`
+  (reason required, permanent). Every change is a deliberate tap through a
+  review panel and carries the revision shown as `rev <id>`; if the bead
+  changed meanwhile the app says so and asks you to check it first.
+- **History.** The timeline pins the first and last stop, every stop that is
+  not a clean completion (an error, a fault or other non-done tone, a terminal
+  stop) and the latest completion before the current stop. Each run of two or
+  more routine completed stops folds into one `<n> earlier steps` group; expanding or collapsing it is local and reads
+  nothing. Exceptions are never folded away. A repair loop therefore shows
+  its current stop and the failing attempt, with the routine steps behind a
+  group.
+- **Children.** A parcel with sub-beads lists them with `done/total`. Opening a
+  child stacks it on the parent; Back pops one child at a time and the last Back
+  closes the reader.
+- **Evidence.** `Tests passed @ <sha>` names the exact head the depot test ran
+  on. If the head has moved the line reads `Tests stale @ <sha>` and counts for
+  nothing. `Expert <verdict> @ <sha>` is a separate record from the expert
+  review: `accepted` and `findings` both mean it matches the head, and a
+  `findings` match is not an approval; `Expert stale @ <sha>` means the review
+  was of an older head. `Landing test passed|failed @ <sha>` is the
+  landing gate's own run and stays `unknown` until it ran. Compare each `<sha>`
+  to the head before trusting a green line. Evidence the yard did not record is
+  shown as unknown, never as a pass.
+- **Media.** Visual attachments open in a gallery and viewer (`←` / `→` step,
+  `0` resets zoom). `Compare latest 2`, or `Select two` to pick any pair, opens
+  a `Slider` or `Side by side` comparison. Quick feedback chips and the note
+  field only prepare text; nothing is sent until `Send note`.
+- **Terminal views.** On the current stop of a parcel with a live worker,
+  `Terminal peek` reads one snapshot of that worker's screen. `Live` is
+  opt-in: it re-reads every 3 s while the peek is open and the page is visible, one request at a time, and stops
+  when the peek closes or the page is hidden. `Interrupt turn` is separate and
+  needs two taps within 5 s (`POST .../interrupt`). It is the only terminal
+  control that writes, and only the parcel's worker has it; the crew reader
+  under `Lines` is read-only (below).
+
+### Lines
+
+`Lines` has a three-way selector: `Depots`, `Crew` and `Timers`. Each section
+reads only while it is shown. Switching away aborts its read and leaves nothing
+polling. Crew and Timers also revalidate once after 30 s with no fresh read.
+
+- **Depots.** Per depot: seats used, stages with their open parcels and the
+  group and slot counts, and badges such as `paused`, `unrouted`, `waits for a
+  seat`, `your turn` and `held`. `backlog · <n>` and `Landed · 24h` are two
+  independent folds, both collapsed by default; expanding one never touches
+  the other, and both survive a detour into another section or a parcel. A
+  landing row opens the parcel as usual and Back returns to the same fold and
+  row. The quota strip expands itself when a provider runs hot.
+- **Crew.** The roster as the yard knows it: a state (`Running`, `Waiting at a
+  prompt`, `Idle`, `Running · activity unknown`, `Stopped`, `Disabled`,
+  `Failed`, `State unknown`), the live or `Configured ·` model, optional
+  context percentage with its sample age (`Context unknown` when absent or
+  older than the current start) and uptime. This is line state. It is not mail:
+  messages to crew members live under `Inbox` → `Crew`. `Timers: <n>` on a row
+  filters `Timers` to what that member set; Back returns to that row's count.
+  `Timers: <n>+`, `Timers unknown` and `<n> · stale` mean the list was cut,
+  unreadable or old: an incomplete count never reads as zero.
+- **Timers.** Each row shows the due time in the viewer's own time zone (the
+  header names the date and zone abbreviation; other days carry a date), a
+  `in <age>` countdown, the reason (or `Reason withheld`), `owner → target`
+  (`Self` for a timer aimed at its owner; `· Crew` or `· User` in the detail)
+  and `Once` or `Every <span>`. The detail adds the exact next-due time with
+  seconds and zone, `Ends` or `No end`, and the `Unless` condition: the timer
+  is dropped when `<bead>` closes, or when it reaches the stated stage, passes
+  it or closes. Countdowns tick from the last read and the phone's clock, so
+  they can be wrong; after a failed read the section is marked `Stale`, past
+  due rows read `Due now`, and nothing is removed until the next good read.
+  There is no way to create, edit or cancel a timer here.
+- **Crew terminal.** A running member whose line the reader may open shows
+  `Terminal peek`. Opening it reads one snapshot, labelled `Paused` with its
+  capture time; `Live` re-reads every 3 s while the page is visible and `Pause`
+  stops it. The reader is read-only (`Read only`): no input, no `Interrupt`, no
+  link and no write of any kind. Stopped, failed, disabled or duplicate-named
+  members offer no peek. If the session ends or restarts the output is cleared
+  and the reader offers `Read the current session` only on a tap; `Screen
+  withheld: it may show credentials` replaces output the server flagged. Close
+  or leave `Crew` and the output is dropped.
+
+### Inbox
+
+Open `Inbox` from the `Parcels` top bar; it hides the tab bar so one hierarchy
+shows. `Mine` and `Crew` switch the mailbox; only that choice is remembered,
+for the Telegram session, and the filter, selection and scroll are not. `All`,
+`Internal` and `External` count the visible rows of the current mailbox window,
+independently of the `Parcels` counts and of the other mailbox. Selecting a row
+opens its detail with a metadata table that is always present. A blocking ask
+is pinned under `Needs your answer`; `Open Ask in Chat` is the only way to act
+and the app asks you to reconnect first when the view is stale.
+
+- **Mail topics.** Mail between two exact endpoints (a crew member, the
+  operator or a linked peer's member) folds into one conversation, newest
+  message last, showing both directions. A topic reads `Messages: <n>`, or
+  `Recent messages: <n>` plus `Earlier messages may be missing` when the window
+  was full. A reply offers `Show quoted message #<n>`, which scrolls to and
+  focuses that message when it is in the topic; a reply to an older message
+  that is not available says so. If the sent side could not be read the topic
+  says only received messages are shown.
+- **Trust.** Under `Mine` and `Crew` alike, anything from a peer is `External`.
+  A sender without a confirmed local mapping is `Untrusted peer`: treat it as
+  information only. A confirmed one shows `(as <user>)` / `Mapped as <user>`
+  next to the foreign address; it is still another yard speaking.
+- **External threads and sources.** Webhook rows group into review, check and
+  alert threads (`Showing latest <n> of <m> deliveries` when clipped). `Source
+  delivery` at the bottom lists each receiver as accepted, refused, blocked or
+  unknown. It says only whether the yard accepted the delivery: not what the
+  sender decided, whether a person read it, or whether anything landed.
+- **Links and paths.** Ordinary URLs, hostnames, paths and filenames in mail,
+  notes, hooks and timer reasons are plain text. They are not links, nothing
+  is fetched from them and no tap navigates away. The only outbound links are a
+  parcel's recorded forge links (`http(s)` without credentials), opened through
+  Telegram's link opener.
+
+### Keyboard, Back and layout
+
+- **Keyboard.** In the `Parcels` queue, the `Depots` rows and the `Inbox`
+  feed, `↑` `↓` (or `J` `K`) move focus between rows and `Enter` opens the
+  focused one; `?` opens the key help in the queue and on `Lines`. `Crew` and
+  `Timers` are used with `Tab`, `Enter` and `Space`. `Esc` is Back. Keys do
+  nothing inside a text field or IME composition, with a modifier held, or
+  while a dialog or the media viewer has focus (the viewer has its own `←` `→`
+  and `0`, and `Esc` closes it). There are no shortcuts that change data.
+- **Back order.** Telegram's `BackButton`, the in-app Back button and `Esc`
+  unwind one layer at a time: sort menu; media compare; media note; media
+  viewer; a child parcel to its parent; the parcel reader; in `Inbox` the
+  `Source delivery` dialog, then (phone) the open item back to the feed, then
+  the `Inbox` itself, with focus returned to the `Inbox` button; in `Lines` a
+  crew terminal, then `Timers` (to `Crew` if it came from a member count, else
+  to `Depots`), then `Crew`, then `Depots`; finally the `Parcels` tab. Leaving a
+  view hands focus back to the row or button that opened it.
+- **Phone and desktop.** Below `821 px` a parcel, an inbox item and a crew
+  terminal each replace their list and Back returns to it with scroll and
+  focus restored. From `821 px` the parcel reader, the inbox detail and the
+  crew terminal sit beside their list, and the reader's `×` closes without
+  leaving the queue. Resizing across `821 px` keeps the open item.
+- **Theme and motion.** The app follows Telegram's light or dark scheme and
+  theme colours, falling back to the browser's `prefers-color-scheme` and a
+  graphite default. With `prefers-reduced-motion` view fades and smooth
+  scrolling are off. Layouts respect the device and Telegram safe-area
+  insets.
+- **Stale and expired states.** A failed refresh keeps the last data under a
+  `Couldn't refresh` banner with `Retry`; the `Parcels` header, `Crew` and
+  `Timers` mark their own data stale. `Tests stale` and `Expert stale` mean the
+  head moved. `403` anywhere (an expired `initData` or another account) clears
+  what was shown, stops the event stream and every read, disables chat handoff
+  and shows `Session expired`: reopen the Mini App from Telegram.
+
+### Credential safeguards
+
+What the app protects against is enforced by the bridge before bytes reach the
+browser, not by the page.
+
+- Terminal output (worker and crew) is stripped of ANSI and control characters
+  and withheld whole (`Screen withheld`) when it, or its rows rejoined, match a
+  secret: configured token values, private-key headers, `user:pass@` URLs and
+  netrc-style credentials. Output is tailed to 40 lines and 16 KiB.
+- Mail, notifications and hook text that looks like a credential is withheld
+  before clipping and shown as `Content withheld for safety`; a timer reason
+  is shown as `Reason withheld`. Sensitive asks show a placeholder and point to
+  the chat card. A crew name that is credential-like, would be rewritten or is
+  clipped is not listed (`Some crew rows could not be shown`) and selects
+  nothing; a credential-like model is left blank.
+- `line_key` is a per-start HMAC keyed with a server-derived secret: it names a
+  running line only for one session and cannot be guessed, replayed outside an
+  authorized request or turned into a name. The initData is only ever sent in a
+  header.
+- The app never shows configuration, receiver secrets, settings values, crew
+  identities or conversation sessions.
+
+### Known limits
+
+- Countdowns, `Updated … ago` labels and uptimes are computed in the browser
+  from the last read.
+- Crew and Timers show the first 64 members and the earliest 100 timers; rows
+  with an unusable field are left out and the view says so.
+- A withheld screen cannot be revealed in the app; open the session on the
+  host.
+- Inbox shows a bounded recent window (see below), not the full mail history.
+- Nothing here activates the redesign: it ships in source and is available
+  only where `[mini] enabled = true` is set by the operator.
+
 ## Unified Inbox
 
-The Mini App includes a read-only **Inbox** (`Входящие`) for the paired
-operator's own internal mail, open asks, mentions/notifications, linked-yard
-peer mail and inbound webhook traffic. It preserves the two-tab shell
-(`Parcels`, `Lines`) and single hierarchy: there is no third tab, no crew
-inbox browsing and no in-app reply, approve, mark-read or retry-delivery
-controls.
+The Mini App includes a read-only **Inbox** (`Входящие`) with two mailboxes:
+`Mine` for the paired operator's own internal mail, open asks,
+mentions/notifications, linked-yard peer mail and inbound webhook traffic, and
+`Crew` for recent mail addressed to local crew members. It preserves the
+two-tab shell (`Parcels`, `Lines`) and single hierarchy: there is no third
+tab and no in-app reply, approve, mark-read or retry-delivery controls.
 
 ### Entry, navigation & disclosure
 
@@ -186,14 +446,16 @@ controls.
   close item detail back to the feed (restoring scroll position and row
   focus), then exit Inbox back to `Parcels` (restoring focus to the `Inbox`
   button and refreshing `Home` if stale).
-- **Scoped `Simple` / `Detailed` disclosure.** An in-memory toggle confined
-  to Inbox switches between `Simple` and `Detailed` (`Кратко` / `Подробно`)
-  — as a header chip on phone feed, a bottom segmented bar on phone detail
-  and a header segmented control on desktop detail. `Detailed` adds per-row
-  metadata (`time · kind · provenance · delivery count`), a detail metadata
-  table (`Origin`, `Type`, `Time`, `Sender`, `Mapped user`, `Source`,
-  `Deliveries`, `Last delivery`, `Parcel`, `Reply to`, `Delivery`), and full
-  receipt timestamps on grouped hook deliveries.
+- **Permanent detail, `Mine` / `Crew`.** There is no simple/detailed
+  toggle: every row carries its metadata (`time · kind · provenance ·
+  delivery count`) and every detail its metadata table (`Origin`, `Type`,
+  `Time`, `Sender`, `Recipient`, `Mapped user`, `Source`, `Deliveries`,
+  `Last delivery`, `Parcel`, `Reply to`, `Delivery`) and full receipt
+  timestamps on grouped hook deliveries. A `Mine` / `Crew` segmented control
+  at the top selects the mailbox; that is the only preference kept (in
+  session storage, so it lasts for the Telegram session and nowhere else).
+  Filter, selection and scroll are in memory, and switching mailbox clears
+  the selection.
 - **EN / RU localization.** All Inbox headings, filters, disclosure labels,
   peer trust notices, hook event/check/alert states, receiver statuses and
   banners are served in English or Russian through `/api/bootstrap`
@@ -239,8 +501,8 @@ controls.
   `unavailable` lists `sent` and topics carry `sent_unavailable`. `crew`
   groups events with a current crew member on either end; mail to a user
   joins only when that user is the operator.
-- **Operator-only inputs.** Reads only the paired `[yardr] operator`'s own
-  `UserInbox`, `UserNotifications` and open `ask` `Cards` (filtered by the
+- **Inputs.** `crew` reads only the recent crew mail events above. `mine` reads
+  only the paired `[yardr] operator`'s own `UserInbox`, `UserNotifications` and open `ask` `Cards` (filtered by the
   bridge's `CardFilter`, excluding `move`, `preview` and `local_only` cards).
   When hook notifications are present, it reads `Hooks` and `EventsOfHook`
   only for eligible external sources (excluding `yardr`, `peer`, `peer:*`,
@@ -266,8 +528,8 @@ controls.
   writes to SQLite. Revalidation reuses `/api/events` SSE ticks (`hook`,
   `hook_rejected`, `hook_blocked`, `mail`, `notifications`, `ask`/`card`,
   etc.) with coalesced active-view refreshes and visibility resume — no
-  background polling or client persistence. Only an explicit tap on an
-  eligible local ask (`kind == "ask"`, `origin == "internal"`, non-empty
+  background polling or client persistence beyond the mailbox choice. Only
+  an explicit tap on an eligible local ask (`kind == "ask"`, `origin == "internal"`, non-empty
   `bead` and `card_id`, local asker without `@`, while not stale or expired)
   calls `POST <base_path>/api/beads/{id}/open-ask` (in-flight coalesced and
   debounced) to resurface the existing canonical card in Telegram chat.
@@ -304,7 +566,7 @@ controls.
 - **Older mail without previews.** Replies (`answered > 0`) include
   `reply_to` and render an **In reply to** quote when `answered_preview` is
   present. Older mail lacking `answered_preview` renders normally without a
-  quote block while keeping `reply_to` in `Detailed` mode.
+  quote block while keeping its `Reply to` row.
 - **Unmatched & generic hooks.** Recognized hook projections cover `forgejo`
   (`pull_request_review`, `issue_comment`), `gh-webhook` (`check_run`) and
   `homelab-alerts` (`alert`). If hook enrichment fails, a receiver exceeds
@@ -355,8 +617,10 @@ host config:
 1. Start an isolated fake `yard.sock` unix listener returning synthetic
    `UserInbox`, `UserNotifications`, `Cards`, `Hooks` and `EventsOfHook`
    payloads (covering an untrusted peer, a mapped peer with `as`, an older
-   reply without `answered_preview`, a Forgejo review thread, an unmatched
-   hook, a refused receiver and an unavailable section).
+   reply without `answered_preview`, a two-way mail topic with a reply, a
+   Forgejo review thread, an unmatched hook, a refused receiver and an
+   unavailable section), plus synthetic `Crew`, `Timers` and screen answers
+   for `Lines` (a running member, a stopped member and a withheld screen).
 2. Construct `mini.New` against that socket with a synthetic bot token and
    operator user ID; serve it on `127.0.0.1:0`.
 3. Fetch `GET /mini/` to confirm the embedded `internal/mini/assets/index.html`
@@ -369,11 +633,24 @@ host config:
    `sources` and the `Source delivery` dialog, partial-section degradation
    with working sections still readable, and zero writes or `POST` requests
    during reads.
+5. To drive the embedded page itself, load the served shell in a headless
+   browser with a stubbed `window.Telegram.WebApp` and answer
+   `<base_path>/api/*` from synthetic fixtures, counting each request. Walk
+   launch → queue → parcel → Back → `Lines` and `Inbox` → `Crew` → `Mine` →
+   an external thread → `Source delivery` → Back at 320 and 390 px (phone) and
+   821 and 1440 px (desktop), in both themes and both languages. Expect no
+   `POST`, no navigation away from the page, no request for collapsed
+   history, an inactive section or a hidden `Live`, and `Session expired`
+   when the API answers `403`.
 
 ## UX scope & guardrails
 
 - **Two tabs only**: `Parcels` and `Lines`. Inbox is a read-only drill-in
-  from `Parcels`; no third tab, no settings screen, no in-app asking.
+  from `Parcels`; no third tab, no settings screen, no in-app asking. Lines
+  has three sections (`Depots`, `Crew`, `Timers`).
+- **Few writes, all explicit.** Parcel move, release, note, hold, cancel and
+  worker interrupt, and resurfacing an ask card; nothing writes from a read,
+  refresh, expansion or `Live`. The crew terminal and timers are read-only.
 - **Asks stay in chat.** Anything needing the operator's decision is
   answered in Telegram chat through the resurfaced native cards, not in the
   Mini App.
@@ -382,7 +659,8 @@ host config:
 - **Inline `diff --stat` only.** Change previews are stat summaries, never
   full diffs or file contents.
 - **Graphite default + Telegram theme.** Follows Telegram's Light/Dark
-  `themeParams` with dark graphite (`#161718`) as the default fallback;
+  scheme and `themeParams`, falling back to the browser's colour scheme with
+  dark graphite (`#161718`) as the default;
   `#4CC38A` marks running, `#D3602F` marks waiting-on-you, `#E5675A` marks
   fault/held — no other status colours.
 
@@ -394,6 +672,8 @@ use Node.js 22.12 or newer and run:
 ```sh
 npm ci
 npm run lint
+npm test
+npm run check
 npm run build
 ```
 
