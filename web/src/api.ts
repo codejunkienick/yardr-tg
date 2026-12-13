@@ -329,6 +329,99 @@ export function parseCrewRoster(raw: unknown): CrewRoster {
   return { members, limited: r.limited, partial };
 }
 
+/** One allowlisted live timer from GET /api/timers. */
+export interface TimerRow {
+  id: string;
+  by: string;
+  to: string;
+  to_user: boolean;
+  due: string;
+  every?: string;
+  ends?: string;
+  unless?: {
+    bead: string;
+    stage?: string;
+    drops_when: "closed" | "reached_or_closed";
+  };
+  reason?: string;
+  reason_hidden?: boolean;
+}
+
+export interface TimerList {
+  items: TimerRow[];
+  limited: boolean;
+  partial: boolean;
+}
+
+const validDate = (v: unknown) =>
+  typeof v === "string" && !Number.isNaN(Date.parse(v));
+const dropsWhen = new Set(["closed", "reached_or_closed"]);
+
+/**
+ * Checks a timers answer and fails closed: a malformed envelope throws, a
+ * malformed or repeated row (an unreadable condition included) is dropped
+ * and marks the list partial, never shown with the field blanked.
+ */
+export function parseTimers(raw: unknown): TimerList {
+  const r = raw as Partial<TimerList> | null;
+  if (!r || !Array.isArray(r.items) || typeof r.limited !== "boolean")
+    throw new Error("Invalid Mini App timers response");
+  let partial = r.partial === true;
+  const items: TimerRow[] = [];
+  const seen = new Set<string>();
+  for (const t of r.items as Partial<TimerRow>[]) {
+    const u = t?.unless;
+    const ok =
+      t &&
+      [t.id, t.by, t.to].every((v) => typeof v === "string" && v !== "") &&
+      !seen.has(t.id as string) &&
+      typeof t.to_user === "boolean" &&
+      validDate(t.due) &&
+      (t.every === undefined || typeof t.every === "string") &&
+      (t.ends === undefined || validDate(t.ends)) &&
+      (t.reason === undefined || typeof t.reason === "string") &&
+      (u === undefined ||
+        (typeof u?.bead === "string" &&
+          u.bead !== "" &&
+          (u.stage === undefined || typeof u.stage === "string") &&
+          dropsWhen.has(u.drops_when as string)));
+    if (!ok) {
+      partial = true;
+      continue;
+    }
+    seen.add(t.id as string);
+    items.push({
+      id: t.id as string,
+      by: t.by as string,
+      to: t.to as string,
+      to_user: t.to_user as boolean,
+      due: t.due as string,
+      every: t.every || undefined,
+      ends: t.ends,
+      unless: u && {
+        bead: u.bead,
+        stage: u.stage || undefined,
+        drops_when: u.drops_when,
+      },
+      reason: t.reason || undefined,
+      reason_hidden: t.reason_hidden === true,
+    });
+  }
+  return { items, limited: r.limited, partial };
+}
+
+/** Timers set by a member: exact `by`, so a self-addressed timer counts once. */
+export function timersSetBy(list: TimerList | undefined, name: string): number {
+  return list?.items.filter((t) => t.by === name).length ?? 0;
+}
+
+/** First line of a reason, whitespace-folded and clipped for a row. */
+export function reasonExcerpt(reason: string, max = 90): string {
+  const text = reason.replace(/\s+/g, " ").trim();
+  const chars = [...text];
+  return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : text;
+}
+
 export type CrewTone = "run" | "wait" | "idle" | "fault" | "off";
 
 /** What a row says about its line session: words, a glyph and a tone. */
@@ -883,6 +976,11 @@ export function miniAPI(initData: string) {
     async crew(signal: AbortSignal): Promise<CrewRoster> {
       return request("/crew", { signal }, async (response) =>
         parseCrewRoster(await response.json()),
+      );
+    },
+    async timers(signal: AbortSignal): Promise<TimerList> {
+      return request("/timers", { signal }, async (response) =>
+        parseTimers(await response.json()),
       );
     },
     async media(

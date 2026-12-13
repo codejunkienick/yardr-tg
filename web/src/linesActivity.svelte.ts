@@ -1,9 +1,13 @@
-import { type CrewRoster, RequestError } from "./api";
+import { type CrewRoster, RequestError, type TimerList } from "./api";
 
-export type CrewIssue = "expired" | "offline";
+export type LinesIssue = "expired" | "offline";
 
-export interface CrewActivityOptions {
-  load: (signal: AbortSignal) => Promise<CrewRoster>;
+export type CrewIssue = LinesIssue;
+
+export interface ActivityOptions<T> {
+  load: (signal: AbortSignal) => Promise<T>;
+  /** Runs after each fresh answer, before readers see the next tick. */
+  onData?: (data: T) => void;
   /** initData was refused: the owner stops every other read too. */
   onExpired: () => void;
   quietMs?: number;
@@ -12,20 +16,20 @@ export interface CrewActivityOptions {
 }
 
 /**
- * Lifecycle of the Crew roster read. It reads only while shown: on entry,
+ * Lifecycle of one Lines read (Crew roster, timers). It reads only while shown: on entry,
  * manual refresh, resume and coalesced signals (events, reconnect), plus
  * one quiet revalidation after quietMs without a fresh read, because native
  * context readings change without an event. Hiding aborts the read and
  * clears every timer; a superseded or late answer is dropped. A transient
  * failure keeps the last roster as stale; a 403 clears it.
  */
-export class CrewActivity {
-  roster = $state<CrewRoster>();
+export class ReadActivity<T> {
+  data = $state<T>();
   loading = $state(false);
-  issue = $state<CrewIssue>();
+  issue = $state<LinesIssue>();
   updatedAt = $state<number>();
 
-  readonly #o: Required<CrewActivityOptions>;
+  readonly #o: Required<ActivityOptions<T>>;
   #visible = false;
   #expired = false;
   #generation = 0;
@@ -35,8 +39,14 @@ export class CrewActivity {
   #signalDeadline = 0;
   #quietTimer: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(o: CrewActivityOptions) {
-    this.#o = { quietMs: 30_000, debounceMs: 350, maxWaitMs: 1_500, ...o };
+  constructor(o: ActivityOptions<T>) {
+    this.#o = {
+      quietMs: 30_000,
+      debounceMs: 350,
+      maxWaitMs: 1_500,
+      onData: () => {},
+      ...o,
+    };
   }
 
   get visible() {
@@ -81,7 +91,7 @@ export class CrewActivity {
   expire() {
     this.hide();
     this.#expired = true;
-    this.roster = undefined;
+    this.data = undefined;
     this.updatedAt = undefined;
     this.issue = "expired";
   }
@@ -104,9 +114,10 @@ export class CrewActivity {
     this.#request = request;
     if (!quiet) this.loading = true;
     try {
-      const roster = await this.#o.load(request.signal);
+      const data = await this.#o.load(request.signal);
       if (generation !== this.#generation) return;
-      this.roster = roster;
+      this.data = data;
+      this.#o.onData(data);
       this.updatedAt = Date.now();
       this.issue = undefined;
     } catch (err) {
@@ -132,5 +143,61 @@ export class CrewActivity {
         }
       }
     }
+  }
+}
+
+export class CrewActivity extends ReadActivity<CrewRoster> {
+  get roster() {
+    return this.data;
+  }
+}
+
+/**
+ * Timers read plus the view's selection: the member filter (by), the open
+ * row and whether Crew sent the reader ("" or the member). A countdown that reaches
+ * zero asks for one revalidation per (id, due); only an answer with a new
+ * due, or without the row, asks again.
+ */
+export class TimersActivity extends ReadActivity<TimerList> {
+  by = $state("");
+  from = $state<string>();
+  open = $state("");
+  readonly #asked = new Set<string>();
+
+  constructor(o: ActivityOptions<TimerList>) {
+    super({
+      ...o,
+      onData: (list) => {
+        const live = new Set(list.items.map((t) => `${t.id}|${t.due}`));
+        for (const key of this.#asked)
+          if (!live.has(key)) this.#asked.delete(key);
+        if (this.open && !list.items.some((t) => t.id === this.open))
+          this.open = "";
+        o.onData?.(list);
+      },
+    });
+  }
+
+  get list() {
+    return this.data;
+  }
+
+  /** Called on every clock tick with the shared now; asks once per (id, due). */
+  due(now: number) {
+    if (!this.visible) return;
+    let ask = false;
+    for (const t of this.data?.items ?? []) {
+      const key = `${t.id}|${t.due}`;
+      if (Date.parse(t.due) > now || this.#asked.has(key)) continue;
+      this.#asked.add(key);
+      ask = true;
+    }
+    if (ask) this.signal();
+  }
+
+  expire() {
+    super.expire();
+    this.#asked.clear();
+    this.open = "";
   }
 }

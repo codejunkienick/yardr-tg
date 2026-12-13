@@ -65,6 +65,7 @@ function createMiniFetch({
   onDetail,
   onInbox,
   crew,
+  timers,
   onEvents = (init) => sseResponse(init.signal),
 } = {}) {
   return async (url, init = {}) => {
@@ -117,6 +118,9 @@ function createMiniFetch({
     }
     if (crew && path.endsWith("/crew")) {
       return crew(init);
+    }
+    if (timers && path.endsWith("/timers")) {
+      return timers(init);
     }
     throw new Error(`unexpected request: ${path}`);
   };
@@ -818,6 +822,7 @@ describe("MiniState SSE catch-up", () => {
     const requests = [];
     const inner = createMiniFetch({
       onHome: () => homeCalls++,
+      timers: () => jsonResponse({ items: [], limited: false, partial: false }),
       crew: (init) => {
         crewCalls++;
         assert.equal(
@@ -887,7 +892,116 @@ describe("MiniState SSE catch-up", () => {
         "GET /crew",
         "GET /events",
         "GET /home",
+        "GET /timers",
       ]);
+    } finally {
+      stop();
+    }
+  });
+
+  test("signed Crew → filtered Timers → recurrence detail → Back: one read per entry, one expiry refresh, coalesced ticks, no hidden reads, no POSTs", async () => {
+    globalThis.document.hidden = false;
+    let timerCalls = 0;
+    let sse;
+    const requests = [];
+    const row = (id, by, due, extra = {}) => ({
+      id,
+      by,
+      to: by,
+      to_user: false,
+      due,
+      ...extra,
+    });
+    const at = (ms) => new Date(Date.now() + ms).toISOString();
+    const day = 86_400_000;
+    let items = [
+      row("t1", "secretary", at(1_300)),
+      row("t2", "secretary", at(day), { every: "1h", ends: at(3 * day) }),
+      row("t3", "yardmaster", at(day + 3_600_000)),
+    ];
+    const inner = createMiniFetch({
+      timers: (init) => {
+        timerCalls++;
+        assert.equal(
+          new Headers(init.headers).get("X-Telegram-Init-Data"),
+          "user=1&hash=ok",
+        );
+        return jsonResponse({ items, limited: false, partial: false });
+      },
+      crew: () =>
+        jsonResponse({
+          members: [{ name: "secretary", enabled: true, state: "stopped" }],
+          limited: false,
+          partial: false,
+        }),
+      onEvents: (init) =>
+        sseResponse(init.signal, (c) => {
+          sse = c;
+        }),
+    });
+    globalThis.fetch = (url, init = {}) => {
+      requests.push(
+        `${init.method ?? "GET"} ${String(url).replace(/^.*\/api/, "")}`,
+      );
+      return inner(url, init);
+    };
+    const tick = (seq, kind) =>
+      sse.enqueue(encoder.encode(`data: {"seq":${seq},"kind":"${kind}"}\n\n`));
+    const state = new MiniState();
+    const stop = state.run();
+    try {
+      await waitFor(() => Boolean(state.home && sse));
+      const homeReads = () => requests.filter((r) => r === "GET /home").length;
+      await sleep(450);
+      const homeBase = homeReads();
+      tick(1, "timer_set");
+      await sleep(450);
+      assert.equal(timerCalls, 0, "no hidden timers read");
+      assert.equal(homeReads(), homeBase, "timer_set never wakes /home");
+      state.selectTab("lines");
+      state.selectLinesSection("crew");
+      await waitFor(() => state.timers.list?.items.length === 3);
+      assert.equal(timerCalls, 1);
+      state.showTimers({ by: "secretary", member: "secretary" });
+      state.timers.open = "t2";
+      assert.equal(state.linesSection, "timers");
+      assert.equal(timerCalls, 1, "section change reuses the shown read");
+      // t1 comes due: exactly one revalidation, answered with the roll-over.
+      items = [
+        row("t1", "secretary", at(2 * day)),
+        ...items.slice(1),
+      ];
+      await waitFor(() => timerCalls === 2, 3_000);
+      await sleep(1_600);
+      assert.equal(timerCalls, 2, "one expiry refresh per (id, due)");
+      assert.equal(state.timers.open, "t2", "expansion kept by id");
+      // A removed open row clears the expansion; ticks coalesce.
+      items = items.filter((t) => t.id !== "t2");
+      tick(2, "timer_removed");
+      tick(3, "timer_dropped");
+      tick(4, "timer_set");
+      await waitFor(() => state.timers.open === "");
+      await sleep(450);
+      assert.equal(timerCalls, 3, "burst coalesced into one read");
+      tick(6, "timer");
+      await waitFor(() => timerCalls === 4);
+      await sleep(450);
+      assert.equal(timerCalls, 4, "fired timer revalidates Timers once");
+      assert.equal(homeReads(), homeBase, "no /home read from timer ticks");
+      state.goBack();
+      assert.equal(state.linesSection, "crew");
+      assert.equal(state.crewFocus, "secretary");
+      assert.equal(state.timers.by, "", "filter ends with the section");
+      state.goBack();
+      assert.equal(state.linesSection, "depots");
+      const before = timerCalls;
+      tick(5, "timer_set");
+      await sleep(450);
+      assert.equal(timerCalls, before, "nothing reads Timers once left");
+      assert.deepEqual(
+        requests.filter((r) => !r.startsWith("GET ")),
+        [],
+      );
     } finally {
       stop();
     }

@@ -12,10 +12,11 @@
     type Translate,
   } from "./api";
   import CrewView from "./CrewView.svelte";
-  import type { CrewIssue } from "./linesActivity.svelte";
+  import type { CrewIssue, TimersActivity } from "./linesActivity.svelte";
   import { listKeys } from "./listKeys";
   import StatusDot from "./StatusDot.svelte";
   import type { LinesSection } from "./state.svelte";
+  import TimersView from "./TimersView.svelte";
 
   interface Props {
     home?: Home;
@@ -32,6 +33,10 @@
     section?: LinesSection;
     selectSection?: (next: LinesSection) => void;
     crew?: { roster?: CrewRoster; loading: boolean; issue?: CrewIssue };
+    timers?: TimersActivity;
+    showTimers?: (o: { by?: string; open?: string; member?: string }) => void;
+    crewFocus?: string;
+    onCrewFocused?: () => void;
     /** Depots scroll kept while another section is shown. */
     depotsScroll?: number;
     /** Row to refocus on return from a parcel opened here. */
@@ -54,6 +59,10 @@
     section = "depots",
     selectSection,
     crew,
+    timers,
+    showTimers,
+    crewFocus = "",
+    onCrewFocused,
     depotsScroll = $bindable(0),
     focusID = "",
     onFocusRestored,
@@ -191,10 +200,15 @@
       <button type="button" class="section-btn" aria-current={section === "crew" ? "true" : undefined} onclick={() => pickSection("crew")}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Zm-6 9a6 6 0 0 1 12 0M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14.5a6 6 0 0 1 3 5.5" /></svg>{tr("mini.crew")}
       </button>
+      <button type="button" class="section-btn" aria-current={section === "timers" ? "true" : undefined} onclick={() => pickSection("timers")}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8" /><path d="M12 9v4l2 2M9 2h6" /></svg>{tr("mini.timers")}
+      </button>
     </nav>
   {/if}
   {#if section === "crew"}
-    <CrewView roster={crew?.roster} loading={crew?.loading ?? false} stale={crew?.issue === "offline"} error={!!crew?.issue} {now} {tr} />
+    <CrewView roster={crew?.roster} loading={crew?.loading ?? false} stale={crew?.issue === "offline"} error={!!crew?.issue} {now} {tr} {timers} {showTimers} focusMember={crewFocus} onFocusRestored={onCrewFocused} />
+  {:else if section === "timers" && timers}
+    <TimersView {timers} {now} {lang} {tr} />
   {:else if !home}
     {#if !error}
       <div class="empty-card" role="status">{tr("mini.loading")}</div>
@@ -351,7 +365,7 @@
 <style>
   .sections {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 4px;
     padding: 4px;
     border: 1px solid var(--border-dim);
@@ -396,7 +410,7 @@
 
   @media (min-width: 821px) {
     .sections {
-      grid-template-columns: repeat(2, max-content);
+      grid-template-columns: repeat(3, max-content);
       align-self: flex-start;
     }
   }

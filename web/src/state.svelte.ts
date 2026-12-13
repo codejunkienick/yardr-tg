@@ -17,11 +17,11 @@ import {
   type SortMode,
   type Translate,
 } from "./api";
-import { CrewActivity } from "./linesActivity.svelte";
+import { CrewActivity, TimersActivity } from "./linesActivity.svelte";
 import { haptic, parseStartBead, webApp } from "./telegram";
 
 export type Tab = "parcels" | "lines";
-export type LinesSection = "depots" | "crew";
+export type LinesSection = "depots" | "crew" | "timers";
 // expired: initData was refused (403), reopening the Mini App is the only fix.
 // offline: transient failure, Retry may work. Loaded content is kept either way.
 export type Issue = "expired" | "offline";
@@ -39,6 +39,14 @@ const eventBackoffMaxMs = 30_000;
 const eventHealthyMs = 5_000;
 const eventDebounceMs = 350;
 const eventMaxWaitMs = 1_500;
+
+// Timer changes that reread the Timers list; nothing else does.
+const timerKinds = new Set([
+  "timer",
+  "timer_set",
+  "timer_removed",
+  "timer_dropped",
+]);
 
 // Chat/crew/mail chatter that never alters Mini App parcel or line projections.
 const ignoredEventKinds = new Set([
@@ -63,6 +71,9 @@ const ignoredEventKinds = new Set([
   "crew_switch_requested",
   "handoff",
   "nudge_held",
+  "timer_set",
+  "timer_removed",
+  "timer_dropped",
 ]);
 
 const inboxIgnoredEventKinds = new Set([
@@ -77,6 +88,9 @@ const inboxIgnoredEventKinds = new Set([
   "crew_switch_requested",
   "handoff",
   "nudge_held",
+  "timer_set",
+  "timer_removed",
+  "timer_dropped",
 ]);
 
 function invalidatesInbox(kind: string): boolean {
@@ -166,6 +180,8 @@ export class MiniState {
   linesQuota = $state<boolean | null>(null);
   linesSection = $state<LinesSection>("depots");
   linesDepotsScroll = 0;
+  /** Crew member whose timers count regains focus after Back. */
+  crewFocus = $state("");
   openingCardID = $state("");
   writing = $state(false);
   now = $state(Date.now());
@@ -199,6 +215,14 @@ export class MiniState {
     },
   });
 
+  readonly timers = new TimersActivity({
+    load: (signal) => this.api.timers(signal),
+    onExpired: () => {
+      this.#markExpired();
+      this.homeIssue = "expired";
+    },
+  });
+
   readonly tr: Translate = (key, vars) => {
     let text = this.bootstrap?.strings?.[key] || key;
     for (const [name, value] of Object.entries(vars ?? {})) {
@@ -210,6 +234,12 @@ export class MiniState {
   crewVisible = $derived(
     this.tab === "lines" &&
       this.linesSection === "crew" &&
+      !this.detailID &&
+      !this.inboxOpen,
+  );
+  timersVisible = $derived(
+    this.tab === "lines" &&
+      this.linesSection === "timers" &&
       !this.detailID &&
       !this.inboxOpen,
   );
@@ -265,7 +295,9 @@ export class MiniState {
         ? this.inboxIssue
         : this.crewVisible
           ? this.crew.issue
-          : this.homeIssue,
+          : this.timersVisible
+            ? this.timers.issue
+            : this.homeIssue,
   );
   hasContent = $derived(
     Boolean(
@@ -275,7 +307,9 @@ export class MiniState {
           ? this.inbox
           : this.crewVisible
             ? this.crew.roster
-            : this.home,
+            : this.timersVisible
+              ? this.timers.list
+              : this.home,
     ),
   );
   loading = $derived(
@@ -285,7 +319,9 @@ export class MiniState {
         ? this.inboxLoading
         : this.crewVisible
           ? this.crew.loading
-          : this.homeLoading,
+          : this.timersVisible
+            ? this.timers.loading
+            : this.homeLoading,
   );
   updatedLabel = $derived(
     this.#ageLabel(
@@ -295,7 +331,9 @@ export class MiniState {
           ? this.inboxUpdatedAt
           : this.crewVisible
             ? this.crew.updatedAt
-            : this.homeUpdatedAt,
+            : this.timersVisible
+              ? this.timers.updatedAt
+              : this.homeUpdatedAt,
       "mini.updated",
     ),
   );
@@ -319,7 +357,9 @@ export class MiniState {
     this.#stopped = false;
     const launch = new AbortController();
     const clock = setInterval(() => {
-      if (!document.hidden) this.now = Date.now();
+      if (document.hidden) return;
+      this.now = Date.now();
+      this.timers.due(this.now);
     }, 1000);
     const onVisibility = () => this.#onVisibilityChange();
     document.addEventListener("visibilitychange", onVisibility);
@@ -327,6 +367,7 @@ export class MiniState {
     return () => {
       this.#stopped = true;
       this.crew.hide();
+      this.timers.hide();
       document.removeEventListener("visibilitychange", onVisibility);
       launch.abort();
       this.#stopEvents();
@@ -370,6 +411,7 @@ export class MiniState {
       this.#stopEvents();
       this.#clearRefreshTimers();
       this.crew.hide();
+      this.timers.hide();
       return;
     }
     this.now = Date.now();
@@ -388,16 +430,14 @@ export class MiniState {
     this.#startEvents();
   }
 
-  // The roster reads only while Crew is on screen; anything else hides it.
+  // Each Lines read runs only while its section is on screen; Crew also
+  // needs the timers for its counts and preview. Anything else hides them.
   #syncCrew() {
-    if (
-      this.crewVisible &&
-      !this.#stopped &&
-      !this.#eventsExpired &&
-      !document.hidden
-    )
-      this.crew.show();
+    const live = !this.#stopped && !this.#eventsExpired && !document.hidden;
+    if (this.crewVisible && live) this.crew.show();
     else this.crew.hide();
+    if ((this.crewVisible || this.timersVisible) && live) this.timers.show();
+    else this.timers.hide();
   }
 
   #startEvents() {
@@ -427,6 +467,7 @@ export class MiniState {
   #markExpired() {
     this.#eventsExpired = true;
     this.crew.expire();
+    this.timers.expire();
     this.#stopEvents();
     this.#clearRefreshTimers();
     this.#inboxRequest?.abort();
@@ -518,6 +559,10 @@ export class MiniState {
       this.crew.signal();
       return;
     }
+    if ((this.crewVisible || this.timersVisible) && timerKinds.has(tick.kind)) {
+      this.timers.signal();
+      return;
+    }
     if (ignoredEventKinds.has(tick.kind)) {
       return;
     }
@@ -546,6 +591,7 @@ export class MiniState {
     } else {
       this.#scheduleHomeRefresh();
       if (this.crewVisible) this.crew.signal();
+      this.timers.signal();
     }
   }
 
@@ -669,6 +715,11 @@ export class MiniState {
       this.inboxLoading = false;
       this.returnFocusInboxBtn = true;
       this.#refreshStaleHome();
+    } else if (this.tab === "lines" && this.linesSection === "timers") {
+      // Opened from Crew, Back returns there, to the member's count.
+      const from = this.timers.from;
+      this.selectLinesSection(from === undefined ? "depots" : "crew");
+      this.crewFocus = from ?? "";
     } else if (this.tab === "lines" && this.linesSection === "crew") {
       this.selectLinesSection("depots");
     } else {
@@ -718,9 +769,19 @@ export class MiniState {
 
   selectLinesSection = (next: LinesSection) => {
     if (this.linesSection === next) return;
+    if (next !== "timers") this.timers.by = "";
+    this.timers.from = undefined;
     this.linesSection = next;
     this.#syncCrew();
     haptic?.selectionChanged();
+  };
+
+  /** Crew's count (by) or preview (open) lands in the shared Timers list. */
+  showTimers = (o: { by?: string; open?: string; member?: string }) => {
+    this.selectLinesSection("timers");
+    this.timers.by = o.by ?? "";
+    this.timers.open = o.open ?? "";
+    this.timers.from = o.member ?? "";
   };
 
   selectFilter = (next: Filter) => {
@@ -1033,7 +1094,11 @@ export class MiniState {
     }
     if (this.detailID) return this.#loadDetail(this.detailID, true);
     if (this.inboxOpen) return this.loadInbox();
-    if (this.crewVisible) return this.crew.refresh();
+    if (this.crewVisible) {
+      void this.timers.refresh();
+      return this.crew.refresh();
+    }
+    if (this.timersVisible) return this.timers.refresh();
     return this.loadHome();
   };
 

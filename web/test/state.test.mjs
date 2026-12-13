@@ -1338,4 +1338,205 @@ describe("mini back stack and toasts", () => {
     );
     assert.doesNotMatch(html(undefined, "offline"), /mini\.loading|crew_empty/);
   });
+
+  const timerRow = (id, by, due, extra = {}) => ({
+    id,
+    by,
+    to: by,
+    to_user: false,
+    due,
+    ...extra,
+  });
+  const trk = (k, v) => (v ? `${k}${JSON.stringify(v)}` : k);
+
+  test("parseTimers fails closed and counts never read as zero when incomplete", async () => {
+    const { parseTimers } = await vite.ssrLoadModule("/src/api.ts");
+    const { countFor } = await vite.ssrLoadModule("/src/timerFormat.ts");
+    const due = "2026-12-14T09:00:00Z";
+    const list = parseTimers({
+      items: [
+        timerRow("a", "x", due, { extra: 1 }),
+        timerRow("a", "x", due),
+        timerRow("b", "x", "soon"),
+        timerRow("c", "x", due, { unless: { bead: "p", drops_when: "never" } }),
+        timerRow("d", "y", due, {
+          unless: { bead: "p", drops_when: "closed" },
+        }),
+        { id: "e", by: "x" },
+      ],
+      limited: false,
+    });
+    assert.equal(list.partial, true);
+    assert.deepEqual(
+      list.items.map((t) => t.id),
+      ["a", "d"],
+    );
+    assert.throws(() => parseTimers({ items: [] }));
+    const exact = {
+      items: [timerRow("a", "x", due)],
+      limited: false,
+      partial: false,
+    };
+    const kinds = (l, stale, name) => countFor(l, stale, name).kind;
+    assert.equal(kinds(exact, false, "x"), "exact");
+    assert.equal(kinds(exact, false, "y"), "none");
+    assert.equal(kinds({ ...exact, limited: true }, false, "x"), "lower");
+    assert.equal(kinds({ ...exact, partial: true }, false, "y"), "unknown");
+    assert.equal(kinds(exact, true, "y"), "unknown");
+    assert.equal(kinds(undefined, false, "x"), "unknown");
+  });
+
+  test("TimersView words zone, once and recurring rows, safe text, hidden reasons, due now and filter states", async () => {
+    const { render } = await vite.ssrLoadModule("svelte/server");
+    const { default: TimersView } = await vite.ssrLoadModule(
+      "/src/TimersView.svelte",
+    );
+    const { TimersActivity } = await vite.ssrLoadModule(
+      "/src/linesActivity.svelte.ts",
+    );
+    const now = Date.parse("2026-12-13T09:00:00Z");
+    const make = (items, o = {}) => {
+      const a = new TimersActivity({ load: async () => ({}), onExpired() {} });
+      a.data = { items, limited: false, partial: false, ...o.list };
+      Object.assign(a, o.sel);
+      a.issue = o.issue;
+      return a;
+    };
+    const html = (a) =>
+      render(TimersView, {
+        props: { timers: a, now, lang: "en", tr: trk, timeZone: "UTC" },
+      }).body;
+    const items = [
+      timerRow("t1", "yardmaster", "2026-12-13T08:59:59Z", {
+        reason: "see <b>docs/release.md</b> https://x.test/a?b=1",
+      }),
+      timerRow("t2", "secretary", "2026-12-14T09:12:00Z", {
+        to: "Nick",
+        to_user: true,
+        every: "7d",
+        ends: "2026-12-16T18:00:00Z",
+        reason_hidden: true,
+        unless: {
+          bead: "p-1",
+          stage: "approved",
+          drops_when: "reached_or_closed",
+        },
+      }),
+      timerRow("t3", "secretary", "2026-12-13T11:30:00Z", { every: "1h" }),
+    ];
+    const body = html(make(items, { sel: { open: "t2" } }));
+    assert.match(body, /timers-date[^>]*>Dec 13 · UTC</);
+    assert.match(body, /aria-expanded="true"[^>]*aria-controls="timer-t2"/);
+    assert.equal(
+      (body.match(/aria-expanded/g) ?? []).length,
+      3,
+      "one disclosure per id",
+    );
+    assert.match(
+      body,
+      /role="status">mini\.timers_due_now</,
+      "due now said once",
+    );
+    assert.match(
+      body,
+      /see &lt;b>docs\/release\.md&lt;\/b> https:\/\/x\.test\/a\?b=1/,
+      "text only",
+    );
+    assert.ok(!body.includes("<a "), "no active links");
+    assert.match(body, /yardmaster → mini\.timers_self/);
+    assert.match(body, /secretary → Nick/);
+    const detail = body.slice(body.indexOf('id="timer-t2"'));
+    for (const t of [
+      "timers_reason_hidden",
+      'timers_target_user{"name":"Nick"}',
+      'timers_every{"span":"7d"}',
+      "Dec 16",
+      'timers_unless_stage{"bead":"p-1","stage":"approved"}',
+    ])
+      assert.ok(detail.includes(t), t);
+    assert.ok(!body.includes("cancel"), "no manage controls");
+    assert.doesNotMatch(
+      html(make(items, { sel: { open: "t3" } })),
+      /timers_unless\b/,
+      "no condition when none",
+    );
+    assert.match(
+      html(make(items, { sel: { open: "t3" } })),
+      /timers_no_end/,
+      "recurring with no end",
+    );
+    const filtered = html(make(items, { sel: { by: "secretary" } }));
+    assert.match(filtered, /timers_filter\{"name":"secretary"\}/);
+    assert.ok(!filtered.includes('data-timer="t1"'));
+    assert.match(
+      html(make(items, { sel: { by: "ghost" } })),
+      /timers_filtered_empty/,
+    );
+    assert.match(html(make([])), /timers_empty/);
+    const lim = html(
+      make(items, { list: { limited: true, partial: true }, issue: "offline" }),
+    );
+    for (const t of ["timers_limited", "timers_partial", "timers_stale"])
+      assert.ok(lim.includes(t), t);
+    const down = make([], { issue: "offline" });
+    down.data = undefined;
+    assert.match(html(down), /timers_unavailable/);
+  });
+
+  test("CrewView counts timers by setter, links a count to the filter and previews three on wide Crew", async () => {
+    const { render } = await vite.ssrLoadModule("svelte/server");
+    const { default: CrewView } = await vite.ssrLoadModule(
+      "/src/CrewView.svelte",
+    );
+    const { TimersActivity } = await vite.ssrLoadModule(
+      "/src/linesActivity.svelte.ts",
+    );
+    const a = new TimersActivity({ load: async () => ({}), onExpired() {} });
+    const due = "2026-12-14T09:00:00Z";
+    a.data = {
+      items: ["a", "b", "c", "d"].map((id, i) =>
+        timerRow(id, i ? "y" : "x", due, { to: "x" }),
+      ),
+      limited: false,
+      partial: false,
+    };
+    const roster = {
+      members: ["x", "y", "z"].map((name) => ({
+        name,
+        enabled: true,
+        state: "stopped",
+      })),
+      limited: false,
+      partial: false,
+    };
+    const body = render(CrewView, {
+      props: {
+        roster,
+        loading: false,
+        stale: false,
+        error: false,
+        now: 0,
+        tr: trk,
+        timers: a,
+        showTimers() {},
+      },
+    }).body;
+    const row = (n) =>
+      body.match(new RegExp(`data-crew="${n}"[\\s\\S]*?</li>`))[0];
+    assert.match(
+      row("x"),
+      /<button[^>]*class="crew-timers[^"]*"[^>]*timers_by_member\{&quot;name&quot;:&quot;x&quot;\}[\s\S]*timers_count\{"count":1\}/,
+    );
+    assert.match(row("y"), /timers_count\{"count":3\}/);
+    assert.ok(
+      row("z").includes("mini.timers_count_none") &&
+        !row("z").includes("<button"),
+      "genuine zero is text",
+    );
+    assert.equal(
+      (body.match(/class="next-row[ "]/g) ?? []).length,
+      3,
+      "next three only",
+    );
+  });
 });
