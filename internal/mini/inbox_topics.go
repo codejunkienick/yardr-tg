@@ -163,6 +163,12 @@ type mailEventData struct {
 	Text       string  `json:"text"`
 	Timer      string  `json:"timer"`
 	Answered   uint64  `json:"answered"`
+	// RefusedFrom, Undelivered and NotTaken mark yard-authored peer
+	// failure mail (yardr mailRefused, undelivered, ask/note/read
+	// given-up); other yard mail carries none of them.
+	RefusedFrom string `json:"refused_from"`
+	Undelivered string `json:"undelivered"`
+	NotTaken    string `json:"not_taken"`
 }
 
 // mailEvent decodes one mail event into the letter the inbox projects, its
@@ -188,6 +194,11 @@ func mailEvent(e yard.Event, links peerLinks, hasSecret func(string) bool) (yard
 	case d.FromPeer != "":
 		p := links.at(d.FromPeer, e.Seq)
 		if p == nil || d.ToPeer != nil || e.Actor != d.From+"@"+d.FromPeer {
+			// The from-link is unverified (removed, replaced or never
+			// one, like the yard's unlinked events): the arrival
+			// mapping is cleared with it, as native MailReplySender
+			// and SpeaksAs do, so no trust badge is shown.
+			l.Sender, l.As = "", ""
 			return l, d, nil, true
 		}
 		ends.from = peerParty(p, member)

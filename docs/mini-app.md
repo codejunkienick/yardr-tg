@@ -475,10 +475,13 @@ tab and no in-app reply, approve, mark-read or retry-delivery controls.
   value is `400`). `crew` returns recent `mail` events (`EventsOfKind`) addressed
   to local crew members (`Crew`), keyed `crewmail:<seq>`, each with the
   recipient in `to`, through the same redaction and origin rules; unbound
-  outgoing peer mail, mail to other users and yard-authored mail are omitted,
-  and a failed read is `503`. In both scopes routine lifecycle notices (`crew_*`, `handoff`,
+  outgoing peer mail, mail to other users and yard-authored mail without a
+  peer-failure marker are omitted (refused/undelivered peer mail stays, as
+  standalone rows), and a failed read is `503`. In both scopes routine
+  lifecycle notices (`crew_*` except `crew_gave_up`, `handoff`,
   `session_started|ended|idle|stalled`, `quota_wait`, `heartbeat`) are dropped;
-  mentions, hooks and failures such as `install_failed` stay.
+  mentions, hooks and failures such as `install_failed` and `crew_gave_up`
+  stay.
 - **Two-way mail topics.** Mail whose two ends are exact — a local crew
   member or user, or a linked peer's stable member (`sender`/`from_member`
   with `from_peer` inbound, `to_member` with `to_peer` outbound) — folds into

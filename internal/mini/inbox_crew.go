@@ -24,7 +24,7 @@ var noisyNotificationKinds = map[string]bool{
 
 var actionableNotificationKinds = map[string]bool{
 	"install_failed": true, "rolled_back": true, "session_harness_error": true,
-	"gave_up": true, "mention": true, "hook": true,
+	"gave_up": true, "crew_gave_up": true, "mention": true, "hook": true,
 }
 
 // isSystemNotificationNoise reports whether n is routine system or lifecycle
@@ -99,11 +99,11 @@ func (s *Server) serveCrewInbox(ctx context.Context, w http.ResponseWriter, r *h
 // projectCrewMail turns one mail event into an inbox item when a current
 // crew member is one of its exact ends (it then joins a topic), or else when
 // it was delivered to a local crew member. Other outgoing peer mail,
-// system-authored mail, mail to users other than the operator and malformed
-// events are dropped.
+// yard-authored mail without a peer-failure marker, mail to users other
+// than the operator and malformed events are dropped.
 func projectCrewMail(e yard.Event, roster map[string]bool, links peerLinks, actor string, hasSecret func(string) bool) (inboxItem, bool) {
 	l, d, ends, ok := mailEvent(e, links, hasSecret)
-	if !ok || e.Actor == "yard" {
+	if !ok || (e.Actor == "yard" && !peerFailureMail(d)) {
 		return inboxItem{}, false
 	}
 	if ends != nil && !ends.crew(roster, actor) {
@@ -121,4 +121,11 @@ func projectCrewMail(e yard.Event, roster map[string]bool, links peerLinks, acto
 	item.To, item.ends = to, ends
 	item.Hidden = item.Hidden || toWithheld
 	return item, true
+}
+
+// peerFailureMail reports yard-authored peer failure mail: refused or
+// undeliverable mail the addressed crew member acts on. Broadcasts such
+// as peer-rename notices carry no marker and stay dropped.
+func peerFailureMail(d mailEventData) bool {
+	return d.RefusedFrom != "" || d.Undelivered != "" || d.NotTaken != ""
 }

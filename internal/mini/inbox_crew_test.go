@@ -21,7 +21,8 @@ func TestIsSystemNotificationNoise(t *testing.T) {
 		{"crew_handoff", "", true}, {"handoff", "", true}, {"crew_whatever", "", true},
 		{"session_idle", "", true}, {"heartbeat", "", true}, {"quota_wait", "", true},
 		{"noted", "handoff", true},
-		{"install_failed", "", false}, {"gave_up", "", false}, {"session_harness_error", "", false},
+		{"install_failed", "", false}, {"gave_up", "", false}, {"crew_gave_up", "", false},
+		{"session_harness_error", "", false},
 		{"hook", "", false}, {"noted", "mentioned", false}, {"closed", "sub", false}, {"brand_new", "", false},
 	} {
 		if got := isSystemNotificationNoise(yard.Notification{Kind: tc.kind, Reason: tc.reason}); got != tc.noise {
@@ -109,5 +110,32 @@ func TestMiniInboxCrewScope(t *testing.T) {
 	s2, auth2 := newInboxServer(t, y2, "nick", config.CardFilter{})
 	if w := miniReq(s2, "GET", "/mini/api/inbox?scope=crew", auth2, ""); w.Code != 503 {
 		t.Fatalf("outage status=%d", w.Code)
+	}
+}
+
+func TestProjectCrewMailPeerTrustAndYardFailures(t *testing.T) {
+	roster := map[string]bool{"yardmaster": true, "design": true}
+	links := peerLinks([]yard.Peer{{Name: "imd", Key: "k1"}, {Name: "east", Key: "k2"}, {Name: "north", Key: "k3", Since: 20}})
+	noSecret := func(string) bool { return false }
+	for _, tc := range []struct {
+		ev         yard.Event
+		keep       bool
+		sender, as string
+	}{
+		{mailEv(11, "art@east", `{"to":"design","from":"art","from_peer":"east","from_member":"art","as":"artist","text":"exports ready"}`), true, "art@east", "artist"},
+		{mailEv(19, "ann@north", `{"to":"design","from":"ann","from_peer":"north","from_member":"ann","as":"artist","text":"old link"}`), true, "ann@north", ""},
+		{mailEv(10, "qm@imd", `{"to":"yardmaster","from":"qm","from_peer":"imd","sender":"quartermaster","text":"crop ok"}`), true, "qm@imd", ""},
+		{mailEv(20, "yard", `{"to":"yardmaster","refused_from":"imd","text":"mail from yor@imd was refused: over the hour"}`), true, "yard", ""},
+		{mailEv(21, "yard", `{"to":"yardmaster","undelivered":"m1","text":"your mail to qm@imd was not delivered: refused"}`), true, "yard", ""},
+		{mailEv(22, "yard", `{"to":"yardmaster","not_taken":"abc","of":"m1","text":"the file of your mail was not taken: refused"}`), true, "yard", ""},
+		{mailEv(23, "yard", `{"to":"yardmaster","text":"the linked yard west is called south here now"}`), false, "", ""},
+		{mailEv(24, "yard", `{"to":"yardmaster","text":"system mail"}`), false, "", ""},
+		{mailEv(25, "yard", `{"to":"stranger","refused_from":"imd","text":"refused"}`), false, "", ""},
+		{mailEv(26, "yard", `{"to":"nick","to_user":true,"refused_from":"imd","text":"refused"}`), false, "", ""},
+	} {
+		item, ok := projectCrewMail(tc.ev, roster, links, "nick", noSecret)
+		if ok != tc.keep || (ok && (item.Sender != tc.sender || item.As != tc.as)) {
+			t.Errorf("seq=%d: ok=%v sender=%q as=%q want ok=%v sender=%q as=%q", tc.ev.Seq, ok, item.Sender, item.As, tc.keep, tc.sender, tc.as)
+		}
 	}
 }
