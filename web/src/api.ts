@@ -562,6 +562,76 @@ export function defaultCountdown(at: string, now: number, lang: string) {
   return relative.format(seconds, "second");
 }
 
+/** Parcels for a filter, in server attention order or by ETA (absent rank last, 0 first). */
+export function visibleParcels(
+  parcels: Parcel[] | null | undefined,
+  filter: Filter,
+  sort: SortMode,
+): Parcel[] {
+  const list = (parcels ?? []).filter((parcel) => parcel.filters?.[filter]);
+  if (sort !== "eta") return list;
+  const rank = (p: Parcel) => p.eta_rank ?? Number.MAX_SAFE_INTEGER;
+  return [...list].sort((a, b) => rank(a) - rank(b));
+}
+
+export type ParcelKind =
+  | "ask"
+  | "held"
+  | "default"
+  | "working"
+  | "parked"
+  | "idle";
+
+/** What a parcel is doing and why, as one explicit reason line. */
+export function parcelStatus(
+  parcel: Parcel,
+  now: number,
+  lang: string,
+  tr: Translate,
+): { kind: ParcelKind; reason: string } {
+  const countdown = parcel.default_at
+    ? defaultCountdown(parcel.default_at, now, lang)
+    : "";
+  const dflt = parcel.default_at
+    ? [tr("mini.will_default"), countdown].filter(Boolean).join(" · ")
+    : "";
+  if (parcel.open_ask) {
+    const n = parcel.ask_number;
+    const more = (parcel.ask_count ?? 0) - 1;
+    const ask = !n
+      ? ""
+      : more > 0
+        ? tr("mini.ask_label_more", { n, more })
+        : tr("mini.ask_label", { n });
+    return {
+      kind: "ask",
+      reason: [tr("mini.needs_answer"), ask].filter(Boolean).join(" · "),
+    };
+  }
+  if (parcel.held) {
+    const why = parcel.remark;
+    const held = !why
+      ? tr("mini.status_held")
+      : why.toLowerCase().startsWith("held")
+        ? why
+        : tr("mini.held_prefix", { reason: why });
+    return { kind: "held", reason: [held, dflt].filter(Boolean).join(" · ") };
+  }
+  if (parcel.default_at) return { kind: "default", reason: dflt };
+  if (parcel.working) {
+    return {
+      kind: "working",
+      reason: [tr("mini.status_running"), parcel.model]
+        .filter(Boolean)
+        .join(" · "),
+    };
+  }
+  if (parcel.parked_move) {
+    return { kind: "parked", reason: tr("mini.ready_to_move") };
+  }
+  return { kind: "idle", reason: parcel.remark || tr("mini.waiting") };
+}
+
 // apiBase is the mount point the shell was served from: the server answers
 // <basePath> and <basePath>/ with this bundle, so the API lives at
 // <basePath>/api whatever the configured base_path is.

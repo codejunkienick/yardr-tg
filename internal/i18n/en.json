@@ -1024,5 +1024,13 @@
  "statuspin.pending": "pending ({n})",
  "statuspin.decide": "/decide",
  "statuspin.idle": "Idle",
- "statuspin.working": "Working"
+ "statuspin.working": "Working",
+ "mini.col_age": "Age",
+ "mini.col_eta": "ETA",
+ "mini.col_parcel": "Parcel",
+ "mini.col_stage": "Stage",
+ "mini.col_status": "Status",
+ "mini.filter_parcels": "Filter parcels",
+ "mini.sort_by": "Sort by",
+ "mini.stage_of": "stage {n} of {total}"
 }

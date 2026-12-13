@@ -23,6 +23,8 @@ describe("miniAPI body reads", () => {
   let inboxFilterCounts;
   let isEligibleLocalAsk;
   let isExternalInboxItem;
+  let visibleParcels;
+  let parcelStatus;
 
   function isStatusZero(err) {
     return err instanceof RequestError && err.status === 0;
@@ -42,6 +44,8 @@ describe("miniAPI body reads", () => {
       inboxFilterCounts,
       isEligibleLocalAsk,
       isExternalInboxItem,
+      visibleParcels,
+      parcelStatus,
     } = await vite.ssrLoadModule("/src/api.ts"));
   });
 
@@ -179,5 +183,58 @@ describe("miniAPI body reads", () => {
     );
     assert.equal(isEligibleLocalAsk(res.items[0]), true);
     assert.equal(isEligibleLocalAsk({ ...res.items[0], card_id: "" }), false);
+  });
+
+  test("parcel queue keeps filters overlapping and ETA order with absent rank last", () => {
+    const p = (id, filters, eta_rank) => ({ id, filters, eta_rank });
+    const parcels = [
+      p("a", { in_transit: true }),
+      p("b", { in_transit: true, held: true }, 2),
+      p("c", { in_transit: true }, 0),
+      p("d", { moving: true }, 1),
+    ];
+    const ids = (list) => list.map((x) => x.id);
+    assert.deepEqual(ids(visibleParcels(parcels, "in_transit", "attention")), [
+      "a",
+      "b",
+      "c",
+    ]);
+    assert.deepEqual(ids(visibleParcels(parcels, "in_transit", "eta")), [
+      "c",
+      "b",
+      "a",
+    ]);
+    assert.deepEqual(ids(visibleParcels(parcels, "held", "attention")), ["b"]);
+    assert.deepEqual(visibleParcels(null, "held", "eta"), []);
+  });
+
+  test("parcel status separates asks, holds, quiet defaults, working and idle", () => {
+    const tr = (key, v = {}) =>
+      `${key}${Object.values(v)
+        .map((x) => `:${x}`)
+        .join("")}`;
+    const now = Date.parse("2026-12-13T10:00:00Z");
+    const later = "2026-12-13T10:09:00Z";
+    const st = (parcel) => parcelStatus({ id: "x", ...parcel }, now, "en", tr);
+    assert.deepEqual(
+      st({ open_ask: true, ask_number: 3, ask_count: 2, default_at: later }),
+      {
+        kind: "ask",
+        reason: "mini.needs_answer · mini.ask_label_more:3:1",
+      },
+    );
+    const held = st({ held: true, remark: "waiting on CI", default_at: later });
+    assert.equal(held.kind, "held");
+    assert.match(
+      held.reason,
+      /^mini\.held_prefix:waiting on CI · mini\.will_default · /,
+    );
+    assert.equal(st({ default_at: later }).kind, "default");
+    assert.equal(
+      st({ working: true, model: "opus" }).reason,
+      "mini.status_running · opus",
+    );
+    assert.equal(st({ parked_move: true }).kind, "parked");
+    assert.deepEqual(st({}), { kind: "idle", reason: "mini.waiting" });
   });
 });

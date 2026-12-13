@@ -1024,5 +1024,13 @@
  "statuspin.pending": "ожид. ({n})",
  "statuspin.decide": "/decide",
  "statuspin.idle": "Свободно",
- "statuspin.working": "Работает"
+ "statuspin.working": "Работает",
+ "mini.col_age": "Возраст",
+ "mini.col_eta": "ETA",
+ "mini.col_parcel": "Посылка",
+ "mini.col_stage": "Этап",
+ "mini.col_status": "Статус",
+ "mini.filter_parcels": "Фильтр посылок",
+ "mini.sort_by": "Сортировка",
+ "mini.stage_of": "этап {n} из {total}"
 }

@@ -126,6 +126,10 @@ export class MiniState {
   tab = $state<Tab>("parcels");
   filter = $state<Filter>("in_transit");
   sort = $state<SortMode>("attention");
+  sortOpen = $state(false);
+  parcelSelectedID = $state("");
+  parcelFocusID = "";
+  parcelScrollTop = 0;
   home = $state<Home>();
   homeLoading = $state(false);
   homeUpdatedAt = $state<number>();
@@ -560,7 +564,9 @@ export class MiniState {
   }
 
   goBack = () => {
-    if (this.mediaCompare) {
+    if (this.sortOpen) {
+      this.sortOpen = false;
+    } else if (this.mediaCompare) {
       this.mediaCompare = undefined;
     } else if (this.mediaNoteOpen) {
       this.mediaNoteOpen = false;
@@ -718,6 +724,10 @@ export class MiniState {
 
   openDetail = (id: string) => {
     haptic?.selectionChanged();
+    if (!this.detailID && this.tab === "parcels" && !this.inboxOpen) {
+      this.parcelSelectedID = id;
+      this.parcelFocusID = id;
+    }
     if (this.detailID && this.detailID !== id) {
       this.detailStack = [...this.detailStack, this.detailID];
     }

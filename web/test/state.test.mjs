@@ -116,6 +116,34 @@ describe("mini back stack and toasts", () => {
     assert.deepEqual(s.linesBacklog, { depot: true });
   });
 
+  test("Back closes the sort chooser first; opening a parcel keeps selection and focus target", async () => {
+    globalThis.fetch = async (url) => {
+      const id = decodeURIComponent(String(url).split("/").pop() ?? "");
+      return new Response(
+        JSON.stringify({ id, title: id, state: "idle", asks: [], stops: [] }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        },
+      );
+    };
+    const s = new state.MiniState();
+    s.tab = "lines";
+    s.sortOpen = true;
+    s.goBack();
+    assert.equal(s.sortOpen, false);
+    assert.equal(
+      s.tab,
+      "lines",
+      "Back dismissed the chooser before navigating",
+    );
+    s.tab = "parcels";
+    await s.openDetail("p-7");
+    assert.deepEqual([s.parcelSelectedID, s.parcelFocusID], ["p-7", "p-7"]);
+    s.goBack();
+    assert.equal(s.parcelSelectedID, "p-7");
+  });
+
   test("openDetail pushes parent onto back-stack and goBack unwinds to parent then list", async () => {
     globalThis.fetch = async (url) => {
       const id = decodeURIComponent(String(url).split("/").pop() ?? "");

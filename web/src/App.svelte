@@ -19,7 +19,7 @@
   let inboxBtnEl = $state<HTMLButtonElement>();
 
   $effect(() => {
-    if (s.detailID || s.inboxOpen || s.tab !== "parcels") backButton?.show();
+    if (s.detailID || s.inboxOpen || s.sortOpen || s.tab !== "parcels") backButton?.show();
     else backButton?.hide();
   });
 
@@ -61,7 +61,7 @@
     {/if}
   </div>
 {:else}
-  <div class="app">
+  <div class="app" class:wide={!s.detailID && !s.inboxOpen && s.tab === "parcels"}>
     {#if s.detailID}
       <header class="topbar">
         <button type="button" class="back-btn" onclick={() => { haptic?.selectionChanged(); s.goBack(); }}>
@@ -175,6 +175,9 @@
     {:else if s.tab === "parcels"}
       <ParcelList home={s.home} now={s.now} lang={s.lang} filter={s.filter} sort={s.sort} {tr}
         selectFilter={s.selectFilter} selectSort={s.selectSort} openDetail={s.openDetail}
+        bind:selectedID={s.parcelSelectedID} bind:sortOpen={s.sortOpen}
+        focusID={s.parcelFocusID} scrollTop={s.parcelScrollTop}
+        onFocusRestored={() => { s.parcelFocusID = ""; }} onScrollChange={(top) => { s.parcelScrollTop = top; }}
         fadeDuration={viewFade.duration} error={!!s.homeIssue} onHelp={() => { helpOpen = true; }} />
     {:else}
       <LinesView home={s.home} now={s.now} lang={s.lang} {tr} openDetail={s.openDetail} onHelp={() => { helpOpen = true; }} fadeDuration={viewFade.duration} error={!!s.homeIssue} bind:expanded={s.linesBacklog} />
@@ -469,6 +472,11 @@
     .tabbar, .actionbar {
       padding-left: max(calc(12px + var(--sa-l)), calc((100% - 880px) / 2 + 12px + var(--sa-l)));
       padding-right: max(calc(12px + var(--sa-r)), calc((100% - 880px) / 2 + 12px + var(--sa-r)));
+    }
+
+    .app.wide .topbar,
+    .app.wide .tabbar {
+      padding-inline: max(24px, var(--sa-l)) max(24px, var(--sa-r));
     }
 
     .toast {
