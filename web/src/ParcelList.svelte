@@ -21,6 +21,10 @@
     sortOpen?: boolean;
     focusID?: string;
     scrollTop?: number;
+    /** Age of the retained queue snapshot while a reader owns refresh. */
+    queueLabel?: string;
+    /** A home read is in flight: focus waits for it so a removed row is not targeted. */
+    pending?: boolean;
     selectFilter: (filter: Filter) => void;
     selectSort: (sort: SortMode) => void;
     openDetail: (id: string) => void;
@@ -32,7 +36,7 @@
   let {
     home, now, lang, filter, sort, error, fadeDuration, tr, compact,
     selectedID = $bindable(""), sortOpen = $bindable(false),
-    focusID = "", scrollTop = 0,
+    focusID = "", scrollTop = 0, queueLabel = "", pending = false,
     selectFilter, selectSort, openDetail, onHelp, onFocusRestored, onScrollChange,
   }: Props = $props();
   const filters: Filter[] = ["in_transit", "moving", "your_turn", "held"];
@@ -51,19 +55,32 @@
     const onChange = (e: MediaQueryListEvent) => { phone = e.matches; };
     narrow.addEventListener("change", onChange);
     void tick().then(() => {
-      if (!listEl) return;
-      if (scrollTop > 0) listEl.scrollTop = scrollTop;
-      if (focusID) {
-        for (const row of listEl.querySelectorAll<HTMLElement>("[data-row]")) {
-          if (row.dataset.id === focusID) row.focus({ preventScroll: true });
-        }
-        onFocusRestored?.();
-      }
+      if (listEl && scrollTop > 0) listEl.scrollTop = scrollTop;
     });
     return () => {
       narrow.removeEventListener("change", onChange);
       sortOpen = false;
     };
+  });
+
+  // Return focus to the parcel last opened, on remount and when a reader beside
+  // the list closes. A row hidden by a filter or gone from the snapshot yields
+  // to the first row shown at the kept scroll, then to the active filter.
+  $effect(() => {
+    const id = focusID;
+    if (!id || !home || pending) return;
+    void items;
+    void tick().then(() => {
+      if (!listEl || focusID !== id) return;
+      const rows = [...listEl.querySelectorAll<HTMLElement>("[data-row]")];
+      const top = listEl.getBoundingClientRect().top;
+      const target = rows.find((row) => row.dataset.id === id) ??
+        rows.find((row) => row.getBoundingClientRect().bottom > top) ??
+        listEl.parentElement?.querySelector<HTMLElement>(".fbtn[aria-pressed='true']");
+      target?.focus({ preventScroll: true });
+      if (target?.hasAttribute("data-row")) target.scrollIntoView({ block: "nearest" });
+      onFocusRestored?.();
+    });
   });
 
   // Back, Esc and choosing all close the chooser; focus returns to its button.
@@ -116,7 +133,7 @@
 
 <svelte:window onpointerdown={outside} onkeydown={onEsc} />
 
-<main class="content wide list-region parcels" class:compact={isCompact} in:fade={{ duration: fadeDuration }}>
+<section class="content wide list-region parcels" class:compact={isCompact} in:fade={{ duration: fadeDuration }}>
   <div class="toolbar">
     <fieldset class="filters" aria-label={tr("mini.filter_parcels")}>
       {#each filters as id (id)}
@@ -128,6 +145,7 @@
       {/each}
     </fieldset>
     <div class="sortmenu" bind:this={sortMenu}>
+      {#if queueLabel}<span class="snapshot">{queueLabel}</span>{/if}
       {#if isCompact}
         <button type="button" class="ctl sort-chooser" bind:this={sortBtn} aria-haspopup="true" aria-expanded={sortOpen} onclick={() => { sortOpen = !sortOpen; }}>
           <span class="muted">{tr("mini.sort_by")}</span> {tr(`mini.sort_${sort}`)} <span aria-hidden="true">{sortOpen ? "▴" : "▾"}</span>
@@ -210,7 +228,7 @@
       {/each}
     {/if}
   </section>
-</main>
+</section>
 
 <style>
   .parcels {
@@ -324,6 +342,17 @@
   }
 
   .muted { color: var(--text-2); font-size: 13px; }
+
+  .snapshot {
+    margin-right: auto;
+    min-width: 0;
+    color: var(--text-2);
+    font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 
   .sortopts {
     display: flex;

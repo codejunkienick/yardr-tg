@@ -4,6 +4,7 @@
   import InboxView from "./InboxView.svelte";
   import KeyHelp from "./KeyHelp.svelte";
   import LinesView from "./LinesView.svelte";
+  import { escapeBack } from "./listKeys";
   import ParcelDetail from "./ParcelDetail.svelte";
   import ParcelList from "./ParcelList.svelte";
   import StatusBanner from "./StatusBanner.svelte";
@@ -17,6 +18,12 @@
   const viewFade = { duration: reduceMotion.matches ? 0 : 120 };
   let helpOpen = $state(false);
   let inboxBtnEl = $state<HTMLButtonElement>();
+  // From 821 px a parcel opened from the queue reads beside it; below, the
+  // reader replaces the queue. The same reader instance serves both.
+  const wideQuery = matchMedia("(min-width: 821px)");
+  let wide = $state(wideQuery.matches);
+  const split = $derived(wide && s.tab === "parcels" && !s.inboxOpen && !!s.detailID);
+  const listChrome = $derived(!s.inboxOpen && (!s.detailID || split));
 
   $effect(() => {
     if (s.detailID || s.inboxOpen || s.sortOpen || s.tab !== "parcels") backButton?.show();
@@ -39,12 +46,15 @@
   onMount(() => {
     const stop = s.run();
     const stopTheme = watchTelegramTheme();
+    const onWide = (e: MediaQueryListEvent) => { wide = e.matches; };
+    wideQuery.addEventListener("change", onWide);
     backButton?.onClick(s.goBack);
     webApp?.ready();
     expandForPlatform(webApp);
     return () => {
       stop();
       stopTheme();
+      wideQuery.removeEventListener("change", onWide);
       backButton?.offClick(s.goBack);
       backButton?.hide();
     };
@@ -61,29 +71,15 @@
     {/if}
   </div>
 {:else}
-  <div class="app" class:wide={!s.detailID && !s.inboxOpen && s.tab === "parcels"}>
-    {#if s.detailID}
-      <header class="topbar">
-        <button type="button" class="back-btn" onclick={() => { haptic?.selectionChanged(); s.goBack(); }}>
-          <span aria-hidden="true">‹</span>
-          <span class="back-label">{s.backLabel}</span>
-        </button>
-        <div class="topbar-actions">
-          {#if s.eta}<span class="eta-pill">{s.eta}</span>{/if}
-          {#if s.updatedLabel}<span class="updated-meta">{s.updatedLabel}</span>{/if}
-          <button type="button" class="icon-btn" class:spinning={s.loading} aria-label={tr("mini.refresh")} onclick={s.retry}>
-            <span class="spin-glyph" aria-hidden="true">↻</span>
-          </button>
-        </div>
-      </header>
-    {:else if !s.inboxOpen}
+  <div class="app" class:wide={s.tab === "parcels" && listChrome}>
+    {#if listChrome}
       <header class="topbar">
         <div class="topbar-title">
           <div class="topbar-row">
             <strong id="view-title">{s.title}</strong>
             {#if s.yardMeta}<small>{s.yardMeta}</small>{/if}
           </div>
-          {#if s.updatedLabel}<span class="updated-meta">{s.updatedLabel}</span>{/if}
+          {#if s.updatedLabel && !split}<span class="updated-meta">{s.updatedLabel}</span>{/if}
         </div>
         <div class="topbar-actions">
           {#if s.tab === "parcels"}
@@ -99,14 +95,10 @@
               <span>{tr("mini.inbox_title")}</span>
             </button>
           {/if}
-          <button type="button" class="icon-btn" class:spinning={s.loading} aria-label={tr("mini.refresh")} onclick={s.retry}>
-            <span class="spin-glyph" aria-hidden="true">↻</span>
-          </button>
+          {#if !split}{@render refreshBtn()}{/if}
         </div>
       </header>
-    {/if}
 
-    {#if !s.detailID && !s.inboxOpen}
       <nav class="tabbar" aria-labelledby="view-title">
         <button type="button" class="tab" aria-current={s.tab === "parcels" ? "page" : undefined} onclick={() => s.selectTab("parcels")}>
           <span class="parcel-mark" aria-hidden="true"></span>{tr("mini.parcels")}
@@ -117,24 +109,12 @@
       </nav>
     {/if}
 
-    {#if s.issue}
+    {#if s.issue && !s.detailID}
       <StatusBanner issue={s.issue} cached={s.hasContent} {tr} retry={s.retry} />
     {/if}
 
-    <!-- Exactly one view (and so one <main>) is in the DOM at a time. -->
-    {#if s.detailID}
-      <main class="content" in:fade={viewFade}>
-        {#if s.detail}
-          <ParcelDetail detail={s.detail} {tr} loadMedia={s.api.media} loadScreen={s.api.screen} interruptSession={s.api.interrupt} now={s.now} lang={s.lang}
-            writeBead={s.writeBead} addNote={s.addNote} toggleHold={s.toggleHold} cancelBead={s.cancelBead}
-            writing={s.writing} openAsk={s.openAsk} openingAsk={s.openingAsk} openingCardID={s.openingCardID}
-            openDetail={s.openDetail}
-            bind:mediaIndex={s.mediaIndex} bind:mediaCompare={s.mediaCompare} bind:mediaNoteOpen={s.mediaNoteOpen} reduceMotion={reduceMotion.matches} onToggle={() => haptic?.selectionChanged()} />
-        {:else if !s.detailIssue}
-          <div class="empty-card" role="status">{tr("mini.loading")}</div>
-        {/if}
-      </main>
-    {:else if s.inboxOpen}
+    <!-- Exactly one <main> is in the DOM at a time. -->
+    {#if s.inboxOpen}
       <InboxView
         inbox={s.inbox}
         filtered={s.inboxFiltered}
@@ -172,49 +152,99 @@
         onRefresh={s.retry}
         openAskFor={s.openAskFor}
       />
-    {:else if s.tab === "parcels"}
-      <ParcelList home={s.home} now={s.now} lang={s.lang} filter={s.filter} sort={s.sort} {tr}
-        selectFilter={s.selectFilter} selectSort={s.selectSort} openDetail={s.openDetail}
-        bind:selectedID={s.parcelSelectedID} bind:sortOpen={s.sortOpen}
-        focusID={s.parcelFocusID} scrollTop={s.parcelScrollTop}
-        onFocusRestored={() => { s.parcelFocusID = ""; }} onScrollChange={(top) => { s.parcelScrollTop = top; }}
-        fadeDuration={viewFade.duration} error={!!s.homeIssue} onHelp={() => { helpOpen = true; }} />
+    {:else if s.tab === "lines" && !s.detailID}
+      <LinesView home={s.home} now={s.now} lang={s.lang} {tr} openDetail={s.selectParcel} onHelp={() => { helpOpen = true; }} fadeDuration={viewFade.duration} error={!!s.homeIssue}
+        bind:expanded={s.linesBacklog} bind:quotaManual={s.linesQuota} focusID={s.parcelFocusID} onFocusRestored={() => { s.parcelFocusID = ""; }} />
     {:else}
-      <LinesView home={s.home} now={s.now} lang={s.lang} {tr} openDetail={s.openDetail} onHelp={() => { helpOpen = true; }} fadeDuration={viewFade.duration} error={!!s.homeIssue} bind:expanded={s.linesBacklog} />
+      <main class="stage" class:split>
+        {#if s.tab === "parcels" && (split || !s.detailID)}
+          <ParcelList home={s.home} now={s.now} lang={s.lang} filter={s.filter} sort={s.sort} {tr}
+            compact={split || undefined} queueLabel={split ? s.queueLabel : ""} pending={s.homeLoading}
+            selectFilter={s.selectFilter} selectSort={s.selectSort} openDetail={s.selectParcel}
+            bind:selectedID={s.parcelSelectedID} bind:sortOpen={s.sortOpen}
+            focusID={s.parcelFocusID} scrollTop={s.parcelScrollTop}
+            onFocusRestored={() => { s.parcelFocusID = ""; }} onScrollChange={(top) => { s.parcelScrollTop = top; }}
+            fadeDuration={viewFade.duration} error={!!s.homeIssue} onHelp={() => { helpOpen = true; }} />
+        {/if}
+        {#if s.detailID}
+          {@const closes = split && !s.detailStack.length}
+          <section class="reader reader-region" aria-label={s.detail?.title || s.detailID} in:fade={viewFade}>
+            <header class="topbar reader-bar">
+              <button type="button" class="back-btn" onclick={() => { haptic?.selectionChanged(); s.goBack(); }}>
+                <span aria-hidden="true">{closes ? "×" : "‹"}</span>
+                <span class="back-label">{closes ? tr("mini.close_parcel") : s.backLabel}</span>
+              </button>
+              <div class="topbar-actions">
+                {#if s.eta}<span class="eta-pill">{s.eta}</span>{/if}
+                {#if s.updatedLabel}<span class="updated-meta">{s.updatedLabel}</span>{/if}
+                {@render refreshBtn()}
+              </div>
+            </header>
+            {#if s.issue}
+              <StatusBanner issue={s.issue} cached={s.hasContent} {tr} retry={s.retry} />
+            {/if}
+            <div class="content reader-body">
+              {#if s.detail}
+                <!-- Another parcel is a new instance: no draft, confirmation, media or terminal carries over. -->
+                {@const acts = s.actionsFor(s.detail.id)}
+                {#key s.detail.id}
+                  <ParcelDetail detail={s.detail} {tr} loadMedia={s.api.media} loadScreen={s.api.screen} interruptSession={s.api.interrupt} now={s.now} lang={s.lang}
+                    writeBead={acts.writeBead} addNote={acts.addNote} toggleHold={acts.toggleHold} cancelBead={acts.cancelBead}
+                    writing={s.writing} openAsk={acts.openAsk} openingAsk={s.openingAsk} openingCardID={s.openingCardID}
+                    openDetail={s.openDetail}
+                    bind:mediaIndex={s.mediaIndex} bind:mediaCompare={s.mediaCompare} bind:mediaNoteOpen={s.mediaNoteOpen} reduceMotion={reduceMotion.matches} onToggle={() => haptic?.selectionChanged()} />
+                {/key}
+              {:else if !s.detailIssue}
+                <div class="empty-card" role="status">{tr("mini.loading")}</div>
+              {/if}
+            </div>
+            {@render toastBar()}
+            <div class="actionbar">
+              {#if s.firstAsk}
+                {@const ask = s.firstAsk}
+                <button type="button" class="action-btn ask-wait" disabled={s.openingAsk} onclick={() => s.openAsk(ask.card_id)}>
+                  {s.openingCardID === ask.card_id
+                    ? tr("mini.opening_ask")
+                    : s.openAsks.length > 1
+                      ? tr("mini.open_ask_num", { n: ask.ask })
+                      : tr("mini.open_ask")}
+                </button>
+              {/if}
+              <button type="button" class="action-btn" onclick={s.askYardmaster}>{tr("mini.ask_yardmaster")}</button>
+            </div>
+          </section>
+        {/if}
+      </main>
     {/if}
 
-    {#if s.toast}
-      <div class="toast" class:toast-with-action={!!s.toastAction} role="status">
-        <span>{s.toast}</span>
-        {#if s.toastAction}
-          <button type="button" class="toast-action" disabled={s.writing} onclick={s.runToastAction}>
-            {s.toastAction.label}
-          </button>
-        {/if}
-      </div>
-    {/if}
-
-    {#if s.detailID}
-      <div class="actionbar">
-        {#if s.firstAsk}
-          {@const ask = s.firstAsk}
-          <button type="button" class="action-btn ask-wait" disabled={s.openingAsk} onclick={() => s.openAsk(ask.card_id)}>
-            {s.openingCardID === ask.card_id
-              ? tr("mini.opening_ask")
-              : s.openAsks.length > 1
-                ? tr("mini.open_ask_num", { n: ask.ask })
-                : tr("mini.open_ask")}
-          </button>
-        {/if}
-        <button type="button" class="action-btn" onclick={s.askYardmaster}>{tr("mini.ask_yardmaster")}</button>
-      </div>
-    {/if}
+    {#if !s.detailID}{@render toastBar()}{/if}
 
     {#if helpOpen}
       <KeyHelp {tr} onclose={() => { helpOpen = false; }} />
     {/if}
   </div>
 {/if}
+
+{#snippet refreshBtn()}
+  <button type="button" class="icon-btn" class:spinning={s.loading} aria-label={tr("mini.refresh")} onclick={s.retry}>
+    <span class="spin-glyph" aria-hidden="true">↻</span>
+  </button>
+{/snippet}
+
+{#snippet toastBar()}
+  {#if s.toast}
+    <div class="toast" class:toast-with-action={!!s.toastAction} role="status">
+      <span>{s.toast}</span>
+      {#if s.toastAction}
+        <button type="button" class="toast-action" disabled={s.writing} onclick={s.runToastAction}>
+          {s.toastAction.label}
+        </button>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
+
+<svelte:window onkeydown={(e) => { if (s.bootstrap) escapeBack(e, s.goBack); }} />
 
 <style>
   .app {
@@ -347,6 +377,22 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  /* One main for the queue and the reader; each owns its own scroll. */
+  .stage {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .reader {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
   }
 
   /* Toast */
@@ -483,6 +529,28 @@
       width: min(856px, calc(100% - 24px));
       margin-inline: auto;
     }
+
+    .stage.split {
+      display: grid;
+      grid-template-columns: clamp(340px, 32%, 460px) minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
+      gap: 16px;
+      padding: 12px max(24px, var(--sa-r)) max(16px, var(--sa-b)) max(24px, var(--sa-l));
+    }
+
+    .split > :global(.parcels) { padding: 0; }
+
+    .split :global(.parcels .rows),
+    .split .reader {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--surface);
+    }
+
+    .split .reader { overflow: hidden; }
+    .split .reader-bar { padding: 6px 12px 6px 4px; background: transparent; }
+    .split .actionbar { padding: 8px 12px 10px; justify-content: flex-end; background: transparent; }
+    .split .action-btn { flex: 0 1 auto; padding-inline: 16px; }
   }
 
   @media (prefers-reduced-motion: reduce) {

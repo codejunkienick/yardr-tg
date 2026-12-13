@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount, tick } from "svelte";
   import { fade } from "svelte/transition";
   import {
     defaultCountdown,
@@ -22,6 +23,10 @@
     openDetail: (id: string) => void;
     onHelp: () => void;
     expanded: Record<string, boolean>;
+    quotaManual?: boolean | null;
+    /** Row to refocus on return from a parcel opened here. */
+    focusID?: string;
+    onFocusRestored?: () => void;
   }
 
   let {
@@ -34,8 +39,21 @@
     openDetail,
     onHelp,
     expanded = $bindable({}),
+    quotaManual = $bindable(null),
+    focusID = "",
+    onFocusRestored,
   }: Props = $props();
-  let quotaManual = $state<boolean | null>(null);
+  let mainEl = $state<HTMLElement>();
+
+  onMount(() => {
+    if (!focusID) return;
+    void tick().then(() => {
+      const row = [...(mainEl?.querySelectorAll<HTMLElement>("[data-row]") ?? [])].find((el) => el.dataset.id === focusID);
+      row?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: "nearest" });
+      onFocusRestored?.();
+    });
+  });
   const lines = $derived(home?.lines ?? []);
   const quota = $derived(home?.quota ?? []);
 
@@ -78,7 +96,7 @@
 </script>
 
 {#snippet beadRow(id: string, title: string, state = "", age = "", depot = "")}
-  <button type="button" class="bead-row" data-row onclick={() => openDetail(id)}>
+  <button type="button" class="bead-row" data-row data-id={id} onclick={() => openDetail(id)}>
     {#if state}<StatusDot tone={state === "run" ? "run" : state === "wait" ? "wait" : state === "fault" ? "fault" : "idle"} {tr} />{/if}
     <span class="bead-id">{shortBeadID(id, depot)}</span>
     <span class="bead-title">{title || id}</span>
@@ -99,7 +117,7 @@
 {/snippet}
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<main class="content list-region" in:fade={{ duration: fadeDuration }} onkeydown={(e) => listKeys(e, onHelp)}>
+<main class="content list-region" bind:this={mainEl} in:fade={{ duration: fadeDuration }} onkeydown={(e) => listKeys(e, onHelp)}>
   {#if !home}
     {#if !error}
       <div class="empty-card" role="status">{tr("mini.loading")}</div>

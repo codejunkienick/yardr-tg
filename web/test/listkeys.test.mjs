@@ -33,13 +33,14 @@ globalThis.window = {};
 describe("listKeys", () => {
   let vite;
   let listKeys;
+  let escapeBack;
   before(async () => {
     vite = await createServer({
       root: new URL("..", import.meta.url).pathname,
       logLevel: "silent",
       server: { middlewareMode: true, hmr: false },
     });
-    ({ listKeys } = await vite.ssrLoadModule("/src/listKeys.ts"));
+    ({ listKeys, escapeBack } = await vite.ssrLoadModule("/src/listKeys.ts"));
   });
   after(() => vite?.close());
 
@@ -113,5 +114,22 @@ describe("listKeys", () => {
     assert.equal(press("j").e.prevented, false);
     doc.open = false;
     assert.equal(doc.activeElement.name, "a");
+  });
+
+  test("Escape is Back unless a form, IME or open dialog owns it", () => {
+    let backs = 0;
+    const esc = (extra = {}) => {
+      const e = { key: "Escape", target: new El("t"), ...extra };
+      e.preventDefault = () => {};
+      escapeBack(e, () => backs++);
+    };
+    esc();
+    esc({ key: "j" });
+    esc({ target: new El("i", { within: "textarea" }) });
+    esc({ isComposing: true });
+    doc.open = true;
+    esc();
+    doc.open = false;
+    assert.equal(backs, 1);
   });
 });

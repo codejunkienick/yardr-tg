@@ -16,6 +16,8 @@
     <dd>{tr("mini.keys_move")}</dd>
     <dt class="mono">Enter</dt>
     <dd>{tr("mini.keys_open")}</dd>
+    <dt class="mono">Esc</dt>
+    <dd>{tr("mini.keys_back")}</dd>
   </dl>
   <button type="button" class="ctl" onclick={() => el?.close()}>{tr("mini.keys_close")}</button>
 </dialog>

@@ -46,3 +46,10 @@ export function listKeys(e: KeyboardEvent, onHelp?: () => void): void {
   e.preventDefault();
   rows[next]?.focus();
 }
+
+/** Attach on window: Escape is Back unless a dialog, form, IME or viewer owns it. */
+export function escapeBack(e: KeyboardEvent, back: () => void): void {
+  if (e.key !== "Escape" || ignored(e)) return;
+  e.preventDefault();
+  back();
+}

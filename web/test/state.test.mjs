@@ -169,6 +169,150 @@ describe("mini back stack and toasts", () => {
     assert.equal(s.detail, undefined);
   });
 
+  // Records "METHOD path" per request; a GET for an id in `held` waits until
+  // released and rejects on abort like fetch does.
+  function tracedFetch(trace, held = {}, onPost = () => ({ ok: true })) {
+    return async (url, init = {}) => {
+      const path = String(url).replace(/^.*\/mini\/api/, "");
+      const method = init.method ?? "GET";
+      trace.push(`${method} ${path}`);
+      const reply = (body, status = 200) =>
+        new Response(JSON.stringify(body), {
+          status,
+          headers: { "Content-Type": "application/json" },
+        });
+      if (method === "POST") {
+        const [status, body] = [].concat(onPost(path, JSON.parse(init.body)));
+        return reply(body, typeof status === "number" ? status : 200);
+      }
+      if (path === "/home") return reply({ counts: {}, parcels: [] });
+      const id = decodeURIComponent(path.split("/").pop());
+      const body = {
+        id,
+        title: id,
+        revision: `rev-${id}`,
+        asks: [],
+        stops: [],
+      };
+      if (held[id]) {
+        await new Promise((resolve, reject) => {
+          held[id] = () => {
+            delete held[id];
+            resolve();
+          };
+          init.signal?.addEventListener("abort", () =>
+            reject(new DOMException("aborted", "AbortError")),
+          );
+        });
+      }
+      return reply(body);
+    };
+  }
+
+  test("root selection replaces context: A to B while A is delayed, child Back pops once", async () => {
+    const trace = [];
+    const held = { A: true };
+    globalThis.fetch = tracedFetch(trace, held);
+    const s = new state.MiniState();
+    const slowA = s.selectParcel("A");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await s.selectParcel("B");
+    held.A?.();
+    await slowA;
+    assert.equal(s.detail?.id, "B", "the superseded read never lands");
+    assert.equal(s.parcelSelectedID, "B");
+    assert.ok(s.queueLabel === "" || s.queueLabel.startsWith("mini.queue"));
+
+    await s.openDetail("B-child");
+    assert.deepEqual(s.detailStack, ["B"]);
+    // Selecting the shown child from the queue drops history but keeps it shown.
+    const shown = s.detail;
+    const child = s.selectParcel("B-child");
+    assert.equal(s.detail, shown, "the shown child is not blanked");
+    await child;
+    assert.deepEqual([s.detail?.id, s.detailStack], ["B-child", []]);
+    await s.openDetail("B");
+    // A root change from the queue drops child history.
+    const toC = s.selectParcel("C");
+    assert.equal(s.detail, undefined, "the previous detail clears first");
+    await toC;
+    assert.deepEqual([s.detailID, s.detailStack], ["C", []]);
+    // Same root id refreshes in place and keeps what is shown.
+    s.mediaIndex = 1;
+    const again = s.selectParcel("C");
+    assert.deepEqual([s.detail?.id, s.mediaIndex], ["C", 1]);
+    await again;
+    s.mediaIndex = undefined;
+    s.goBack();
+    assert.deepEqual([s.detailID, s.parcelFocusID], ["", "C"]);
+    assert.ok(
+      trace.every((line) => line.startsWith("GET ")),
+      trace.join(),
+    );
+  });
+
+  test("an armed control for A never writes once B is shown; a stale revision is not replayed", async () => {
+    const trace = [];
+    const held = {};
+    globalThis.fetch = tracedFetch(trace, held, () => [
+      409,
+      { error: "stale" },
+    ]);
+    const s = new state.MiniState();
+    s.bootstrap = { ok: true, strings: {} };
+    await s.selectParcel("A");
+    const armedA = s.actionsFor("A");
+    held.B = true;
+    const toB = s.selectParcel("B");
+    const move = { kind: "advance", label: "Go", to: "review" };
+    for (const shown of ["loading", "loaded"]) {
+      await armedA.writeBead(move, "", "rev-A");
+      await armedA.toggleHold(true, "rev-A");
+      await armedA.cancelBead("why", "rev-A");
+      await armedA.openAsk("c1");
+      assert.equal(await armedA.addNote("text"), false);
+      assert.ok(!trace.some((line) => line.startsWith("POST")), shown);
+      if (shown === "loading") {
+        held.B();
+        await toB;
+      }
+    }
+
+    const reads = trace.length;
+    await s.actionsFor("B").writeBead(move, "", "rev-old");
+    assert.deepEqual(trace.slice(reads, reads + 1), ["POST /beads/B/move"]);
+    assert.equal(trace.filter((line) => line.startsWith("POST")).length, 1);
+    assert.equal(s.toast, "mini.stale_revision");
+    assert.equal(s.writing, false);
+    assert.equal(s.detail?.id, "B");
+  });
+
+  test("tab and Inbox changes unwind the open parcel; filters never substitute it", async () => {
+    globalThis.fetch = tracedFetch([]);
+    const s = new state.MiniState();
+    await s.selectParcel("A");
+    s.selectFilter("held");
+    assert.deepEqual([s.detailID, s.parcelSelectedID], ["A", "A"]);
+    await s.openDetail("A-child");
+    s.selectTab("lines");
+    assert.deepEqual(
+      [s.tab, s.detailID, s.detail, s.detailStack],
+      ["lines", "", undefined, []],
+    );
+    // From Lines the queue selection stays; Back returns to Lines with focus.
+    await s.selectParcel("L");
+    assert.deepEqual([s.parcelSelectedID, s.parcelFocusID], ["A", "L"]);
+    s.goBack();
+    assert.deepEqual([s.tab, s.detailID], ["lines", ""]);
+    s.selectTab("parcels");
+    await s.selectParcel("A");
+    s.openInbox();
+    assert.deepEqual(
+      [s.inboxOpen, s.detailID, s.detail],
+      [true, "", undefined],
+    );
+  });
+
   test("inbox selection, filter, back unwind, and disappeared-row clearing", async () => {
     let items = [
       {

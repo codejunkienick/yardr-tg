@@ -327,6 +327,50 @@ describe("MiniState SSE catch-up", () => {
     }
   });
 
+  test("the reader owns ticks after A to B; the queue refreshes once on return", async () => {
+    globalThis.document.hidden = false;
+    let homeCalls = 0;
+    const detailCalls = { b1: 0, b2: 0 };
+    let sse;
+    const base = createMiniFetch({
+      onHome: () => homeCalls++,
+      onDetail: () => detailCalls.b1++,
+      onEvents: (init) => sseResponse(init.signal, (c) => (sse = c)),
+    });
+    globalThis.fetch = async (url, init) => {
+      if (!String(url).endsWith("/beads/b2")) return base(url, init);
+      detailCalls.b2++;
+      return jsonResponse({ id: "b2", title: "B2", asks: [], stops: [] });
+    };
+    const tickFor = (seq, bead) =>
+      sse.enqueue(
+        encoder.encode(
+          `data: {"seq":${seq},"kind":"bead_moved","bead":"${bead}"}\n\n`,
+        ),
+      );
+    const state = new MiniState();
+    const stop = state.run();
+    try {
+      await waitFor(() => homeCalls === 2 && Boolean(sse));
+      await state.selectParcel("b1");
+      await state.selectParcel("b2");
+      await sleep(450);
+      const before = { ...detailCalls };
+      tickFor(1, "b1");
+      await sleep(500);
+      assert.deepEqual(detailCalls, before, "A's move leaves B alone");
+      tickFor(2, "b2");
+      await waitFor(() => detailCalls.b2 === before.b2 + 1);
+      assert.equal(homeCalls, 2, "the queue snapshot is retained");
+      state.goBack();
+      await waitFor(() => homeCalls === 3);
+      await sleep(450);
+      assert.equal(homeCalls, 3);
+    } finally {
+      stop();
+    }
+  });
+
   test("refreshes open epic detail when a displayed child bead moves", async () => {
     globalThis.document.hidden = false;
     let detailCalls = 0;

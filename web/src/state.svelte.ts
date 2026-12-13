@@ -128,7 +128,7 @@ export class MiniState {
   sort = $state<SortMode>("attention");
   sortOpen = $state(false);
   parcelSelectedID = $state("");
-  parcelFocusID = "";
+  parcelFocusID = $state("");
   parcelScrollTop = 0;
   home = $state<Home>();
   homeLoading = $state(false);
@@ -160,6 +160,7 @@ export class MiniState {
   mediaCompare = $state<[number, number]>();
   mediaNoteOpen = $state(false);
   linesBacklog = $state<Record<string, boolean>>({});
+  linesQuota = $state<boolean | null>(null);
   openingCardID = $state("");
   writing = $state(false);
   now = $state(Date.now());
@@ -257,19 +258,30 @@ export class MiniState {
         ? this.inboxLoading
         : this.homeLoading,
   );
-  updatedLabel = $derived.by(() => {
-    const at = this.detailID
-      ? this.detailUpdatedAt
-      : this.inboxOpen
-        ? this.inboxUpdatedAt
-        : this.homeUpdatedAt;
+  updatedLabel = $derived(
+    this.#ageLabel(
+      this.detailID
+        ? this.detailUpdatedAt
+        : this.inboxOpen
+          ? this.inboxUpdatedAt
+          : this.homeUpdatedAt,
+      "mini.updated",
+    ),
+  );
+  // The queue beside an open reader is the retained home snapshot: the reader
+  // owns event refresh, so the queue carries its own age instead.
+  queueLabel = $derived(
+    this.detailID
+      ? this.#ageLabel(this.homeUpdatedAt, "mini.queue_snapshot")
+      : "",
+  );
+
+  #ageLabel(at: number | undefined, prefix: string): string {
     if (!at) return "";
     const seconds = Math.max(0, Math.floor((this.now - at) / 1000));
-    if (seconds < 5) return this.tr("mini.updated_now");
-    return this.tr("mini.updated_ago", {
-      age: formatDuration(seconds, this.tr),
-    });
-  });
+    if (seconds < 5) return this.tr(`${prefix}_now`);
+    return this.tr(`${prefix}_ago`, { age: formatDuration(seconds, this.tr) });
+  }
 
   // Starts the clock, visibility watcher and bootstrap; returns the teardown.
   run(): () => void {
@@ -307,6 +319,8 @@ export class MiniState {
         document.title = result.strings["mini.title"];
       const startBead = parseStartBead();
       if (startBead) {
+        // A deep link is a root selection; its row may be absent from home.
+        this.parcelSelectedID = startBead;
         void this.loadHome();
         await this.#loadDetail(startBead, false);
       } else {
@@ -579,19 +593,8 @@ export class MiniState {
         void this.#loadDetail(prev, false);
         return;
       }
-      clearTimeout(this.#detailRefreshTimer);
-      this.#detailRefreshTimer = undefined;
-      this.#detailRefreshDeadline = 0;
-      this.#detailRequest?.abort();
-      this.detailID = "";
-      this.detail = undefined;
-      this.detailLoading = false;
-      this.detailUpdatedAt = undefined;
-      this.detailIssue = undefined;
-      if (this.#homeStale) {
-        this.#homeStale = false;
-        void this.loadHome();
-      }
+      this.#closeDetail();
+      this.#refreshStaleHome();
     } else if (this.inboxOpen) {
       if (this.inboxSourcesOpen) {
         this.closeInboxSources();
@@ -613,17 +616,45 @@ export class MiniState {
       this.inboxSourcesOpen = false;
       this.inboxLoading = false;
       this.returnFocusInboxBtn = true;
-      if (this.#homeStale) {
-        this.#homeStale = false;
-        void this.loadHome();
-      }
+      this.#refreshStaleHome();
     } else {
       this.tab = "parcels";
     }
   };
 
+  // Ends the open parcel context: no request, timer, media or child history
+  // of it survives, so the next view never shows its fields.
+  #closeDetail() {
+    clearTimeout(this.#detailRefreshTimer);
+    this.#detailRefreshTimer = undefined;
+    this.#detailRefreshDeadline = 0;
+    this.#detailRequest?.abort();
+    this.detailID = "";
+    this.detail = undefined;
+    this.detailStack = [];
+    this.detailLoading = false;
+    this.detailUpdatedAt = undefined;
+    this.detailIssue = undefined;
+    this.mediaIndex = undefined;
+    this.mediaCompare = undefined;
+    this.mediaNoteOpen = false;
+    if (this.tab === "parcels" && !this.parcelFocusID) {
+      this.parcelFocusID = this.parcelSelectedID;
+    }
+  }
+
+  #refreshStaleHome() {
+    if (!this.#homeStale) return;
+    this.#homeStale = false;
+    void this.loadHome();
+  }
+
   selectTab = (next: Tab) => {
-    if (this.tab === next) return;
+    if (this.tab === next && !this.detailID) return;
+    if (this.detailID) {
+      this.#closeDetail();
+      this.#refreshStaleHome();
+    }
     this.tab = next;
     haptic?.selectionChanged();
   };
@@ -722,21 +753,54 @@ export class MiniState {
     }
   }
 
-  openDetail = (id: string) => {
+  // Opens a parcel from a list root (queue, Lines, deep link): it replaces the
+  // selection and drops child history. The parcel already shown (root or
+  // child) refreshes in place and keeps its drafts; any other ID starts a new
+  // context.
+  selectParcel = (id: string) => {
+    if (!id) return;
     haptic?.selectionChanged();
-    if (!this.detailID && this.tab === "parcels" && !this.inboxOpen) {
-      this.parcelSelectedID = id;
-      this.parcelFocusID = id;
-    }
-    if (this.detailID && this.detailID !== id) {
+    if (this.tab === "parcels" && !this.inboxOpen) this.parcelSelectedID = id;
+    this.parcelFocusID = id;
+    this.detailStack = [];
+    return this.#loadDetail(id, this.detailID === id);
+  };
+
+  // Child traversal from the open reader: pushes the shown parcel for Back.
+  openDetail = (id: string) => {
+    if (!this.detailID) return this.selectParcel(id);
+    haptic?.selectionChanged();
+    if (this.detailID !== id) {
       this.detailStack = [...this.detailStack, this.detailID];
     }
     return this.#loadDetail(id, this.detailID === id);
   };
 
+  // Write callbacks for one shown parcel. Once another parcel (or none) is
+  // shown they refuse without a request, so an armed control never lands on
+  // another ID; the server still checks the revision.
+  actionsFor(id: string) {
+    const live = () => this.detailID === id && this.detail?.id === id;
+    return {
+      writeBead: (move?: Move, note?: string, revision?: string) =>
+        live() ? this.writeBead(move, note, revision) : undefined,
+      addNote: async (text: string) => (live() ? this.addNote(text) : false),
+      toggleHold: (hold: boolean, revision?: string) =>
+        live() ? this.toggleHold(hold, revision, id) : undefined,
+      cancelBead: (reason: string, revision?: string) =>
+        live() ? this.cancelBead(reason, revision) : undefined,
+      openAsk: (cardID: string) =>
+        live() ? this.openAskFor(id, cardID) : undefined,
+    };
+  }
+
   openInbox = () => {
     if (this.inboxOpen) return;
     haptic?.selectionChanged();
+    if (this.detailID) {
+      this.#closeDetail();
+      this.#homeStale = true;
+    }
     if (this.#homeRefreshTimer) {
       clearTimeout(this.#homeRefreshTimer);
       this.#homeRefreshTimer = undefined;
