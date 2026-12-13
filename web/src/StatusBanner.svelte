@@ -14,7 +14,7 @@
 <div class="banner" role="status">
   <span>{tr(issue === "expired" ? "mini.session_expired" : cached ? "mini.refresh_failed" : "mini.load_failed")}</span>
   {#if issue === "offline"}
-    <button type="button" onclick={retry}>{tr("mini.retry")}</button>
+    <button type="button" class="ctl" onclick={retry}>{tr("mini.retry")}</button>
   {/if}
 </div>
 
@@ -25,25 +25,17 @@
     justify-content: space-between;
     gap: 8px;
     margin: 8px 12px 0;
-    padding: 7px 11px;
+    padding: 8px 12px;
     border: 1px solid var(--border);
-    border-left: 2px solid var(--fault);
+    border-left: 3px solid var(--fault);
     border-radius: 8px;
     background: var(--surface);
     color: var(--text-2);
-    font-size: 12px;
+    font-size: 13px;
     flex-shrink: 0;
   }
 
   button {
-    min-height: 40px;
-    border: 1px solid var(--border);
-    border-radius: 7px;
-    background: var(--surface-2);
-    color: var(--text);
-    font: 600 12px var(--sans);
-    padding: 6px 12px;
-    cursor: pointer;
     flex-shrink: 0;
   }
 </style>

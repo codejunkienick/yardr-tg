@@ -62,31 +62,38 @@ export function parseStartBead(): string {
   return beadIDPattern.test(id) ? id : "";
 }
 
-export function matchTelegramChrome() {
-  const isLight = webApp?.colorScheme === "light";
+export function matchTelegramChrome(app: TelegramWebApp | undefined = webApp) {
+  const scheme =
+    app?.colorScheme ??
+    (globalThis.matchMedia?.("(prefers-color-scheme: light)").matches
+      ? "light"
+      : "dark");
+  const isLight = scheme === "light";
   document.documentElement.dataset.theme = isLight ? "light" : "dark";
   const bg = pickHexColor(
-    webApp?.themeParams?.bg_color,
+    app?.themeParams?.bg_color,
     isLight ? "#ffffff" : "#161718",
   );
   const bar = pickHexColor(
-    webApp?.themeParams?.bottom_bar_bg_color ??
-      webApp?.themeParams?.secondary_bg_color,
+    app?.themeParams?.bottom_bar_bg_color ??
+      app?.themeParams?.secondary_bg_color,
     isLight ? "#f4f5f7" : "#181A1B",
   );
   const themeMeta = document.querySelector('meta[name="theme-color"]');
   if (themeMeta) themeMeta.setAttribute("content", bg);
-  if (webApp?.isVersionAtLeast?.("6.1")) webApp.setBackgroundColor?.(bg);
-  if (webApp?.isVersionAtLeast?.("6.9")) webApp.setHeaderColor?.(bg);
-  if (webApp?.isVersionAtLeast?.("7.10")) webApp.setBottomBarColor?.(bar);
+  if (app?.isVersionAtLeast?.("6.1")) app.setBackgroundColor?.(bg);
+  if (app?.isVersionAtLeast?.("6.9")) app.setHeaderColor?.(bg);
+  if (app?.isVersionAtLeast?.("7.10")) app.setBottomBarColor?.(bar);
 }
+
+const onThemeChanged = () => matchTelegramChrome();
 
 export function watchTelegramTheme(): () => void {
   matchTelegramChrome();
   if (webApp?.isVersionAtLeast?.("7.7")) webApp.disableVerticalSwipes?.();
-  webApp?.onEvent?.("themeChanged", matchTelegramChrome);
+  webApp?.onEvent?.("themeChanged", onThemeChanged);
   return () => {
-    webApp?.offEvent?.("themeChanged", matchTelegramChrome);
+    webApp?.offEvent?.("themeChanged", onThemeChanged);
   };
 }
 

@@ -9,6 +9,7 @@
     quotaTone,
     type Translate,
   } from "./api";
+  import { listKeys } from "./listKeys";
   import StatusDot from "./StatusDot.svelte";
 
   interface Props {
@@ -19,6 +20,7 @@
     fadeDuration: number;
     tr: Translate;
     openDetail: (id: string) => void;
+    onHelp: () => void;
     expanded: Record<string, boolean>;
   }
 
@@ -30,6 +32,7 @@
     fadeDuration,
     tr,
     openDetail,
+    onHelp,
     expanded = $bindable({}),
   }: Props = $props();
   let quotaManual = $state<boolean | null>(null);
@@ -75,8 +78,8 @@
 </script>
 
 {#snippet beadRow(id: string, title: string, state = "", age = "", depot = "")}
-  <button type="button" class="bead-row" onclick={() => openDetail(id)}>
-    {#if state}<StatusDot tone={state === "run" ? "run" : state === "wait" ? "wait" : state === "fault" ? "fault" : "idle"} />{/if}
+  <button type="button" class="bead-row" data-row onclick={() => openDetail(id)}>
+    {#if state}<StatusDot tone={state === "run" ? "run" : state === "wait" ? "wait" : state === "fault" ? "fault" : "idle"} {tr} />{/if}
     <span class="bead-id">{shortBeadID(id, depot)}</span>
     <span class="bead-title">{title || id}</span>
     {#if age}<span class="bead-age">{age}</span>{/if}
@@ -95,7 +98,8 @@
   {/each}
 {/snippet}
 
-<main class="content" in:fade={{ duration: fadeDuration }}>
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<main class="content list-region" in:fade={{ duration: fadeDuration }} onkeydown={(e) => listKeys(e, onHelp)}>
   {#if !home}
     {#if !error}
       <div class="empty-card" role="status">{tr("mini.loading")}</div>
@@ -263,7 +267,7 @@
   .quota-summary {
     margin-left: auto;
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: 12px;
     color: var(--text-2);
   }
 
@@ -347,7 +351,8 @@
     flex-wrap: wrap;
     gap: 4px 10px;
     font-family: var(--mono);
-    font-size: 10.5px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
     color: var(--muted);
   }
 
@@ -499,7 +504,7 @@
 
   .bead-id {
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: 12px;
     color: var(--muted);
     white-space: nowrap;
     flex-shrink: 0;

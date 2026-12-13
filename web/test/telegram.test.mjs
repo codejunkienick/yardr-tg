@@ -73,4 +73,38 @@ describe("telegram desktop fullscreen", () => {
     assert.doesNotThrow(() => tg.expandForPlatform(null));
     assert.doesNotThrow(() => tg.expandForPlatform({}));
   });
+
+  test("theme switch re-syncs scheme, meta and native chrome without a remount", () => {
+    const calls = [];
+    const attrs = {};
+    globalThis.document = {
+      documentElement: { dataset: {} },
+      querySelector: () => ({
+        setAttribute: (k, v) => {
+          attrs[k] = v;
+        },
+      }),
+    };
+    const app = {
+      colorScheme: "dark",
+      themeParams: { bg_color: "#101010", bottom_bar_bg_color: "not-a-color" },
+      isVersionAtLeast: () => true,
+      setBackgroundColor: (c) => calls.push(["bg", c]),
+      setHeaderColor: (c) => calls.push(["header", c]),
+      setBottomBarColor: (c) => calls.push(["bar", c]),
+    };
+    tg.matchTelegramChrome(app);
+    assert.equal(document.documentElement.dataset.theme, "dark");
+    app.colorScheme = "light";
+    app.themeParams = { bg_color: "#fafafa", secondary_bg_color: "#eeeeee" };
+    tg.matchTelegramChrome(app);
+    assert.equal(document.documentElement.dataset.theme, "light");
+    assert.equal(attrs.content, "#fafafa");
+    assert.deepEqual(calls.slice(-3), [
+      ["bg", "#fafafa"],
+      ["header", "#fafafa"],
+      ["bar", "#eeeeee"],
+    ]);
+    assert.deepEqual(calls.slice(0, 3)[2], ["bar", "#181A1B"]);
+  });
 });

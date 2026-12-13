@@ -1,31 +1,35 @@
 <script lang="ts">
-  let { tone }: { tone?: string } = $props();
+  import type { Translate } from "./api";
+
+  // Glyph shape and words carry the state; colour only reinforces it.
+  let { tone, tr }: { tone?: string; tr?: Translate } = $props();
+  const kind = $derived(tone === "run" || tone === "wait" || tone === "fault" ? tone : "idle");
+  const glyphs = { run: "▶", wait: "◆", fault: "■", idle: "○" };
+  const keys = { run: "mini.status_running", wait: "mini.needs_answer", fault: "mini.status_held", idle: "mini.status_idle" };
+  const word = $derived(tr?.(keys[kind]) ?? "");
 </script>
 
-<i class={["dot", tone]} aria-hidden="true"></i>
+<span class={["dot", kind]} role={word ? undefined : "presentation"}
+  ><i aria-hidden="true">{glyphs[kind]}</i>{#if word}<span class="word">{word}</span>{/if}</span
+>
 
 <style>
   .dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    display: inline-block;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     flex-shrink: 0;
-    background: #5A6068;
+    color: var(--muted);
+    font: 600 12px var(--sans);
   }
 
-  .dot.run {
-    background: var(--run);
-    box-shadow: 0 0 0 3px rgba(76, 195, 138, 0.18);
+  .dot i {
+    font-style: normal;
+    font-size: 11px;
+    line-height: 1;
   }
 
-  .dot.wait {
-    background: var(--wait);
-    box-shadow: 0 0 0 3px rgba(211, 96, 47, 0.18);
-  }
-
-  .dot.fault {
-    background: var(--fault);
-    box-shadow: 0 0 0 3px rgba(229, 103, 90, 0.18);
-  }
+  .dot.run { color: var(--run); }
+  .dot.wait { color: var(--wait-text); }
+  .dot.fault { color: var(--fault-text); }
 </style>

@@ -2,6 +2,7 @@
   import { onMount, tick } from "svelte";
   import { fade } from "svelte/transition";
   import InboxView from "./InboxView.svelte";
+  import KeyHelp from "./KeyHelp.svelte";
   import LinesView from "./LinesView.svelte";
   import ParcelDetail from "./ParcelDetail.svelte";
   import ParcelList from "./ParcelList.svelte";
@@ -14,6 +15,7 @@
   const { tr } = s;
   const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
   const viewFade = { duration: reduceMotion.matches ? 0 : 120 };
+  let helpOpen = $state(false);
   let inboxBtnEl = $state<HTMLButtonElement>();
 
   $effect(() => {
@@ -104,6 +106,17 @@
       </header>
     {/if}
 
+    {#if !s.detailID && !s.inboxOpen}
+      <nav class="tabbar" aria-labelledby="view-title">
+        <button type="button" class="tab" aria-current={s.tab === "parcels" ? "page" : undefined} onclick={() => s.selectTab("parcels")}>
+          <span class="parcel-mark" aria-hidden="true"></span>{tr("mini.parcels")}
+        </button>
+        <button type="button" class="tab" aria-current={s.tab === "lines" ? "page" : undefined} onclick={() => s.selectTab("lines")}>
+          <span class="lines-mark" aria-hidden="true"></span>{tr("mini.lines")}
+        </button>
+      </nav>
+    {/if}
+
     {#if s.issue}
       <StatusBanner issue={s.issue} cached={s.hasContent} {tr} retry={s.retry} />
     {/if}
@@ -162,9 +175,9 @@
     {:else if s.tab === "parcels"}
       <ParcelList home={s.home} now={s.now} lang={s.lang} filter={s.filter} sort={s.sort} {tr}
         selectFilter={s.selectFilter} selectSort={s.selectSort} openDetail={s.openDetail}
-        fadeDuration={viewFade.duration} error={!!s.homeIssue} />
+        fadeDuration={viewFade.duration} error={!!s.homeIssue} onHelp={() => { helpOpen = true; }} />
     {:else}
-      <LinesView home={s.home} now={s.now} lang={s.lang} {tr} openDetail={s.openDetail} fadeDuration={viewFade.duration} error={!!s.homeIssue} bind:expanded={s.linesBacklog} />
+      <LinesView home={s.home} now={s.now} lang={s.lang} {tr} openDetail={s.openDetail} onHelp={() => { helpOpen = true; }} fadeDuration={viewFade.duration} error={!!s.homeIssue} bind:expanded={s.linesBacklog} />
     {/if}
 
     {#if s.toast}
@@ -192,15 +205,10 @@
         {/if}
         <button type="button" class="action-btn" onclick={s.askYardmaster}>{tr("mini.ask_yardmaster")}</button>
       </div>
-    {:else if !s.inboxOpen}
-      <nav class="tabbar" aria-labelledby="view-title">
-        <button type="button" class="tab" aria-current={s.tab === "parcels" ? "page" : undefined} onclick={() => s.selectTab("parcels")}>
-          <span class="parcel-mark" aria-hidden="true"></span>{tr("mini.parcels")}
-        </button>
-        <button type="button" class="tab" aria-current={s.tab === "lines" ? "page" : undefined} onclick={() => s.selectTab("lines")}>
-          <span class="lines-mark" aria-hidden="true"></span>{tr("mini.lines")}
-        </button>
-      </nav>
+    {/if}
+
+    {#if helpOpen}
+      <KeyHelp {tr} onclose={() => { helpOpen = false; }} />
     {/if}
   </div>
 {/if}
@@ -240,13 +248,13 @@
   }
 
   .topbar-title strong {
-    font-size: 17px;
+    font-size: 16px;
     font-weight: 650;
     letter-spacing: -0.015em;
   }
 
   .topbar-title small {
-    font-size: 12px;
+    font-size: 12.5px;
     color: var(--muted);
     font-family: var(--mono);
     white-space: nowrap;
@@ -263,7 +271,8 @@
   }
 
   .updated-meta {
-    font-size: 10.5px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
     color: var(--muted);
     font-family: var(--mono);
     white-space: nowrap;
@@ -345,7 +354,7 @@
     background: var(--surface-2);
     border: 1px solid var(--border);
     color: var(--text);
-    font-size: 12px;
+    font-size: 13px;
     text-align: center;
     flex-shrink: 0;
   }
@@ -365,15 +374,16 @@
     border-radius: 6px;
     background: rgba(211, 96, 47, 0.16);
     color: var(--wait-text);
-    font: 600 12px var(--sans);
+    font: 600 13px var(--sans);
     cursor: pointer;
     flex-shrink: 0;
   }
 
   .toast-action:disabled { opacity: 0.6; cursor: default; }
 
-  /* Bottom tab bar */
+  /* Two tabs: bottom bar on phones, under the header from 821 px. */
   .tabbar {
+    order: 2;
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
@@ -394,13 +404,16 @@
     border-radius: 8px;
     background: transparent;
     color: var(--text-2);
-    font: 600 12.5px var(--sans);
+    font: 600 14px var(--sans);
     cursor: pointer;
   }
 
+  .tab:active { background: var(--surface-press); }
+
   .tab[aria-current="page"] {
-    background: var(--surface-2);
+    background: var(--selected);
     color: var(--text);
+    box-shadow: inset 0 2px 0 var(--accent);
   }
 
   /* Bottom contextual action bar */
@@ -418,7 +431,7 @@
     min-height: 44px;
     padding: 9px 10px;
     border-radius: 9px;
-    font: 600 12.5px var(--sans);
+    font: 600 14px var(--sans);
     text-align: center;
     border: 1px solid var(--border);
     background: var(--surface-2);
@@ -440,6 +453,19 @@
       padding-right: max(calc(14px + var(--sa-r)), calc((100% - 880px) / 2 + 14px + var(--sa-r)));
     }
 
+    .tabbar {
+      order: 0;
+      grid-template-columns: repeat(2, max-content);
+      padding-top: 6px;
+      padding-bottom: 6px;
+      border-top: 0;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .tab[aria-current="page"] {
+      box-shadow: inset 0 -2px 0 var(--accent);
+    }
+
     .tabbar, .actionbar {
       padding-left: max(calc(12px + var(--sa-l)), calc((100% - 880px) / 2 + 12px + var(--sa-l)));
       padding-right: max(calc(12px + var(--sa-r)), calc((100% - 880px) / 2 + 12px + var(--sa-r)));
@@ -453,5 +479,6 @@
 
   @media (prefers-reduced-motion: reduce) {
     .icon-btn.spinning .spin-glyph { animation: none; }
+    .tab, .action-btn { transition: none; }
   }
 </style>

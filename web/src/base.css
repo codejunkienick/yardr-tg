@@ -18,7 +18,7 @@
     --tg-theme-subtitle-text-color,
     var(--tg-theme-hint-color, #9ba1a8)
   );
-  --muted: var(--tg-theme-hint-color, #676d74);
+  --muted: var(--tg-theme-hint-color, #8b9199);
   --run: #4cc38a; /* running dot ONLY */
   --wait: #d3602f; /* waiting-on-you ONLY */
   --wait-text: #f4b39a;
@@ -31,7 +31,11 @@
   --dot-past: #6d737b;
   --dot-now-idle: #aeb4bc;
   --rail: #35393e;
-  --focus-ring: var(--tg-theme-accent-text-color, #7ab8ff);
+  --accent: var(--tg-theme-accent-text-color, #6fb0ff);
+  --accent-ink: var(--tg-theme-button-text-color, #0b1626);
+  --selected: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  --focus-ring: var(--accent);
+  --ctl: 44px; /* minimum touch target */
   --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
   --sans:
     -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, system-ui,
@@ -88,7 +92,9 @@
   --dot-past: #8c95a0;
   --dot-now-idle: #5c646e;
   --rail: #cbd1d8;
-  --focus-ring: var(--tg-theme-accent-text-color, #1d6fe2);
+  --accent: var(--tg-theme-accent-text-color, #1d6fe2);
+  --accent-ink: var(--tg-theme-button-text-color, #ffffff);
+  --selected: color-mix(in srgb, var(--accent) 12%, var(--surface));
 }
 
 * {
@@ -100,6 +106,19 @@
   outline-offset: 2px;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    /* biome-ignore lint/complexity/noImportantStyles: reduced motion must beat component rules */
+    animation-duration: 0.01ms !important;
+    /* biome-ignore lint/complexity/noImportantStyles: reduced motion must beat component rules */
+    animation-iteration-count: 1 !important;
+    /* biome-ignore lint/complexity/noImportantStyles: reduced motion must beat component rules */
+    transition-duration: 0.01ms !important;
+  }
+}
+
 html,
 body {
   margin: 0;
@@ -108,7 +127,64 @@ body {
   background: var(--bg);
   color: var(--text);
   font-family: var(--sans);
+  font-size: 15px;
   -webkit-font-smoothing: antialiased;
+}
+
+/* Shared surfaces and controls. */
+.surface {
+  background: var(--surface);
+  border: 1px solid var(--border-dim);
+  border-radius: 11px;
+}
+
+.ctl {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: var(--ctl);
+  min-height: var(--ctl);
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: 600 13px var(--sans);
+  cursor: pointer;
+}
+
+.ctl:active {
+  background: var(--surface-press);
+}
+
+.ctl[aria-pressed="true"],
+.ctl[aria-current="page"],
+[data-row][aria-current="true"] {
+  background: var(--selected);
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.mono {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Scoped list/reader regions: shrinkable inside flex and grid parents. */
+.list-region,
+.reader-region {
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Width is opt-in: bare .content keeps the 880 px column, .content.wide fills. */
+@media (min-width: 821px) {
+  .content.wide {
+    max-width: none;
+    padding-inline: max(24px, var(--sa-l)) max(24px, var(--sa-r));
+  }
 }
 
 #app {
@@ -154,7 +230,8 @@ body {
 
 .eta-pill {
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-2);
   background: var(--surface-2);
   padding: 2px 7px;

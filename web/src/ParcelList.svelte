@@ -1,6 +1,7 @@
 <script lang="ts">
   import { fade } from "svelte/transition";
   import { defaultCountdown, type Filter, formatDuration, type Home, type Parcel, type SortMode, type Translate } from "./api";
+  import { listKeys } from "./listKeys";
   import StatusDot from "./StatusDot.svelte";
 
   interface Props {
@@ -15,9 +16,10 @@
     selectFilter: (filter: Filter) => void;
     selectSort: (sort: SortMode) => void;
     openDetail: (id: string) => void;
+    onHelp: () => void;
   }
 
-  let { home, now, lang, filter, sort, error, fadeDuration, tr, selectFilter, selectSort, openDetail }: Props = $props();
+  let { home, now, lang, filter, sort, error, fadeDuration, tr, selectFilter, selectSort, openDetail, onHelp }: Props = $props();
   const filters: Filter[] = ["in_transit", "moving", "your_turn", "held"];
   const sorts: SortMode[] = ["attention", "eta"];
   const items = $derived.by(() => {
@@ -83,7 +85,8 @@
   {/each}
 </div>
 
-<main class="content" in:fade={{ duration: fadeDuration }}>
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<main class="content list-region" in:fade={{ duration: fadeDuration }} onkeydown={(e) => listKeys(e, onHelp)}>
   {#if home?.moves_unavailable}
     <div class="partial-banner" role="status">{tr("mini.moves_unavailable")}</div>
   {/if}
@@ -107,9 +110,9 @@
     {#each items as parcel (parcel.id)}
       {@const st = status(parcel, now, lang)}
       {@const current = parcel.stage_dots?.current ?? 0}
-      <button type="button" class="parcel" class:attention-wait={parcel.state === "wait" || parcel.open_ask} class:attention-fault={parcel.state === "fault"} onclick={() => openDetail(parcel.id)}>
+      <button type="button" class="parcel" data-row class:attention-wait={parcel.state === "wait" || parcel.open_ask} class:attention-fault={parcel.state === "fault"} onclick={() => openDetail(parcel.id)}>
         <span class="parcel-top">
-          <span class="parcel-id"><StatusDot tone={parcel.state} />{[parcel.id, parcel.depot].filter(Boolean).join(" · ")}</span>
+          <span class="parcel-id"><StatusDot tone={parcel.state} {tr} />{[parcel.id, parcel.depot].filter(Boolean).join(" · ")}</span>
           <span class="stage-bar" aria-hidden="true">
             {#each { length: Math.max(1, parcel.stage_dots?.total || 1) } as _, index (index)}
               <i class={["sdot", index < current ? "past" : index === current ? `now-${parcel.state || "idle"}` : ""]}></i>
@@ -143,10 +146,10 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    min-height: 40px;
+    min-height: 44px;
     padding: 8px 12px;
     border-radius: 999px;
-    font: 500 12.5px var(--sans);
+    font: 500 13px var(--sans);
     background: var(--surface);
     color: var(--text-2);
     border: 1px solid var(--border);
@@ -155,15 +158,16 @@
   }
 
   .chip[aria-selected="true"] {
-    background: var(--surface-active);
+    background: var(--selected);
     color: var(--text);
-    border-color: var(--border-strong);
+    border-color: var(--accent);
   }
 
   .chip-count {
     font-family: var(--mono);
-    font-size: 11px;
-    color: var(--muted);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-2);
   }
 
   .chip-count.loud-wait {
@@ -186,21 +190,21 @@
 
   .sort-btn {
     flex: 1;
-    min-height: 40px;
+    min-height: 44px;
     border: 1px solid var(--border);
     border-radius: 8px;
     background: var(--surface);
     color: var(--text-2);
-    font: 500 12.5px var(--sans);
+    font: 500 13px var(--sans);
     padding: 8px 10px;
     white-space: nowrap;
     cursor: pointer;
   }
 
   .sort-btn.active {
-    background: var(--surface-active);
+    background: var(--selected);
     color: var(--text);
-    border-color: var(--border-strong);
+    border-color: var(--accent);
   }
 
   .parcel {
@@ -231,7 +235,8 @@
 
   .parcel-id {
     font-family: var(--mono);
-    font-size: 11.5px;
+    font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
     color: var(--text-2);
     display: inline-flex;
     align-items: center;
@@ -263,7 +268,7 @@
   .sdot.now-idle { background: var(--dot-now-idle); width: 7px; height: 7px; }
 
   .parcel-title {
-    font-size: 13.5px;
+    font-size: 15px;
     font-weight: 560;
     line-height: 1.3;
     color: var(--text);
@@ -275,7 +280,8 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    font-size: 11.5px;
+    font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
     color: var(--text-2);
     font-family: var(--mono);
   }
@@ -287,8 +293,8 @@
     white-space: nowrap;
   }
 
-  .wait-txt { color: var(--wait); }
-  .fault-txt { color: var(--fault); }
+  .wait-txt { color: var(--wait-text); }
+  .fault-txt { color: var(--fault-text); }
 
   .partial-banner {
     padding: 8px 11px;
@@ -296,13 +302,13 @@
     background: rgba(211, 96, 47, 0.12);
     border: 1px solid rgba(211, 96, 47, 0.4);
     color: var(--wait-text);
-    font-size: 12px;
+    font-size: 13px;
     line-height: 1.35;
   }
 
   .urgent-pill {
     font-family: var(--mono);
-    font-size: 10.5px;
+    font-size: 12px;
     font-weight: 700;
     color: var(--wait-text);
     background: rgba(211, 96, 47, 0.18);
@@ -315,7 +321,7 @@
 
   .quiet-tag {
     font-family: var(--mono);
-    font-size: 10.5px;
+    font-size: 12px;
     color: var(--text-2);
     background: var(--surface-2);
     border: 1px dashed var(--border-strong);

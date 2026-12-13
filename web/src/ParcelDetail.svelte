@@ -239,7 +239,7 @@
 {/snippet}
 
 <div class="detail-head" class:attention-wait={detail.state === "wait"} class:attention-fault={detail.state === "fault"}>
-  <div class="detail-meta"><StatusDot tone={detail.state} />{meta}</div>
+  <div class="detail-meta"><StatusDot tone={detail.state} {tr} />{meta}</div>
   <h2>{detail.title || detail.id}</h2>
 
   {#each openAsks as item (item.card_id)}
@@ -309,7 +309,7 @@
       {#each children as child (child.id)}
         <li>
           <button type="button" class="child-row" class:child-done={child.status === "closed"} onclick={() => openDetail(child.id)}>
-            <StatusDot tone={child.state} />
+            <StatusDot tone={child.state} {tr} />
             <span class="child-main">
               <span class="child-top">
                 <code class="child-id">{child.id}</code>
