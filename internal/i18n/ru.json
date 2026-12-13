@@ -451,6 +451,8 @@
  "mini.media_side_by_side": "Рядом",
  "mini.media_zoom_reset": "Сбросить масштаб",
  "mini.media_pick_two": "Выберите 2 изображения",
+ "mini.media_select_two": "Выбрать два",
+ "mini.media_picked": "выбрано {count} из 2",
  "mini.refresh": "Обновить",
  "mini.refresh_failed": "Не удалось обновить. Показаны последние загруженные данные.",
  "mini.retry": "Повторить",

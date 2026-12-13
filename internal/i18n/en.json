@@ -451,6 +451,8 @@
  "mini.media_side_by_side": "Side by side",
  "mini.media_zoom_reset": "Reset zoom",
  "mini.media_pick_two": "Pick 2 images to compare",
+ "mini.media_select_two": "Select two",
+ "mini.media_picked": "{count} of 2 selected",
  "mini.refresh": "Refresh",
  "mini.refresh_failed": "Couldn't refresh. Showing the last loaded data.",
  "mini.retry": "Retry",

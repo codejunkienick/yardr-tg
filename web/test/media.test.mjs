@@ -193,4 +193,57 @@ describe("media compare and zoom helpers", () => {
       0,
     );
   });
+
+  test("remapSelection follows items by identity and drops removed or non-image picks", () => {
+    const a = { hash: "a", note_seq: 1 };
+    const b = { hash: "b", note_seq: 2 };
+    const v = { hash: "v", note_seq: 3 };
+    const isImg = (list) => (i) => list[i].hash !== "v";
+    // Earlier tile removed: pick follows its item, not the index.
+    assert.deepEqual(media.remapSelection([1], [a, b], [b], isImg([b])), [0]);
+    // Picked tile removed.
+    assert.deepEqual(media.remapSelection([1], [a, b], [a], isImg([a])), []);
+    // A video shifting into the picked slot is never carried over.
+    assert.deepEqual(media.remapSelection([0], [a, v], [v], isImg([v])), []);
+  });
+
+  test("gallery renders full wrapped names and separate Latest/Select two actions", async () => {
+    globalThis.window ??= {};
+    globalThis.window.location ??= { pathname: "/mini", search: "" };
+    globalThis.document ??= { hidden: false };
+    const { render } = await vite.ssrLoadModule("svelte/server");
+    const Gallery = (await vite.ssrLoadModule("/src/MediaGallery.svelte"))
+      .default;
+    const en = (await vite.ssrLoadModule("/../internal/i18n/en.json")).default;
+    const tr = (key, args = {}) =>
+      (en[key] ?? key).replace(/\{(\w+)\}/g, (_, k) => String(args[k]));
+    const png = { type: "image/png", author: "a", at: "2026-12-13T09:00:00Z" };
+    const items = [
+      { ...png, hash: "h1", name: "dup-before.png", note_seq: 1 },
+      { ...png, hash: "h2", name: "dup-before.png", note_seq: 2 },
+      {
+        hash: "h3",
+        name: "a-very-long-recording-name-that-must-wrap.mp4",
+        type: "video/mp4",
+        author: "a",
+        at: png.at,
+        note_seq: 3,
+      },
+    ];
+    const { body } = render(Gallery, {
+      props: {
+        bead: "b",
+        items,
+        tr,
+        loadMedia: async () => new Blob(),
+        index: undefined,
+        comparePair: undefined,
+      },
+    });
+    assert.equal((body.match(/class="[^"]*\bname\b/g) ?? []).length, 3);
+    assert.match(body, /a-very-long-recording-name-that-must-wrap\.mp4/);
+    assert.match(body, /Compare latest 2/);
+    assert.match(body, /Select two/);
+    assert.doesNotMatch(body, /Pick 2 images/);
+  });
 });

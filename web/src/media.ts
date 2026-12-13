@@ -252,3 +252,27 @@ export function stepSlider(
       return undefined;
   }
 }
+
+// Re-maps picked tile indexes onto a refreshed list by item identity, dropping
+// removed items and anything that is no longer an image.
+export function remapSelection(
+  selected: readonly number[],
+  before: readonly Pick<MediaItem, "hash" | "note_seq">[],
+  after: readonly Pick<MediaItem, "hash" | "note_seq">[],
+  isImage: (index: number) => boolean,
+): number[] {
+  const out: number[] = [];
+  for (const i of selected) {
+    const old = before[i];
+    const next = old
+      ? after.findIndex(
+          (it, j) =>
+            it.hash === old.hash &&
+            it.note_seq === old.note_seq &&
+            !out.includes(j),
+        )
+      : -1;
+    if (next >= 0 && isImage(next)) out.push(next);
+  }
+  return out;
+}

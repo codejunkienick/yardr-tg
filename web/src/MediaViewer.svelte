@@ -142,6 +142,21 @@
     noteError = false;
   });
 
+  // Feedback sheet unmounting with focus inside drops it to body; hand it back to the opener.
+  let noteWasOpen = false;
+  let noteBtn = $state<HTMLButtonElement>();
+  $effect(() => {
+    const open = noteOpen;
+    if (noteWasOpen && !open) {
+      queueMicrotask(() => {
+        if (!dialog?.contains(document.activeElement) || document.activeElement === dialog) {
+          noteBtn?.focus();
+        }
+      });
+    }
+    noteWasOpen = open;
+  });
+
   function showViewerToast(message: string) {
     viewerToast = message;
     clearTimeout(toastTimer);
@@ -453,6 +468,7 @@
       onClose();
     }
   }}
+  onclose={() => onClose()}
   onkeydown={moveWithKey}
   ontouchstart={handleTouchStart}
   ontouchmove={handleTouchMove}
@@ -536,6 +552,7 @@
       <button
         type="button"
         class="note-btn"
+        bind:this={noteBtn}
         aria-expanded={noteOpen}
         aria-controls="media-feedback-sheet"
         onclick={openNoteSheet}
@@ -629,11 +646,19 @@
   header,
   footer {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
     padding: 10px 12px;
     background: #16181d;
+  }
+
+  @media (max-width: 400px) {
+    .caption {
+      flex-basis: 100%;
+      order: -1;
+    }
   }
 
   header {
@@ -741,6 +766,8 @@
   }
 
   .feedback-sheet {
+    max-height: calc(100% - 60px);
+    overflow-y: auto;
     position: absolute;
     inset-inline: 0;
     bottom: 0;
@@ -785,7 +812,7 @@
     border-radius: 8px;
     background: #0c0d10;
     color: #f0f1f4;
-    font: 500 13px var(--sans);
+    font: 500 16px var(--sans);
     resize: vertical;
   }
 

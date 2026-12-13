@@ -9,6 +9,7 @@
     latestImagePair,
     type MediaAsset,
     mediaTag,
+    remapSelection,
     toggleCompareSelection,
   } from "./media";
 
@@ -38,6 +39,11 @@
   let controller = new AbortController();
   let activeBead = "";
   let grid: HTMLDivElement;
+  let section: HTMLElement;
+  let opener: HTMLElement | undefined;
+  let openerIndex = -1;
+  let wasOpen = false;
+  let prevItems: MediaItem[] = [];
 
   let comparing = $state(false);
   let compareSelected = $state<number[]>([]);
@@ -94,10 +100,22 @@
     }
   }
 
-  function onTileClick(i: number, isImage: boolean) {
+  // The clicked element, not activeElement: Safari does not focus buttons on click.
+  function remember(event: Event, i = -1) {
+    opener = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined;
+    openerIndex = i;
+  }
+
+  function onTileClick(event: Event, i: number, isImage: boolean) {
     if (!comparing) {
       const item = items[i];
-      if (item) void load(item.hash, item.type, true);
+      if (!item) return;
+      if (assets.get(item.hash) === "failed") {
+        void load(item.hash, item.type, true);
+        return;
+      }
+      remember(event, i);
+      void load(item.hash, item.type, true);
       index = i;
       return;
     }
@@ -110,7 +128,8 @@
     }
   }
 
-  function startCompareMode() {
+  function startCompareMode(event: Event) {
+    remember(event);
     comparing = true;
     compareSelected = [];
   }
@@ -142,6 +161,19 @@
     if (comparePair && (!items[comparePair[0]] || !items[comparePair[1]])) {
       comparePair = undefined;
     }
+    const before = prevItems;
+    prevItems = items;
+    untrack(() => {
+      if (compareSelected.length === 0) return;
+      compareSelected = remapSelection(compareSelected, before, items, (i) =>
+        isImageItem(items[i], assets.get(items[i].hash)),
+      );
+    });
+  });
+
+  // Too few images left to compare: leave selection mode instead of trapping the user.
+  $effect(() => {
+    if (comparing && !latestPair) cancelCompareMode();
   });
 
   // Re-observes whenever the item list changes so refreshed tiles still load.
@@ -164,6 +196,21 @@
     clearAssets();
   });
 
+  // Viewer or comparison closed (button, Esc or Telegram Back): return focus to the opener.
+  $effect(() => {
+    const open = selected !== undefined || compareItems !== undefined;
+    if (wasOpen && !open) {
+      queueMicrotask(() => {
+        const target = opener?.isConnected
+          ? opener
+          : (grid?.querySelector<HTMLElement>(`[data-i="${openerIndex}"]`) ??
+            section?.querySelector<HTMLElement>(".action-btn"));
+        target?.focus();
+      });
+    }
+    wasOpen = open;
+  });
+
   $effect(() => {
     if (selected) void load(selected.hash, selected.type, true);
   });
@@ -175,7 +222,7 @@
   });
 </script>
 
-<section aria-labelledby="media-heading">
+<section aria-labelledby="media-heading" bind:this={section}>
   <div class="heading-row">
     <h3 id="media-heading">{tr("mini.media_count", { count: items.length })}</h3>
     {#if latestPair}
@@ -187,15 +234,16 @@
         {:else}
           <button
             type="button"
-            class="action-btn"
-            onclick={() => {
+            class="action-btn primary"
+            onclick={(event) => {
+              remember(event);
               comparePair = latestPair;
             }}
           >
             {tr("mini.media_compare_latest")}
           </button>
           <button type="button" class="action-btn" onclick={startCompareMode}>
-            {tr("mini.media_compare")}
+            {tr("mini.media_select_two")}
           </button>
         {/if}
       </div>
@@ -203,7 +251,9 @@
   </div>
 
   {#if comparing}
-    <p class="pick-hint" aria-live="polite">{tr("mini.media_pick_two")}</p>
+    <p class="pick-hint" aria-live="polite">
+      {tr("mini.media_pick_two")} · {tr("mini.media_picked", { count: compareSelected.length })}
+    </p>
   {/if}
 
   <div class="grid" bind:this={grid}>
@@ -218,11 +268,13 @@
         class:dimmed={comparing && !isImage}
         type="button"
         data-hash={item.hash}
+        data-i={i}
         disabled={comparing && !isImage}
         aria-pressed={comparing ? pickIndex >= 0 : undefined}
         aria-label={item.name || tr("mini.media_position", { current: i + 1, count: items.length })}
-        onclick={() => onTileClick(i, isImage)}
+        onclick={(event) => onTileClick(event, i, isImage)}
       >
+        <span class="thumb">
         {#if typeof asset === "object"}
           {#if asset.video}
             <video
@@ -238,9 +290,9 @@
             <img src={asset.url} alt="" />
           {/if}
         {:else if asset === "failed"}
-          <span>{tr("mini.media_unavailable")}</span>
+          <span class="state">{tr("mini.media_unavailable")} · ↻ {tr("mini.retry")}</span>
         {:else}
-          <span>{tr("mini.loading")}</span>
+          <span class="state">{tr("mini.loading")}</span>
         {/if}
         {#if tag}
           <span class="tag-pill" aria-hidden="true">{tag}</span>
@@ -248,6 +300,8 @@
         {#if pickIndex >= 0}
           <span class="pick-badge" aria-hidden="true">{pickIndex + 1}</span>
         {/if}
+        </span>
+        <span class="name" aria-hidden="true">{item.name || tr("mini.media_note", { seq: item.note_seq })}</span>
       </button>
     {/each}
   </div>
@@ -311,8 +365,13 @@
 
   .actions {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 6px;
+    gap: 6px 16px;
+  }
+
+  .action-btn.primary {
+    border-color: var(--focus-ring);
   }
 
   .action-btn {
@@ -325,7 +384,7 @@
     border-radius: 6px;
     background: var(--surface-2);
     color: var(--text);
-    font: 500 11.5px var(--sans);
+    font: 500 13px var(--sans);
     white-space: nowrap;
   }
 
@@ -337,22 +396,47 @@
 
   .grid {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 6px;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 104px), 1fr));
+    gap: 8px;
   }
 
   .tile {
-    position: relative;
     display: grid;
-    place-items: center;
-    aspect-ratio: 1;
-    overflow: hidden;
-    padding: 0;
+    grid-template-rows: auto auto;
+    align-content: start;
+    gap: 4px;
+    min-width: 0;
+    min-height: 44px;
+    padding: 3px;
     border: 1px solid var(--border-dim);
-    border-radius: 7px;
+    border-radius: 8px;
     background: var(--bg);
     color: var(--text-2);
     font-size: 11px;
+    text-align: left;
+  }
+
+  .thumb {
+    position: relative;
+    display: grid;
+    place-items: center;
+    aspect-ratio: 4 / 3;
+    overflow: hidden;
+    border-radius: 6px;
+    background: var(--surface-2);
+    text-align: center;
+  }
+
+  .state {
+    padding: 4px;
+    line-height: 1.25;
+  }
+
+  .name {
+    padding: 0 2px 2px;
+    color: var(--text);
+    font: 500 12px/1.3 var(--sans);
+    overflow-wrap: anywhere;
   }
 
   .tile.picked {
@@ -396,7 +480,7 @@
     border-radius: 4px;
     background: #0c0d10cc;
     color: #f0f1f4;
-    font: 600 9.5px var(--mono);
+    font: 600 10.5px var(--mono);
     pointer-events: none;
   }
 
@@ -406,8 +490,8 @@
     right: 4px;
     display: grid;
     place-items: center;
-    width: 20px;
-    height: 20px;
+    width: 24px;
+    height: 24px;
     border-radius: 999px;
     background: var(--focus-ring);
     color: #0c0d10;

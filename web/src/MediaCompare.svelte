@@ -32,8 +32,9 @@
   const afterLabel = $derived(
     afterItem.name || tr("mini.media_note", { seq: afterItem.note_seq }),
   );
-  const beforeBadge = $derived(mediaTag(beforeItem.name) ?? "1");
-  const afterBadge = $derived(mediaTag(afterItem.name) ?? "2");
+  // Ordinal first so two same-named or same-tagged images stay distinguishable.
+  const beforeBadge = $derived(["1", mediaTag(beforeItem.name)].filter(Boolean).join(" "));
+  const afterBadge = $derived(["2", mediaTag(afterItem.name)].filter(Boolean).join(" "));
   const clips = $derived(compareClipPaths(split));
 
   onMount(() => {
@@ -93,6 +94,7 @@
     event.preventDefault();
     onClose();
   }}
+  onclose={() => onClose()}
 >
   <header>
     <fieldset class="mode-switch" aria-label={tr("mini.media_compare")}>
@@ -332,11 +334,21 @@
     position: absolute;
     top: 0;
     bottom: 0;
+    width: 44px;
+    margin-left: -22px;
+    cursor: ew-resize;
+    outline: none;
+  }
+
+  .divider::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 21px;
     width: 2px;
-    margin-left: -1px;
     background: #ffffffd8;
     box-shadow: 0 0 0 1px #0c0d10aa;
-    outline: none;
   }
 
   .handle {
@@ -402,17 +414,15 @@
 
   .pane figcaption {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 6px;
     min-width: 0;
-    font: 11px var(--mono);
+    font: 12px var(--mono);
     color: #b9bdc8;
   }
 
   .pane-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
   .pane-tag {
@@ -448,9 +458,27 @@
   }
 
   .meta-col strong {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
     font-weight: 500;
+  }
+
+  /* Narrow phones: stack the labeled panes (1 above, 2 below) so each keeps its size. */
+  @media (max-width: 560px) {
+    .two-up {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: repeat(2, minmax(0, 1fr));
+    }
+
+    .meta-pair {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 4px;
+    }
+
+    .meta-col.right {
+      flex-direction: row-reverse;
+      justify-content: flex-end;
+      text-align: left;
+    }
   }
 </style>
