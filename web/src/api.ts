@@ -249,6 +249,7 @@ export type InboxKind =
   | "hook";
 export type InboxOrigin = "internal" | "external";
 export type InboxSection = "mail" | "notifications" | "asks" | "hooks";
+export type InboxScope = "mine" | "crew";
 export type InboxFilter = "all" | "internal" | "external";
 export type InboxHookStatus = "accepted" | "refused" | "blocked" | "unknown";
 
@@ -284,6 +285,7 @@ export interface InboxItem {
   title?: string;
   excerpt?: string;
   reply_to?: string;
+  to?: string;
   answered_preview?: string;
   as?: string;
   bead?: string;
@@ -614,8 +616,13 @@ export function miniAPI(initData: string) {
     async json<T>(path: string, options?: RequestInit): Promise<T> {
       return request(path, options, (response) => response.json());
     },
-    async inbox(signal?: AbortSignal): Promise<InboxResponse> {
-      return request("/inbox", { signal }, (response) => response.json());
+    async inbox(
+      signal?: AbortSignal,
+      scope: InboxScope = "mine",
+    ): Promise<InboxResponse> {
+      return request(`/inbox?scope=${scope}`, { signal }, (response) =>
+        response.json(),
+      );
     },
     async media(
       bead: string,

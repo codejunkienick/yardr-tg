@@ -209,6 +209,14 @@ controls.
   read failure returns `503 {"error":"yard unavailable"}`. Successful
   responses return `200` with a weak SHA-256 `ETag`, `Vary: X-Telegram-Init-Data`
   and `304 Not Modified` on `If-None-Match`.
+- **Scope and noise.** Optional `?scope=mine|crew` (default `mine`; any other
+  value is `400`). `crew` returns recent `mail` events (`EventsOfKind`) addressed
+  to local crew members (`Crew`), keyed `crewmail:<seq>`, each with the
+  recipient in `to`, through the same redaction and origin rules; outgoing peer
+  mail, mail to users and yard-authored mail are omitted, and a failed read is
+  `503`. In both scopes routine lifecycle notices (`crew_*`, `handoff`,
+  `session_started|ended|idle|stalled`, `quota_wait`, `heartbeat`) are dropped;
+  mentions, hooks and failures such as `install_failed` stay.
 - **Operator-only inputs.** Reads only the paired `[yardr] operator`'s own
   `UserInbox`, `UserNotifications` and open `ask` `Cards` (filtered by the
   bridge's `CardFilter`, excluding `move`, `preview` and `local_only` cards).

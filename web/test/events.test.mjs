@@ -105,7 +105,7 @@ function createMiniFetch({
         stops: [],
       });
     }
-    if (path.endsWith("/inbox")) {
+    if (/\/inbox(\?|$)/.test(path)) {
       onInbox?.();
       const body = await inbox(init);
       if (body instanceof Response) return body;

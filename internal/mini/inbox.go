@@ -18,6 +18,9 @@ const (
 	inboxOriginInternal = "internal"
 	inboxOriginExternal = "external"
 
+	inboxScopeMine = "mine"
+	inboxScopeCrew = "crew"
+
 	inboxSectionMail          = "mail"
 	inboxSectionNotifications = "notifications"
 	inboxSectionAsks          = "asks"
@@ -49,6 +52,7 @@ type inboxItem struct {
 	Thread          *inboxThread    `json:"thread,omitempty"`
 	Deliveries      []inboxDelivery `json:"deliveries,omitempty"`
 	ReceiverKey     string          `json:"receiver_key,omitempty"`
+	To              string          `json:"to,omitempty"`
 
 	seq       uint64
 	blocking  bool
@@ -61,8 +65,18 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := s.yard.Actor()
+	scope := r.URL.Query().Get("scope")
+	if scope != "" && scope != inboxScopeMine && scope != inboxScopeCrew {
+		writeError(w, http.StatusBadRequest, "unknown inbox scope")
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), inboxReadTimeout)
 	defer cancel()
+
+	if scope == inboxScopeCrew {
+		s.serveCrewInbox(ctx, w, r)
+		return
+	}
 
 	var (
 		box      *yard.Mailbox

@@ -189,6 +189,12 @@ func projectLetter(l yard.Letter, actor string, hasSecret func(string) bool) (in
 	if l.To != actor {
 		return inboxItem{}, false
 	}
+	return projectMail(l, hasSecret), true
+}
+
+// projectMail applies the inbox redaction and origin rules to one letter,
+// whoever it is addressed to.
+func projectMail(l yard.Letter, hasSecret func(string) bool) inboxItem {
 	fromIntactPeer := isPeerAddress(l.From)
 	senderIntactPeer := isPeerAddress(l.Sender)
 	fromCleanLocal := localActorRE.MatchString(l.From)
@@ -247,7 +253,7 @@ func projectLetter(l yard.Letter, actor string, hasSecret func(string) bool) (in
 		}
 	}
 	item.Hidden = senderWithheld || excerptWithheld
-	return item, true
+	return item
 }
 
 func projectNotification(n yard.Notification, hasSecret func(string) bool) inboxItem {

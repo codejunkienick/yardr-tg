@@ -162,8 +162,10 @@ describe("mini back stack and toasts", () => {
         excerpt: "<b>plain text</b>",
       },
     ];
+    const urls = [];
     globalThis.fetch = async (url) => {
-      assert.ok(String(url).endsWith("/inbox"));
+      urls.push(String(url));
+      assert.match(String(url), /\/inbox\?scope=(mine|crew)$/);
       return new Response(
         JSON.stringify({ items, unavailable: [], limited: [] }),
         { status: 200, headers: { "Content-Type": "application/json" } },
@@ -178,6 +180,16 @@ describe("mini back stack and toasts", () => {
     assert.equal(s.inboxFiltered.length, 1);
     s.selectInboxItem("mail:2");
     assert.equal(s.inboxSelectedItem?.key, "mail:2");
+
+    // Switching scope refetches with the scope and drops the selection.
+    s.selectInboxScope("crew");
+    assert.equal(s.inboxSelectedKey, "");
+    await s.loadInbox();
+    assert.ok(urls.at(-1).endsWith("/inbox?scope=crew"));
+    s.selectInboxScope("mine");
+    await s.loadInbox();
+    assert.ok(urls.at(-1).endsWith("/inbox?scope=mine"));
+    s.selectInboxItem("mail:2");
 
     // Refresh keeps selection when key still exists, clears when it disappears.
     await s.loadInbox();
@@ -383,7 +395,7 @@ describe("mini back stack and toasts", () => {
     };
 
     globalThis.fetch = async (url, init) => {
-      if (String(url).endsWith("/inbox")) {
+      if (/\/inbox\?scope=/.test(String(url))) {
         if (inboxMode === "offline") {
           return new Response(JSON.stringify({ error: "unavailable" }), {
             status: 503,
@@ -498,7 +510,7 @@ describe("mini back stack and toasts", () => {
 
     let holdNextInbox = false;
     globalThis.fetch = async (url, init) => {
-      if (String(url).endsWith("/inbox")) {
+      if (/\/inbox\?scope=/.test(String(url))) {
         if (holdNextInbox) {
           return await new Promise((resolve) => {
             pendingInbox.push((unavailable = []) =>
@@ -661,7 +673,7 @@ describe("mini back stack and toasts", () => {
           headers: { "Content-Type": "application/json" },
         });
       }
-      assert.ok(String(url).endsWith("/inbox"));
+      assert.match(String(url), /\/inbox\?scope=mine$/);
       return new Response(JSON.stringify(payload), {
         status: 200,
         headers: { "Content-Type": "application/json" },

@@ -154,7 +154,7 @@ describe("miniAPI body reads", () => {
     };
     globalThis.fetch = async (url, init) => {
       calls++;
-      assert.equal(url, "/mini/api/inbox");
+      assert.equal(url, "/mini/api/inbox?scope=mine");
       assert.equal(init.headers.get("X-Telegram-Init-Data"), "init");
       if (calls === 1) return droppedBody();
       return { ok: true, status: 200, json: async () => payload };

@@ -7,6 +7,7 @@
     type InboxFilter,
     type InboxItem,
     type InboxResponse,
+    type InboxScope,
     type InboxSection,
     inboxHookEventSummary,
     inboxSourceDisplayName,
@@ -23,6 +24,7 @@
     filtered: InboxItem[];
     counts: Record<InboxFilter, number>;
     filter: InboxFilter;
+    inboxScope: InboxScope;
     selectedKey: string;
     selectedItem?: InboxItem;
     sourcesOpen: boolean;
@@ -45,6 +47,7 @@
     onFocusRestored: () => void;
     onSourcesFocusRestored: () => void;
     selectFilter: (filter: InboxFilter) => void;
+    selectScope: (scope: InboxScope) => void;
     selectItem: (key: string) => void;
     closeItem: () => void;
     openSources: () => void;
@@ -59,6 +62,7 @@
     filtered,
     counts,
     filter,
+    inboxScope,
     selectedKey,
     selectedItem,
     sourcesOpen,
@@ -81,6 +85,7 @@
     onFocusRestored,
     onSourcesFocusRestored,
     selectFilter,
+    selectScope,
     selectItem,
     closeItem,
     openSources,
@@ -91,6 +96,7 @@
   }: Props = $props();
 
   const filters: InboxFilter[] = ["all", "internal", "external"];
+  const scopes: InboxScope[] = ["mine", "crew"];
   let feedEl = $state<HTMLDivElement>();
   let sourcesBtnEl = $state<HTMLButtonElement>();
 
@@ -254,7 +260,11 @@
   }
 
   function detailMeta(it: InboxItem): string {
+    const route = it.to
+      ? `${it.sender ?? ""} → ${it.to}`.trim()
+      : "";
     const provenance =
+      route ||
       it.source ||
       it.bead ||
       (it.reply_to ? tr("mini.inbox_reply_to_seq", { seq: it.reply_to }) : "");
@@ -323,6 +333,18 @@
           <p>{tr("mini.inbox_expired_hint")}</p>
         </div>
       {:else}
+        <fieldset class="filters scopes" aria-label={tr("mini.inbox_scope")}>
+          {#each scopes as id (id)}
+            <button
+              type="button"
+              aria-pressed={inboxScope === id}
+              onclick={() => selectScope(id)}
+            >
+              <span>{tr(`mini.inbox_scope_${id}`)}</span>
+            </button>
+          {/each}
+        </fieldset>
+
         <fieldset class="filters" aria-label={tr("mini.inbox_title")}>
           {#each filters as id (id)}
             <button

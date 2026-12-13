@@ -9,6 +9,7 @@ import {
   type InboxFilter,
   type InboxItem,
   type InboxResponse,
+  type InboxScope,
   inboxFilterCounts,
   type Move,
   miniAPI,
@@ -106,6 +107,16 @@ function invalidatesInbox(kind: string): boolean {
   );
 }
 
+const inboxScopeKey = "mini.inbox_scope";
+
+function readInboxScope(): InboxScope {
+  try {
+    return sessionStorage.getItem(inboxScopeKey) === "crew" ? "crew" : "mine";
+  } catch {
+    return "mine";
+  }
+}
+
 export class MiniState {
   readonly initData = webApp?.initData ?? "";
   readonly api = miniAPI(this.initData);
@@ -133,6 +144,7 @@ export class MiniState {
   inboxStale = $state(false);
   inboxStaleCards = $state<Record<string, number>>({});
   inboxFilter = $state<InboxFilter>("all");
+  inboxScope = $state<InboxScope>(readInboxScope());
   inboxSelectedKey = $state("");
   inboxSourcesOpen = $state(false);
   inboxWide = $state(false);
@@ -740,6 +752,19 @@ export class MiniState {
     haptic?.selectionChanged();
   };
 
+  selectInboxScope = (next: InboxScope) => {
+    if (this.inboxScope === next) return;
+    this.inboxScope = next;
+    try {
+      sessionStorage.setItem(inboxScopeKey, next);
+    } catch {}
+    this.inbox = undefined;
+    this.inboxSelectedKey = "";
+    this.inboxScrollTop = 0;
+    haptic?.selectionChanged();
+    void this.loadInbox();
+  };
+
   selectInboxItem = (key: string) => {
     if (!key) return;
     this.inboxSelectedKey = key;
@@ -785,7 +810,7 @@ export class MiniState {
     this.inboxLoading = true;
     this.inboxIssue = undefined;
     try {
-      const result = await this.api.inbox(request.signal);
+      const result = await this.api.inbox(request.signal, this.inboxScope);
       if (request.signal.aborted || !this.inboxOpen) return;
       if (
         !result ||

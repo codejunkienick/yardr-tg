@@ -276,6 +276,9 @@ func projectNotificationsWithHooks(list []yard.Notification, hooks inboxHooksRes
 	usedReceivers := make(map[string]inboxHookSource)
 
 	for _, n := range list {
+		if isSystemNotificationNoise(n) {
+			continue
+		}
 		if _, dup := seenSeq[n.Seq]; dup {
 			continue
 		}
