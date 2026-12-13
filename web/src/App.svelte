@@ -106,15 +106,6 @@
           {#if !split}{@render refreshBtn()}{/if}
         </div>
       </header>
-
-      <nav class="tabbar" aria-labelledby="view-title">
-        <button type="button" class="tab" aria-current={s.tab === "parcels" ? "page" : undefined} onclick={() => s.selectTab("parcels")}>
-          <span class="parcel-mark" aria-hidden="true"></span>{tr("mini.parcels")}
-        </button>
-        <button type="button" class="tab" aria-current={s.tab === "lines" ? "page" : undefined} onclick={() => s.selectTab("lines")}>
-          <span class="lines-mark" aria-hidden="true"></span>{tr("mini.lines")}
-        </button>
-      </nav>
     {/if}
 
     {#if s.issue && !s.detailID}
@@ -231,6 +222,20 @@
     {/if}
 
     {#if !s.detailID}{@render toastBar()}{/if}
+
+    <!-- After the content: DOM order matches the mobile visual order, so Tab
+         walks header, content, then the bottom tabs. Wide screens pull the
+         tabs back under the header with order. -->
+    {#if listChrome}
+      <nav class="tabbar" aria-labelledby="view-title">
+        <button type="button" class="tab" aria-current={s.tab === "parcels" ? "page" : undefined} onclick={() => s.selectTab("parcels")}>
+          <span class="parcel-mark" aria-hidden="true"></span>{tr("mini.parcels")}
+        </button>
+        <button type="button" class="tab" aria-current={s.tab === "lines" ? "page" : undefined} onclick={() => s.selectTab("lines")}>
+          <span class="lines-mark" aria-hidden="true"></span>{tr("mini.lines")}
+        </button>
+      </nav>
+    {/if}
 
     {#if helpOpen}
       <KeyHelp {tr} onclose={() => { helpOpen = false; }} />
@@ -511,12 +516,13 @@
 
   @media (min-width: 821px) {
     .topbar {
+      order: -2;
       padding-left: max(calc(14px + var(--sa-l)), calc((100% - 880px) / 2 + 14px + var(--sa-l)));
       padding-right: max(calc(14px + var(--sa-r)), calc((100% - 880px) / 2 + 14px + var(--sa-r)));
     }
 
     .tabbar {
-      order: 0;
+      order: -1;
       grid-template-columns: repeat(2, max-content);
       padding-top: 6px;
       padding-bottom: 6px;

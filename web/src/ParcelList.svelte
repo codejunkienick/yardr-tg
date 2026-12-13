@@ -489,7 +489,7 @@
   .reason { min-width: 0; overflow-wrap: anywhere; }
   .k-ask .state { color: var(--wait-text); font-weight: 700; }
   .k-held .state { color: var(--fault-text); }
-  .k-working .state { color: color-mix(in srgb, var(--run) 60%, var(--text)); }
+  .k-working .state { color: color-mix(in srgb, var(--run-text) 60%, var(--text)); }
   .k-default .state { font-weight: 500; }
   .k-parked .state, .k-idle .state { font-weight: 500; }
 

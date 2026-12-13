@@ -275,8 +275,8 @@
   }
 
   .peek-btn.live-on {
-    border-color: var(--run);
-    color: var(--run);
+    border-color: var(--run-text);
+    color: var(--run-text);
   }
 
   .peek-btn.peek-danger {

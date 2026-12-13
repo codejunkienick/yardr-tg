@@ -976,8 +976,8 @@
     padding: 10px 18px;
     border: 0;
     border-radius: 11px;
-    background: var(--text);
-    color: var(--bg);
+    background: var(--btn);
+    color: var(--accent-ink);
     font: 640 14.5px var(--sans);
     cursor: pointer;
   }

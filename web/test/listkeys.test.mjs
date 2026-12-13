@@ -91,6 +91,18 @@ describe("listKeys", () => {
     assert.equal(e.prevented, true);
   });
 
+  test("shifted navigation is ignored while ? keeps its own Shift", () => {
+    doc.activeElement = rows[0];
+    for (const key of ["ArrowDown", "ArrowUp", "j", "k"]) {
+      const { e } = press(key, { shiftKey: true });
+      assert.equal(e.prevented, false);
+    }
+    assert.equal(doc.activeElement.name, "a");
+    const { e, help } = press("?", { shiftKey: true });
+    assert.equal(help, 1);
+    assert.equal(e.prevented, true);
+  });
+
   test("editable, IME, modified, modal and viewer events are ignored", () => {
     doc.activeElement = rows[0];
     for (const extra of [

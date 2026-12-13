@@ -371,7 +371,9 @@
   }
 
   .action-btn.primary {
-    border-color: var(--focus-ring);
+    border-color: transparent;
+    background: var(--btn);
+    color: var(--accent-ink);
   }
 
   .action-btn {

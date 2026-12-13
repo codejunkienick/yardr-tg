@@ -19,7 +19,9 @@
     var(--tg-theme-hint-color, #9ba1a8)
   );
   --muted: var(--tg-theme-hint-color, #8b9199);
-  --run: #4cc38a; /* running dot ONLY */
+  --run: #4cc38a; /* running dot/bar ONLY; words use --run-text */
+  --run-text: #4cc38a; /* running words, >= 4.5:1 on --surface/--bg */
+  --idle-text: #8b9199; /* idle/closed words, >= 4.5:1 on --surface/--bg */
   --wait: #d3602f; /* waiting-on-you ONLY */
   --wait-text: #f4b39a;
   --wait-tint: #32231e;
@@ -32,6 +34,7 @@
   --dot-now-idle: #aeb4bc;
   --rail: #35393e;
   --accent: var(--tg-theme-accent-text-color, #6fb0ff);
+  --btn: var(--tg-theme-button-color, var(--accent));
   --accent-ink: var(--tg-theme-button-text-color, #0b1626);
   --selected: color-mix(in srgb, var(--accent) 16%, var(--surface));
   --focus-ring: var(--accent);
@@ -83,6 +86,8 @@
     var(--tg-theme-hint-color, #525962)
   );
   --muted: var(--tg-theme-hint-color, #6f7782);
+  --run-text: #1e7a4c; /* running words, >= 4.5:1 on --surface/--bg */
+  --idle-text: #565d66; /* idle/closed words, >= 4.5:1 on --surface/--bg */
   --wait-text: #a2431a;
   --wait-tint: #fff4ed;
   --wait-surface: #ffe2d0;

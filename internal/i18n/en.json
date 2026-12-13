@@ -439,6 +439,7 @@
  "mini.hold": "Hold",
  "mini.status_idle": "idle",
  "mini.status_running": "running",
+ "mini.status_closed": "closed",
  "mini.unhold": "Unhold",
  "mini.bead_held": "Bead put on hold.",
  "mini.bead_unheld": "Hold lifted.",

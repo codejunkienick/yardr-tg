@@ -29,6 +29,8 @@ export function listKeys(e: KeyboardEvent, onHelp?: () => void): void {
     onHelp();
     return;
   }
+  // Shifted arrows and J/K belong to selection or the OS; "?" above keeps its own Shift.
+  if (e.shiftKey) return;
   const step = MOVE[e.key];
   const list = e.currentTarget;
   if (!step || !(list instanceof HTMLElement)) return;

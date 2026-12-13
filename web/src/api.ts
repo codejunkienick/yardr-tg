@@ -182,7 +182,7 @@ export interface Detail {
   hold?: boolean;
   held_by?: string;
   working?: boolean;
-  state: Tone;
+  state: Tone | "closed";
   eta?: string;
   late?: string;
   asks: BeadAsk[] | null;

@@ -439,6 +439,7 @@
  "mini.hold": "Пауза",
  "mini.status_idle": "ждёт",
  "mini.status_running": "идёт",
+ "mini.status_closed": "закрыта",
  "mini.unhold": "Снять паузу",
  "mini.bead_held": "Задача поставлена на паузу.",
  "mini.bead_unheld": "Пауза снята.",

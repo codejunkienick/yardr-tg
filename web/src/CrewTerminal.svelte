@@ -201,11 +201,11 @@
     margin-left: auto;
     font-size: 12.5px;
     font-weight: 600;
-    color: var(--muted);
+    color: var(--idle-text);
   }
 
   .who-phase i { font-style: normal; font-size: 11px; line-height: 1; }
-  .who-phase.run { color: var(--run); }
+  .who-phase.run { color: var(--run-text); }
   .who-phase.wait { color: var(--wait-text); }
   .who-phase.fault { color: var(--fault-text); }
   .who-phase.idle { color: var(--text-2); }
