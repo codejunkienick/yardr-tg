@@ -11,6 +11,8 @@
     submit,
     toggleHold,
     cancelBead,
+    onNote,
+    noteOpen = false,
     tr,
   }: {
     stage?: string;
@@ -22,6 +24,8 @@
     submit: (move?: Move, note?: string, revision?: string) => void;
     toggleHold: (hold: boolean, revision?: string) => void;
     cancelBead: (reason: string, revision?: string) => void;
+    onNote?: () => void;
+    noteOpen?: boolean;
     tr: Translate;
   } = $props();
 
@@ -101,6 +105,10 @@
   {#if moves.length}
     <button type="button" disabled={busy} aria-expanded={picking}
       onclick={toggleMoves}>{tr("mini.move_tag")}{moves.length > 1 ? " ▾" : ""}</button>
+  {/if}
+  {#if onNote}
+    <button type="button" class="secondary-btn" disabled={busy} aria-expanded={noteOpen}
+      onclick={onNote}>{tr("mini.note_btn")}</button>
   {/if}
   <button type="button" class="secondary-btn" class:hold-active={hold} disabled={busy}
     onclick={() => toggleHold(!hold, revision)}>{tr(hold ? "mini.unhold" : "mini.hold")}</button>

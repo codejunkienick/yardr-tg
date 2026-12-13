@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { fade } from "svelte/transition";
+  import { noteInActions } from "./api";
   import InboxView from "./InboxView.svelte";
   import KeyHelp from "./KeyHelp.svelte";
   import LinesView from "./LinesView.svelte";
@@ -17,6 +18,7 @@
   const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
   const viewFade = { duration: reduceMotion.matches ? 0 : 120 };
   let helpOpen = $state(false);
+  let composingNote = $state(false);
   let inboxBtnEl = $state<HTMLButtonElement>();
   // From 821 px a parcel opened from the queue reads beside it; below, the
   // reader replaces the queue. The same reader instance serves both.
@@ -24,6 +26,12 @@
   let wide = $state(wideQuery.matches);
   const split = $derived(wide && s.tab === "parcels" && !s.inboxOpen && !!s.detailID);
   const listChrome = $derived(!s.inboxOpen && (!s.detailID || split));
+
+  // A note draft never follows the reader to another parcel.
+  $effect.pre(() => {
+    void s.detailID;
+    composingNote = false;
+  });
 
   $effect(() => {
     if (s.detailID || s.inboxOpen || s.sortOpen || s.tab !== "parcels") backButton?.show();
@@ -175,7 +183,6 @@
                 <span class="back-label">{closes ? tr("mini.close_parcel") : s.backLabel}</span>
               </button>
               <div class="topbar-actions">
-                {#if s.eta}<span class="eta-pill">{s.eta}</span>{/if}
                 {#if s.updatedLabel}<span class="updated-meta">{s.updatedLabel}</span>{/if}
                 {@render refreshBtn()}
               </div>
@@ -192,7 +199,7 @@
                     writeBead={acts.writeBead} addNote={acts.addNote} toggleHold={acts.toggleHold} cancelBead={acts.cancelBead}
                     writing={s.writing} openAsk={acts.openAsk} openingAsk={s.openingAsk} openingCardID={s.openingCardID}
                     openDetail={s.openDetail}
-                    bind:mediaIndex={s.mediaIndex} bind:mediaCompare={s.mediaCompare} bind:mediaNoteOpen={s.mediaNoteOpen} reduceMotion={reduceMotion.matches} onToggle={() => haptic?.selectionChanged()} />
+                    bind:mediaIndex={s.mediaIndex} bind:mediaCompare={s.mediaCompare} bind:mediaNoteOpen={s.mediaNoteOpen} bind:composingNote reduceMotion={reduceMotion.matches} onToggle={() => haptic?.selectionChanged()} />
                 {/key}
               {:else if !s.detailIssue}
                 <div class="empty-card" role="status">{tr("mini.loading")}</div>
@@ -200,6 +207,11 @@
             </div>
             {@render toastBar()}
             <div class="actionbar">
+              {#if s.detail && !noteInActions(s.detail)}
+                <button type="button" class="action-btn" disabled={s.writing} aria-expanded={composingNote}
+                  onclick={() => { composingNote = !composingNote; }}>{tr("mini.note_btn")}</button>
+              {/if}
+              <button type="button" class="action-btn" onclick={s.askYardmaster}>{tr("mini.ask_yardmaster")}</button>
               {#if s.firstAsk}
                 {@const ask = s.firstAsk}
                 <button type="button" class="action-btn ask-wait" disabled={s.openingAsk} onclick={() => s.openAsk(ask.card_id)}>
@@ -210,7 +222,6 @@
                       : tr("mini.open_ask")}
                 </button>
               {/if}
-              <button type="button" class="action-btn" onclick={s.askYardmaster}>{tr("mini.ask_yardmaster")}</button>
             </div>
           </section>
         {/if}

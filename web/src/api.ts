@@ -202,6 +202,12 @@ export interface Detail {
   child_summary?: ChildSummary;
 }
 
+/** Note sits beside Hold/More while a decision is open and those controls show; otherwise it joins the footer. */
+export function noteInActions(d: Detail): boolean {
+  const open = d.asks?.some((a) => !a.default_at && !a.answered_at) ?? false;
+  return open && !!d.revision && d.status !== "closed";
+}
+
 export interface Screen {
   session: string;
   stage: string;

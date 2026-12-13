@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { type BeadAsk, type Detail, defaultCountdown, type Move, type Screen, type Translate } from "./api";
+  import { type BeadAsk, type Detail, defaultCountdown, type Move, noteInActions, type Screen, type Translate } from "./api";
   import BeadActions from "./BeadActions.svelte";
   import MediaGallery from "./MediaGallery.svelte";
   import StatusDot from "./StatusDot.svelte";
@@ -29,6 +29,7 @@
     mediaIndex = $bindable(),
     mediaCompare = $bindable(),
     mediaNoteOpen = $bindable(false),
+    composingNote = $bindable(false),
   }: {
     detail: Detail; tr: Translate; reduceMotion: boolean; onToggle: () => void;
     loadMedia: (bead: string, hash: string, signal: AbortSignal) => Promise<Blob>;
@@ -37,6 +38,7 @@
     mediaIndex: number | undefined;
     mediaCompare: [number, number] | undefined;
     mediaNoteOpen?: boolean;
+    composingNote?: boolean;
     now: number;
     lang: string;
     writeBead: (move?: Move, note?: string, revision?: string) => void;
@@ -51,10 +53,18 @@
     simple?: boolean;
   } = $props();
 
-  let composingNote = $state(false);
   let noteText = $state("");
   let commitsExpanded = $state<boolean | undefined>(undefined);
+  let noteArea = $state<HTMLTextAreaElement>();
   let lastDetailID = "";
+
+  // A freshly opened composer is brought into view and focused so typing (and
+  // Escape, which a focused field keeps from closing the reader) works at once.
+  $effect(() => {
+    if (!composingNote || !noteArea) return;
+    noteArea.scrollIntoView({ block: "center", behavior: reduceMotion ? "auto" : "smooth" });
+    noteArea.focus({ preventScroll: true });
+  });
 
   $effect(() => {
     const id = detail.id;
@@ -104,7 +114,10 @@
   const stops = $derived(detail.stops ?? []);
   const meta = $derived([detail.id, detail.depot,
     detail.revision && tr("mini.revision", { value: detail.revision.slice(0, 6) }),
+    detail.eta ? tr("mini.eta", { value: detail.eta }) : detail.late,
   ].filter(Boolean).join(" · "));
+  const showActions = $derived(!!detail.revision && detail.status !== "closed");
+  const noteBeside = $derived(noteInActions(detail));
   const commitsOpen = $derived(commitsExpanded ?? !simple);
   const gateState = $derived.by(() => {
     const gate = detail.gate;
@@ -241,8 +254,10 @@
 <div class="detail-head" class:attention-wait={detail.state === "wait"} class:attention-fault={detail.state === "fault"}>
   <div class="detail-meta"><StatusDot tone={detail.state} {tr} />{meta}</div>
   <h2>{detail.title || detail.id}</h2>
+  {#if detail.stage}<div class="detail-stage">{detail.stage}</div>{/if}
+</div>
 
-  {#each openAsks as item (item.card_id)}
+{#each openAsks as item (item.card_id)}
     {@const rich = !!(item.options?.length || item.why || item.weighty)}
     <div class="ask-banner" class:ask-banner-rich={rich} class:ask-banner-weighty={item.weighty}>
       <div class="ask-banner-body">
@@ -250,25 +265,24 @@
         {#if item.question}<div class="ask-question">{item.question}</div>{/if}
         {@render askPreview(item)}
       </div>
-      <button type="button" class="ask-open-btn" disabled={openingAsk} onclick={() => openAsk(item.card_id)}>
-        {tr(openingCardID === item.card_id ? "mini.opening_ask" : "mini.open_ask")}
-      </button>
+      {#if openAsks.length > 1}
+        <button type="button" class="ask-open-btn" disabled={openingAsk} onclick={() => openAsk(item.card_id)}>
+          {tr(openingCardID === item.card_id ? "mini.opening_ask" : "mini.open_ask_num", { n: item.ask })}
+        </button>
+      {/if}
     </div>
-  {/each}
-</div>
+{/each}
 
-{#if detail.revision && detail.status !== "closed"}
-  <BeadActions stage={detail.stage} revision={detail.revision} hold={!!detail.hold} moves={detail.moves ?? []}
-    canRelease={!!detail.can_release} busy={writing} submit={writeBead} {toggleHold} {cancelBead} {tr} />
+{#if showActions}
+  <BeadActions stage={detail.stage} revision={detail.revision ?? ""} hold={!!detail.hold} moves={detail.moves ?? []}
+    canRelease={!!detail.can_release} busy={writing} submit={writeBead} {toggleHold} {cancelBead} {tr}
+    onNote={noteBeside ? () => { composingNote = !composingNote; } : undefined} noteOpen={composingNote} />
 {/if}
 
-<div class="note-box">
-  {#if !composingNote}
-    <button type="button" class="outline-action note-trigger" disabled={writing}
-      onclick={() => { composingNote = true; }}>+ {tr("mini.add_note")}</button>
-  {:else}
+{#if composingNote}
+  <div class="note-box">
     <form class="note-form" onsubmit={submitNote}>
-      <textarea rows="2" maxlength="1200" required disabled={writing}
+      <textarea rows="2" maxlength="1200" required disabled={writing} bind:this={noteArea}
         placeholder={tr("mini.note_placeholder")} bind:value={noteText}></textarea>
       <div class="note-actions">
         <button type="button" class="outline-action" disabled={writing}
@@ -278,9 +292,11 @@
         </button>
       </div>
     </form>
-  {/if}
-</div>
+  </div>
+{/if}
 
+{#if defaults.length || children.length}
+<div class="flow">
 {#each defaults as item (item.card_id)}
   {@const countdown = item.default_at ? defaultCountdown(item.default_at, now, lang) : ""}
   {@const pendingDefault = !item.answered_at && !!item.default_at}
@@ -324,7 +340,24 @@
     </ul>
   </section>
 {/if}
+</div>
+{/if}
 
+{#if stops.length || hasChangeCard || detail.media?.length}
+<div class="panes">
+{#if stops.length}
+<section class="timeline-region" aria-label={tr("mini.timeline_heading")}>
+  <h3 class="region-head">{tr("mini.timeline_heading")}</h3>
+  <ol class="timeline">
+    {#each stops as stop, index (`${detail.id}:${stop.stage}:${stop.attempt}${stop.status === "upcoming" ? ":up" : ""}`)}
+      <TimelineStop {stop} {tr} {reduceMotion} {onToggle} {loadScreen} {interruptSession}
+        bead={detail.id} live={detail.working ?? false} last={index === stops.length - 1} />
+    {/each}
+  </ol>
+</section>
+{/if}
+{#if hasChangeCard || detail.media?.length}
+<section class="evidence-region" aria-label={tr("mini.evidence_heading")}>
 {#if hasChangeCard}
   <section class="change-card" aria-label={tr("mini.diff_summary")}>
     {#if expertState || landingState || gateState || detail.head_sha}
@@ -395,13 +428,10 @@
 {#if detail.media?.length}
   <MediaGallery bead={detail.id} items={detail.media} {tr} {loadMedia} {addNote} {writing} bind:index={mediaIndex} bind:comparePair={mediaCompare} bind:noteOpen={mediaNoteOpen} />
 {/if}
-
-<ol class="timeline">
-  {#each stops as stop, index (`${detail.id}:${stop.stage}:${stop.attempt}${stop.status === "upcoming" ? ":up" : ""}`)}
-    <TimelineStop {stop} {tr} {reduceMotion} {onToggle} {loadScreen} {interruptSession}
-      bead={detail.id} live={detail.working ?? false} last={index === stops.length - 1} />
-  {/each}
-</ol>
+</section>
+{/if}
+</div>
+{/if}
 
 <style>
   .detail-head {
@@ -919,6 +949,20 @@
     font: 11px/1.5 var(--mono);
   }
 
+  .detail-stage { font: 500 11px var(--mono); color: var(--text-2); }
+
+  .flow, .evidence-region { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+
+  .panes {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 7px;
+    align-items: start;
+  }
+
+  .timeline-region { min-width: 0; }
+  .region-head { margin: 4px 2px 6px; font-size: 13px; font-weight: 600; }
+
   .timeline {
     list-style: none;
     margin: 0;
@@ -928,5 +972,9 @@
     padding: 11px 12px;
     display: flex;
     flex-direction: column;
+  }
+
+  @media (min-width: 1260px) {
+    .panes:has(.timeline-region):has(.evidence-region) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
   }
 </style>

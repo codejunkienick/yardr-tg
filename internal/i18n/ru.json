@@ -1037,5 +1037,8 @@
  "mini.col_status": "Статус",
  "mini.filter_parcels": "Фильтр посылок",
  "mini.sort_by": "Сортировка",
+ "mini.note_btn": "Заметка",
+ "mini.timeline_heading": "Хронология",
+ "mini.evidence_heading": "Материалы",
  "mini.stage_of": "этап {n} из {total}"
 }

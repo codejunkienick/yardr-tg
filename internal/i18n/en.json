@@ -1037,5 +1037,8 @@
  "mini.col_status": "Status",
  "mini.filter_parcels": "Filter parcels",
  "mini.sort_by": "Sort by",
+ "mini.note_btn": "Note",
+ "mini.timeline_heading": "Timeline",
+ "mini.evidence_heading": "Evidence",
  "mini.stage_of": "stage {n} of {total}"
 }
