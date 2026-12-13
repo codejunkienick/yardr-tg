@@ -1761,7 +1761,7 @@ describe("mini back stack and toasts", () => {
       body.match(new RegExp(`data-crew="${n}"[\\s\\S]*?</li>`))[0];
     assert.match(
       row("x"),
-      /<button[^>]*class="crew-timers[^"]*"[^>]*timers_by_member\{&quot;name&quot;:&quot;x&quot;\}[\s\S]*timers_count\{"count":1\}/,
+      /<button[^>]*class="crew-timers[^"]*"[^>]*aria-label="[^"]*timers_by_member_count[^"]*timers_count\{\\&quot;count\\&quot;:1\}[^"]*"[\s\S]*timers_count\{"count":1\}/,
     );
     assert.match(row("y"), /timers_count\{"count":3\}/);
     assert.ok(
@@ -1788,5 +1788,170 @@ describe("mini back stack and toasts", () => {
     const closed = view(reader(""));
     assert.doesNotMatch(closed, /id="crew-reader"/);
     assert.equal((closed.match(/class="next-row[ "]/g) ?? []).length, 3);
+  });
+
+  test("TimersView partial answers never read as complete, keeps a focus target and zones DST rows", async () => {
+    const { render } = await vite.ssrLoadModule("svelte/server");
+    const { default: TimersView } = await vite.ssrLoadModule(
+      "/src/TimersView.svelte",
+    );
+    const { TimersActivity } = await vite.ssrLoadModule(
+      "/src/linesActivity.svelte.ts",
+    );
+    const now = Date.parse("2026-12-13T09:00:00Z");
+    const make = (items, o = {}) => {
+      const a = new TimersActivity({ load: async () => ({}), onExpired() {} });
+      a.data = { items, limited: false, partial: false, ...o.list };
+      Object.assign(a, o.sel);
+      return a;
+    };
+    const html = (a, o = {}) =>
+      render(TimersView, {
+        props: {
+          timers: a,
+          now: o.now ?? now,
+          lang: "en",
+          tr: trk,
+          timeZone: o.tz ?? "UTC",
+        },
+      }).body;
+    for (const b of [
+      html(make([])),
+      html(make([timerRow("t1", "x", "2026-12-13T10:00:00Z")])),
+    ])
+      assert.match(b, /<h2[^>]*id="timers-title"[^>]*tabindex="-1"/);
+    assert.match(html(make([])), /timers-count[^>]*>0</);
+    assert.match(
+      html(make([], { sel: { by: "ghost" } })),
+      /timers_filtered_empty/,
+    );
+    const part = html(
+      make([], { list: { partial: true }, sel: { by: "secretary" } }),
+    );
+    assert.ok(
+      !part.includes("timers_filtered_empty") && !part.includes("timers_empty"),
+      "no complete wording",
+    );
+    assert.match(part, /timers_partial/);
+    assert.match(part, /timers_show_all/);
+    assert.match(part, /timers-count[^>]*>0\+</);
+    const unfiltered = html(make([], { list: { limited: true } }));
+    assert.ok(!unfiltered.includes("timers_empty"));
+    assert.match(unfiltered, /timers_limited/);
+    assert.ok(!unfiltered.includes("timers_show_all"), "no filter to clear");
+    const rows = html(
+      make(
+        [
+          timerRow("t1", "x", "2026-12-13T10:00:00Z"),
+          timerRow("t2", "x", "2026-12-13T11:00:00Z"),
+        ],
+        { list: { partial: true } },
+      ),
+    );
+    assert.match(rows, /timers-count[^>]*>2\+</);
+    const la = (due) =>
+      html(make([timerRow("t1", "x", due)]), {
+        now: Date.parse("2026-01-15T12:00:00Z"),
+        tz: "America/Los_Angeles",
+      });
+    const across = la("2026-07-15T17:00:00Z");
+    assert.match(across, /timers-date[^>]*>[^<]*PST</);
+    assert.match(across, /t-time[^>]*>[^<]*PDT</);
+    assert.doesNotMatch(
+      la("2026-01-20T18:00:00Z"),
+      /t-time[^>]*>[^<]*(PST|PDT)</,
+      "header zone covers same-zone rows",
+    );
+  });
+
+  test("CrewView count buttons name the member count with its lower-bound or stale qualifier", async () => {
+    const { render } = await vite.ssrLoadModule("svelte/server");
+    const { default: CrewView } = await vite.ssrLoadModule(
+      "/src/CrewView.svelte",
+    );
+    const { TimersActivity } = await vite.ssrLoadModule(
+      "/src/linesActivity.svelte.ts",
+    );
+    const due = "2026-12-14T09:00:00Z";
+    const view = (list, issue) => {
+      const a = new TimersActivity({ load: async () => ({}), onExpired() {} });
+      a.data = list;
+      a.issue = issue;
+      return render(CrewView, {
+        props: {
+          roster: {
+            members: [{ name: "x", enabled: true, state: "stopped" }],
+            limited: false,
+            partial: false,
+          },
+          loading: false,
+          stale: false,
+          error: false,
+          now: 0,
+          tr: trk,
+          timers: a,
+          showTimers() {},
+        },
+      }).body;
+    };
+    const label = (body) =>
+      body.match(/aria-label="([^"]*timers_by_member_count[^"]*)"/)[1];
+    const items = [
+      timerRow("a", "x", due, { to: "x" }),
+      timerRow("b", "x", due, { to: "x" }),
+    ];
+    const exact = label(
+      view({ items, limited: false, partial: false }, undefined),
+    );
+    assert.ok(exact.includes("timers_count{\\&quot;count\\&quot;:2}"), exact);
+    const lower = label(view({ items, limited: true, partial: false }));
+    assert.ok(lower.includes("timers_count_lower"), lower);
+    const stale = label(
+      view({ items, limited: false, partial: false }, "offline"),
+    );
+    assert.ok(stale.includes("timers_count_stale"), stale);
+  });
+
+  test("TimersActivity never revalidates while idle: entry, signal, refresh and re-entry only", async (t) => {
+    const { TimersActivity } = await vite.ssrLoadModule(
+      "/src/linesActivity.svelte.ts",
+    );
+    const list = { items: [], limited: false, partial: false };
+    let calls = 0;
+    const a = new TimersActivity({
+      onExpired() {},
+      load: async () => {
+        calls++;
+        return list;
+      },
+    });
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const flush = async () => {
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+      };
+      a.show();
+      await flush();
+      assert.equal(calls, 1, "entry reads once");
+      for (let i = 0; i < 4; i++) {
+        t.mock.timers.tick(30_000);
+        await flush();
+      }
+      assert.equal(calls, 1, "no idle revalidation");
+      a.signal();
+      t.mock.timers.tick(1_000);
+      await flush();
+      assert.equal(calls, 2, "event signal still reads");
+      a.refresh();
+      await flush();
+      assert.equal(calls, 3, "manual refresh still reads");
+      a.hide();
+      a.show();
+      await flush();
+      assert.equal(calls, 4, "re-entry reads again");
+    } finally {
+      a.hide();
+      t.mock.timers.reset();
+    }
   });
 });

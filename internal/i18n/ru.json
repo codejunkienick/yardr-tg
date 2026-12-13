@@ -392,7 +392,7 @@
  "mini.timers_count_none": "Таймеров нет",
  "mini.timers_count_unknown": "Таймеры неизвестны",
  "mini.timers_count_stale": "Таймеров: {count} · устарело",
- "mini.timers_by_member": "Показать таймеры от {name}",
+ "mini.timers_by_member_count": "Показать таймеры от {name} ({count})",
  "mini.crew_peek_open": "Терминал: {name}",
  "mini.crew_peek_back": "Назад к экипажу",
  "mini.crew_peek_close": "Закрыть терминал",

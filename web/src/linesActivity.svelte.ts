@@ -24,7 +24,8 @@ export interface ActivityOptions<T> {
  * Lifecycle of one Lines read (Crew roster, timers). It reads only while shown: on entry,
  * manual refresh, resume and coalesced signals (events, reconnect), plus
  * one quiet revalidation after quietMs without a fresh read, because native
- * context readings change without an event. Hiding aborts the read and
+ * context readings change without an event. quietMs 0 disables that poll for
+ * reads whose data only changes via events. Hiding aborts the read and
  * clears every timer; a superseded or late answer is dropped. A transient
  * failure keeps the last roster as stale; a 403 clears it.
  */
@@ -139,7 +140,7 @@ export class ReadActivity<T> {
         this.loading = false;
         if (this.#visible && !this.#expired) {
           if (this.#pending) this.signal();
-          else
+          else if (this.#o.quietMs > 0)
             this.#quietTimer = setTimeout(
               () => void this.#read(true),
               this.#o.quietMs,
@@ -170,8 +171,10 @@ export class TimersActivity extends ReadActivity<TimerList> {
   readonly #asked = new Set<string>();
 
   constructor(o: ActivityOptions<TimerList>) {
+    // Schedules change only via events or expiry, never idly: no quiet poll.
     super({
       ...o,
+      quietMs: 0,
       onData: (list) => {
         const live = new Set(list.items.map((t) => `${t.id}|${t.due}`));
         for (const key of this.#asked)

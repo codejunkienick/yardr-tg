@@ -392,7 +392,7 @@
  "mini.timers_count_none": "No timers",
  "mini.timers_count_unknown": "Timers unknown",
  "mini.timers_count_stale": "Timers: {count} · stale",
- "mini.timers_by_member": "Show timers set by {name}",
+ "mini.timers_by_member_count": "Show timers set by {name} ({count})",
  "mini.crew_peek_open": "Terminal peek: {name}",
  "mini.crew_peek_back": "Back to Crew",
  "mini.crew_peek_close": "Close terminal",

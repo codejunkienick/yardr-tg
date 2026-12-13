@@ -86,6 +86,8 @@
 
   // Back from another section restores the Depots scroll and hands focus to
   // its selector; folds live in the bound maps and survive on their own.
+  // Timers takes over only lost focus (an unmounted Crew count): a surviving
+  // section tab keeps the focus it was opened with.
   let shownSection: LinesSection | undefined;
   $effect(() => {
     const next = section;
@@ -97,6 +99,7 @@
       mainEl.scrollTop = next === "depots" ? depotsScroll : 0;
       const a = document.activeElement;
       if (next === "depots" && (!a || a === document.body || mainEl.contains(a))) depotsBtn?.focus({ preventScroll: true });
+      if (next === "timers" && (!a || a === document.body)) mainEl.querySelector<HTMLElement>("#timers-title")?.focus({ preventScroll: true });
     });
   });
 

@@ -16,8 +16,10 @@
   let { timers, now, lang, tr, timeZone }: Props = $props();
   const list = $derived(timers.list);
   const stale = $derived(timers.issue === "offline");
+  const incomplete = $derived(list?.partial || list?.limited);
   const rows = $derived((list?.items ?? []).filter((t) => !timers.by || t.by === timers.by));
   let listEl = $state<HTMLElement>();
+  let titleEl = $state<HTMLElement>();
   let focusedID = "";
 
   const head = $derived(whenLocal(now, now, lang, false, timeZone));
@@ -31,7 +33,8 @@
     focusedID = a && listEl?.contains(a) ? (a.closest<HTMLElement>("[data-timer]")?.dataset.timer ?? "") : "";
   }
 
-  // A row can vanish between reads (fired, removed, dropped); keep focus in the list.
+  // A row can vanish between reads (fired, removed, dropped); keep focus in the
+  // list, or on the persistent title once the list itself unmounts.
   $effect(() => {
     void rows;
     const id = focusedID;
@@ -39,7 +42,7 @@
     void tick().then(() => {
       const a = document.activeElement;
       if (a && a !== document.body) return;
-      listEl?.focus({ preventScroll: true });
+      (listEl ?? titleEl)?.focus({ preventScroll: true });
     });
   });
 
@@ -49,8 +52,8 @@
 <div class="timers-layout">
   <section class="timers-card" aria-labelledby="timers-title">
     <header class="timers-head">
-      <h2 id="timers-title">{tr("mini.timers_active")}</h2>
-      {#if list}<span class="timers-count">{rows.length}</span>{/if}
+      <h2 id="timers-title" tabindex="-1" bind:this={titleEl}>{tr("mini.timers_active")}</h2>
+      {#if list}<span class="timers-count">{rows.length}{incomplete ? "+" : ""}</span>{/if}
       {#if stale}<span class="timers-stale">{tr("mini.timers_stale")}</span>{/if}
       <span class="timers-date">{head.day} · {head.zone}</span>
     </header>
@@ -78,7 +81,12 @@
       {/if}
     {:else if !rows.length}
       <p class="timers-empty" role="status">
-        {#if timers.by}
+        {#if incomplete}
+          {tr(list.partial ? "mini.timers_partial" : "mini.timers_limited", { count: list.items.length })}
+          {#if timers.by}
+            <button type="button" class="link-btn" onclick={() => (timers.by = "")}>{tr("mini.timers_show_all")}</button>
+          {/if}
+        {:else if timers.by}
           {tr("mini.timers_filtered_empty", { name: timers.by })}
           <button type="button" class="link-btn" onclick={() => (timers.by = "")}>{tr("mini.timers_show_all")}</button>
         {:else}
@@ -92,9 +100,10 @@
           {@const open = timers.open === t.id}
           {@const at = whenLocal(Date.parse(t.due), now, lang, false, timeZone)}
           {@const exact = whenLocal(Date.parse(t.due), now, lang, true, timeZone)}
+          {@const zone = at.zone !== head.zone ? ` ${at.zone}` : ""}
           <li class="timer" class:open data-timer={t.id}>
             <button type="button" class="timer-row" aria-expanded={open} aria-controls={`timer-${t.id}`} onclick={() => toggle(t.id)}>
-              <span class="t-time">{at.today ? at.time : `${at.day} · ${at.time}`}</span>
+              <span class="t-time">{at.today ? at.time : `${at.day} · ${at.time}`}{zone}</span>
               <span class="t-left" class:due={due(t)} aria-hidden="true">{remainingText(t.due, now, tr)}<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg></span>
               <span class="t-summary">{timerSummary(t, tr)}</span>
               <span class="t-addr">{t.by} → {timerTarget(t, tr)}</span>
@@ -138,6 +147,7 @@
   .timers-card { background: var(--surface); border: 1px solid var(--border-dim); border-radius: 11px; min-width: 0; overflow-wrap: anywhere; }
   .timers-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 12px 14px; border-bottom: 1px solid var(--border-dim); }
   .timers-head h2 { margin: 0; font-size: 15px; font-weight: 650; }
+  .timers-head h2:focus { outline: none; }
   .timers-count { font-family: var(--mono); font-size: 11.5px; color: var(--text-2); background: var(--surface-2); border: 1px solid var(--border); border-radius: 5px; padding: 1px 6px; }
   .timers-stale { font-size: 11.5px; color: var(--wait-text); border: 1px solid var(--wait-border); border-radius: 5px; padding: 1px 6px; }
   .timers-date { margin-left: auto; font-size: 12px; color: var(--muted); }

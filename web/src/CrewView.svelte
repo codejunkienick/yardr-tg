@@ -125,7 +125,7 @@
               {#if timers}
                 <div class="crew-line crew-sub">
                   {#if count.n > 0}
-                    <button type="button" class="crew-timers" aria-label={tr("mini.timers_by_member", { name: m.name })} onclick={() => showTimers?.({ by: m.name, member: m.name })}>
+                    <button type="button" class="crew-timers" aria-label={tr("mini.timers_by_member_count", { name: m.name, count: countText(count, tr) })} onclick={() => showTimers?.({ by: m.name, member: m.name })}>
                       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8" /><path d="M12 9v4l2 2M9 2h6" /></svg>{countText(count, tr)}<svg class="go" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
                     </button>
                   {:else}
