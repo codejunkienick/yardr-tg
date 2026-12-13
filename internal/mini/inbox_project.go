@@ -44,6 +44,7 @@ var settingsLikeRE = regexp.MustCompile(
 func (s *Server) buildInbox(
 	actor string,
 	box *yard.Mailbox, mailErr error,
+	sent []yard.Event, sentErr error, links peerLinks,
 	notes *yard.NotificationPage, notesErr error,
 	rawCards []yard.Card, asksErr error,
 	hooks inboxHooksResult,
@@ -53,6 +54,7 @@ func (s *Server) buildInbox(
 	coreUnavailable := 0
 	var collected []inboxItem
 	var sources []inboxHookSource
+	topicsClipped := false
 
 	hasSecret := s.hasSecret
 	if hasSecret == nil {
@@ -70,11 +72,31 @@ func (s *Server) buildInbox(
 		if len(letters) > inboxSectionLimit {
 			letters = letters[:inboxSectionLimit]
 		}
+		seen := make(map[uint64]bool, len(letters))
 		for _, l := range letters {
 			if item, ok := projectLetter(l, actor, hasSecret); ok {
+				if item.ends = letterEnds(l, actor, links, hasSecret); item.ends != nil {
+					item.To = l.To
+				}
 				collected = append(collected, item)
+				seen[l.Seq] = true
 			}
 		}
+		// The operator's sent and already-read mail only joins topics: the
+		// letter of the unread window wins where both carry a seq.
+		if sentErr != nil {
+			unavailable = append(unavailable, inboxSectionSent)
+		}
+		for _, e := range sent {
+			if l, _, ends, ok := mailEvent(e, links, hasSecret); ok && !seen[e.Seq] && ends != nil && ends.mine(actor) {
+				item := projectMail(l, hasSecret)
+				to, withheld := sanitizeInboxText(ends.toLabel, inboxMaxTitle, false, hasSecret)
+				item.ends, item.To, item.Hidden = ends, to, item.Hidden || withheld
+				collected = append(collected, item)
+				seen[e.Seq] = true
+			}
+		}
+		topicsClipped = len(letters) >= inboxSectionLimit || box.Unread > len(letters) || len(sent) >= inboxSectionLimit
 	}
 
 	if notesErr != nil || !validNotifications(notes) {
@@ -127,7 +149,7 @@ func (s *Server) buildInbox(
 		limited = append(limited, inboxSectionHooks)
 	}
 
-	items := dedupAndSortInbox(collected)
+	items := groupInboxTopics(dedupAndSortInbox(collected), inboxScopeMine, actor, topicsClipped, sentErr != nil)
 	return inboxResponse{
 		Items:       items,
 		Sources:     sources,
@@ -433,6 +455,12 @@ func dedupAndSortInbox(in []inboxItem) []inboxItem {
 	for _, item := range noticeBySeq {
 		items = append(items, item)
 	}
+	sortInbox(items)
+	return items
+}
+
+// sortInbox puts blocking asks first, then the newest, then by key.
+func sortInbox(items []inboxItem) {
 	slices.SortFunc(items, func(a, b inboxItem) int {
 		if a.blocking != b.blocking {
 			if a.blocking {
@@ -445,7 +473,6 @@ func dedupAndSortInbox(in []inboxItem) []inboxItem {
 		}
 		return cmp.Compare(a.Key, b.Key)
 	})
-	return items
 }
 
 func isSuspectText(s string, hasSecret func(string) bool) bool {

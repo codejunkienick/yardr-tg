@@ -23,6 +23,8 @@ describe("miniAPI body reads", () => {
   let inboxFilterCounts;
   let isEligibleLocalAsk;
   let isExternalInboxItem;
+  let inboxTopicOf;
+  let topicTrust;
   let visibleParcels;
   let parcelStatus;
 
@@ -44,6 +46,8 @@ describe("miniAPI body reads", () => {
       inboxFilterCounts,
       isEligibleLocalAsk,
       isExternalInboxItem,
+      inboxTopicOf,
+      topicTrust,
       visibleParcels,
       parcelStatus,
     } = await vite.ssrLoadModule("/src/api.ts"));
@@ -183,6 +187,69 @@ describe("miniAPI body reads", () => {
     );
     assert.equal(isEligibleLocalAsk(res.items[0]), true);
     assert.equal(isEligibleLocalAsk({ ...res.items[0], card_id: "" }), false);
+  });
+
+  test("topic payloads are validated; peer topics stay External with the newest inbound trust", () => {
+    const msg = (seq, origin, as) => ({
+      seq,
+      at: "2026-12-12T10:00:00Z",
+      from_a: origin === "internal",
+      origin,
+      as,
+    });
+    const topic = {
+      key: "topic:ab",
+      kind: "topic",
+      origin: "external",
+      at: "2026-12-12T10:00:00Z",
+      topic: {
+        a: "design",
+        b: "art@east",
+        count: 3,
+        messages: [
+          msg("7", "external", "artist"),
+          msg("9", "external"),
+          msg("12", "internal"),
+        ],
+      },
+    };
+    assert.equal(inboxTopicOf(topic), topic.topic);
+    // Latest outbound: the row keeps External and the newest inbound trust (untrusted).
+    assert.equal(isExternalInboxItem(topic), true);
+    assert.deepEqual(topicTrust(topic.topic), { as: undefined });
+    assert.deepEqual(
+      topicTrust({
+        ...topic.topic,
+        messages: [msg("7", "external", "artist"), msg("12", "internal")],
+      }),
+      { as: "artist" },
+    );
+    assert.equal(
+      topicTrust({ ...topic.topic, messages: [msg("12", "internal")] }),
+      undefined,
+    );
+    for (const bad of [
+      { ...topic, kind: "mail" },
+      { ...topic, topic: { ...topic.topic, messages: [] } },
+      {
+        ...topic,
+        topic: {
+          ...topic.topic,
+          messages: [{ ...msg("1", "internal"), seq: 1 }],
+        },
+      },
+      {
+        ...topic,
+        topic: { ...topic.topic, messages: [msg("1e3", "internal")] },
+      },
+    ]) {
+      assert.equal(inboxTopicOf(bad), undefined);
+    }
+    assert.deepEqual(inboxFilterCounts([topic]), {
+      all: 1,
+      internal: 0,
+      external: 1,
+    });
   });
 
   test("parcel queue keeps filters overlapping and ETA order with absent rank last", () => {

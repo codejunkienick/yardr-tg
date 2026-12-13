@@ -2,6 +2,7 @@ package mini
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -29,6 +30,10 @@ func newInboxServer(t *testing.T, y *testutil.Yard, actor string, filter config.
 	s, err := New(Options{Config: &cfg, BotToken: testToken, HasSecret: func(str string) bool { return config.HasSecret(str, testToken) }, Yard: yc, Now: func() time.Time { return now }})
 	must0(t, err)
 	return s, signInitData(now, 0, `{"id":7}`, "")
+}
+
+func mailEv(seq uint64, actor, data string) yard.Event {
+	return yard.Event{Seq: seq, Kind: "mail", Actor: actor, At: time.Date(2026, 12, 12, 10, 0, 20*int(seq), 0, time.UTC), Data: json.RawMessage(data)}
 }
 
 func TestMiniInboxMissingYardOrActor(t *testing.T) {
@@ -70,6 +75,7 @@ func TestMiniInboxProjectionAndSecurity(t *testing.T) {
 			{Seq: 14, At: base.Add(12*time.Minute + 20*time.Second), From: "yor", To: "nick", Text: "machine api.example.com login alice password s3cr3t"},
 			{Seq: 15, At: base.Add(12*time.Minute + 30*time.Second), From: "yor", To: "nick", Text: "Check -----BEGIN\u200b RSA PRIVATE KEY----- block"},
 			{Seq: 17, At: base.Add(12*time.Minute + 50*time.Second), From: "yor", To: "nick", Text: "Read /etc/shadow now"},
+			{Seq: 18, At: base.Add(12*time.Minute + 55*time.Second), From: "kai@tanaki", Sender: "kai@tanaki", To: "nick", As: "kai", Text: "Renamed link"},
 			{Seq: 20, At: base.Add(13 * time.Minute), From: "yardmaster", To: "nick", Text: "Unrelated mail seq 20"},
 		},
 	})
@@ -86,6 +92,15 @@ func TestMiniInboxProjectionAndSecurity(t *testing.T) {
 		},
 	})
 	y.Result("Hooks", []yard.HookSummary{})
+	// tanaki was kao until #40; imd is a replacement link added after #44.
+	y.Result("Peers", []yard.Peer{{Name: "tanaki", Key: "k1", Was: []yard.PeerWas{{Name: "kao", Until: 40}}}, {Name: "imd", Key: "k2", Since: 44}})
+	y.Result("EventsOfKind", []yard.Event{
+		mailEv(40, "nick", `{"to":"yor","text":"answer","answered":11}`), mailEv(12, "yor", `{"to":"nick","to_user":true,"text":"dup"}`),
+		mailEv(41, "nick", `{"to":"qm","to_peer":"tanaki","to_member":"kai","text":"to peer"}`), mailEv(42, "nick", `{"to":"yor","text":"later","answered":99}`),
+		mailEv(39, "nick", `{"to":"qm","to_peer":"kao","to_member":"kai","text":"before rename"}`), mailEv(38, "nick", `{"to":"bob","to_peer":"imd","to_member":"bob","text":"old imd link"}`),
+		mailEv(43, "nick", `{"to":"bob","to_peer":"imd","to_member":"","text":"unbound"}`), mailEv(44, "yor", `{"to":"bystander","to_user":true,"text":"not mine"}`),
+		mailEv(46, "nick", `{"to":"BOT_TOKEN=abc","to_peer":"imd","to_member":"bob","text":"alias"}`), mailEv(45, "kai@tanaki", `{"to":"ops","from":"kai","from_peer":"tanaki","sender":"kai","as":"nick","text":"as nick"}`),
+	})
 	y.Result("Cards", []yard.Card{
 		{ID: "ask:yt-1:20", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-1", Ask: 20, To: "nick", Asker: "yardmaster", Since: base.Add(1 * time.Minute),
 			Title: "Switch queues?", Topic: "yardr-tg"},
@@ -108,6 +123,10 @@ func TestMiniInboxProjectionAndSecurity(t *testing.T) {
 	if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("ETag") == "" {
 		t.Fatalf("status=%d headers=%v body=%s", w.Code, w.Header(), w.Body.String())
 	}
+	// Reads only, the mail window once: no acknowledgement or other write.
+	if ek := y.Called("EventsOfKind"); len(ek) != 1 || ek[0].Raw != `["mail",40]` || len(y.Called("Peers")) != 1 || len(y.Called("UserInbox", "UserNotifications", "Cards", "Hooks", "EventsOfHook", "EventsOfKind", "Peers")) != y.Len() {
+		t.Fatalf("calls=%d eventsOfKind=%+v", y.Len(), ek)
+	}
 	var got inboxResponse
 	must0(t, json.Unmarshal(w.Body.Bytes(), &got))
 	if len(got.Unavailable) != 0 || len(got.Limited) != 0 {
@@ -127,37 +146,43 @@ func TestMiniInboxProjectionAndSecurity(t *testing.T) {
 	for _, it := range got.Items {
 		byKey[it.Key] = it
 	}
-	for _, absent := range []string{"mail:1", "notice:2", "notice:20", "notice:29", "ask:yt-5:24", "ask:yt-6:25", "move:yt-7", "ask:yt-8@peer:26", "ask:yt-9:27"} {
+	for _, absent := range []string{"mail:1", "mail:2", "mail:20", "notice:2", "notice:20", "notice:29", "ask:yt-5:24", "ask:yt-6:25", "move:yt-7", "ask:yt-8@peer:26", "ask:yt-9:27"} {
 		if _, ok := byKey[absent]; ok {
 			t.Errorf("unexpected item %s", absent)
 		}
 	}
-	if _, ok := byKey["mail:20"]; !ok {
-		t.Error("mail:20 must not collide with per-bead ask number 20")
-	}
-	if it := byKey["mail:2"]; it.Kind != "reply" || it.ReplyTo != "100" || utf8.RuneCountInString(it.AnsweredPreview) != 61 || !strings.HasSuffix(it.AnsweredPreview, "…") {
-		t.Errorf("mail:2=%+v", it)
-	}
-	if it := byKey["mail:3"]; it.Kind != "reply" || it.ReplyTo != "101" || it.AnsweredPreview != "" {
-		t.Errorf("mail:3=%+v", it)
-	}
-	if it := byKey["mail:4"]; it.Kind != "timer" || it.Origin != "internal" {
-		t.Errorf("mail:4=%+v", it)
-	}
-	for _, tc := range []struct{ key, kind, sender, as string }{
-		{"mail:5", "peer", "kai@tanaki", "kai"}, {"mail:6", "peer", "kai@tanaki-new", "kai"}, {"mail:7", "peer", "", ""}, {"mail:8", "peer", "alex@imd", ""}, {"mail:9", "peer", "alex@imd", ""},
-	} {
-		it := byKey[tc.key]
-		if it.Origin != "external" || it.Kind != tc.kind || it.As != tc.as || (tc.sender != "" && it.Sender != tc.sender) {
-			t.Errorf("%s=%+v", tc.key, it)
+	// Groupable mail folds into one topic per exact pair; read and sent mail
+	// of the window only joins topics, and the letter wins a duplicate seq.
+	msgs := map[string]inboxTopicMessage{}
+	var pairs []string
+	for _, it := range got.Items {
+		if it.Topic == nil {
+			continue
 		}
+		var seqs []string
+		for _, m := range it.Topic.Messages {
+			msgs[m.Seq] = m
+			seqs = append(seqs, m.Seq)
+		}
+		pairs = append(pairs, fmt.Sprintf("%s %s↔%s %d %v", it.Origin, it.Topic.A, it.Topic.B, it.Topic.Count, seqs))
 	}
-	if it := byKey["mail:11"]; it.Excerpt != "Clean ANSI bidi" || it.AnsweredPreview != "" {
-		t.Errorf("ANSI/bidi/quote secret handling: %+v", it)
+	slices.Sort(pairs)
+	if want := []string{"external nick↔bob@imd 1 [46]", "external nick↔kai@tanaki 3 [18 39 41]", "internal nick↔makima 1 [3]", "internal nick↔yardmaster 1 [20]",
+		"internal nick↔yor 10 [2 10 11 12 13 14 15 17 40 42]"}; !slices.Equal(pairs, want) {
+		t.Fatalf("topics=%q", pairs)
 	}
-	for _, k := range []string{"mail:10", "mail:13", "mail:14", "mail:15"} {
-		if it := byKey[k]; !it.Hidden || it.Excerpt != "" || it.AnsweredPreview != "" {
-			t.Errorf("%s must withhold excluded content: %+v", k, it)
+	if m := msgs["2"]; !m.ReplyGone || m.ReplyTo != "" || m.From != "yor" || m.To != "nick" || m.FromA {
+		t.Errorf("reply out of window: %+v", m)
+	}
+	if m, m40 := msgs["11"], msgs["40"]; m.Excerpt != "Clean ANSI bidi" || m.ReplyTo != "" || m40.ReplyTo != "11" || !m40.FromA || m40.To != "yor" {
+		t.Errorf("in-topic reply: %+v %+v", m, m40)
+	}
+	if m := msgs["41"]; m.To != "qm@tanaki" || m.Origin != "internal" || msgs["12"].Excerpt == "dup" || msgs["46"].To != "" || !msgs["46"].Hidden {
+		t.Errorf("alias spelling/dup: %+v", m)
+	}
+	for _, k := range []string{"10", "13", "14", "15"} {
+		if m := msgs[k]; !m.Hidden || m.Excerpt != "" {
+			t.Errorf("%s must withhold excluded content: %+v", k, m)
 		}
 	}
 	for _, kept := range []string{"See telegram-bridge.toml and bridge.db https://example.com/t [bot] chat_id = 7", "Read /etc/shadow now", "Open https://example.com/n", "Visit https://example.com/a"} {
@@ -198,18 +223,38 @@ func TestMiniInboxCapsMalformedAndOutages(t *testing.T) {
 	y := testutil.NewYard(t)
 	letters, cardList := make([]yard.Letter, 41), make([]yard.Card, 41)
 	for i := range 41 {
-		letters[i] = yard.Letter{Seq: uint64(i + 1), At: base.Add(time.Duration(i) * time.Second), From: "yor", To: "nick", Text: "m"}
+		letters[i] = yard.Letter{Seq: uint64(i + 1), At: base.Add(time.Duration(i) * time.Second), From: "yor", To: "nick", Timer: "t", Text: "m"}
 		seq := uint64(100 + i)
 		cardList[i] = yard.Card{ID: "ask:yt-1:" + strconv.FormatUint(seq, 10), Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-1", Ask: seq, To: "nick", Asker: "yardmaster", Since: base, Title: "q"}
 	}
 	y.Result("UserInbox", yard.Mailbox{Unread: 50, Mail: letters})
 	y.Result("UserNotifications", yard.NotificationPage{Unread: 45, Notifications: []yard.Notification{{Seq: 200, At: base, Source: "yardr", Kind: "closed", Title: "ok"}}})
 	y.Result("Cards", cardList)
+	y.Result("EventsOfKind", []yard.Event{mailEv(300, "nick", `{"to":"yor","text":"sent"}`)})
+	y.Result("Peers", []yard.Peer{})
 
 	s, auth := newInboxServer(t, y, "nick", config.CardFilter{})
 	var got inboxResponse
-	if w := miniReq(s, "GET", "/mini/api/inbox", auth, ""); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || !slices.Equal(got.Limited, []string{"mail", "notifications", "asks"}) || len(got.Items) != 81 {
+	if w := miniReq(s, "GET", "/mini/api/inbox", auth, ""); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || !slices.Equal(got.Limited, []string{"mail", "notifications", "asks"}) || len(got.Items) != 82 {
 		t.Fatalf("cap limited=%v len=%d", got.Limited, len(got.Items))
+	}
+	if tp := got.Items[40].Topic; tp == nil || !tp.Clipped || tp.SentGone || tp.Count != 1 {
+		t.Fatalf("clipped topic=%+v", got.Items[40])
+	}
+	// The sent read failing keeps the unread inbox and marks sent context gone.
+	y.Result("UserInbox", yard.Mailbox{Mail: []yard.Letter{{Seq: 9, At: base, From: "yor", To: "nick", Text: "hi"}}})
+	y.Refuse("EventsOfKind", "internal")
+	if w := miniReq(s, "GET", "/mini/api/inbox", auth, ""); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || !slices.Equal(got.Unavailable, []string{"sent"}) {
+		t.Fatalf("sent outage=%v", got.Unavailable)
+	}
+	if tp := got.Items[len(got.Items)-1].Topic; tp == nil || !tp.SentGone || tp.Messages[0].Seq != "9" {
+		t.Fatalf("sent outage topic=%+v", got.Items)
+	}
+	// So does failing to read the links that verify peer ends.
+	y.Result("EventsOfKind", []yard.Event{})
+	y.Refuse("Peers", "internal")
+	if w := miniReq(s, "GET", "/mini/api/inbox", auth, ""); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || !slices.Equal(got.Unavailable, []string{"sent"}) || !got.Items[len(got.Items)-1].Topic.SentGone {
+		t.Fatalf("links outage=%v", got.Unavailable)
 	}
 	// Malformed mail section (seq=0) fails independently; notifications refuses; asks survives.
 	y.Result("UserInbox", yard.Mailbox{Mail: []yard.Letter{{Seq: 0, At: base, From: "yor", To: "nick", Text: "bad"}}})

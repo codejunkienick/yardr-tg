@@ -354,8 +354,9 @@ func (c *Client) Depots(ctx context.Context) ([]Depot, error) {
 	return out, c.Call(ctx, "Depots", []any{}, &out)
 }
 
-// EventsOfKind lists the newest events of one kind, newest first, limit 0
-// for the yard's default.
+// EventsOfKind lists the newest events of one kind, limit 0 for the yard's
+// default. The yard answers them oldest first; callers that need an order
+// sort by seq themselves.
 func (c *Client) EventsOfKind(ctx context.Context, kind string, limit int) ([]Event, error) {
 	var out []Event
 	return out, c.Call(ctx, "EventsOfKind", []any{kind, limit}, &out)

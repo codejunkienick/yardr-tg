@@ -25,6 +25,8 @@ func TestMiniInboxHooksProjectionGroupingAndSecurity(t *testing.T) {
 	base := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
 	y := testutil.NewYard(t)
 	y.Result("UserInbox", yard.Mailbox{})
+	y.Result("EventsOfKind", []yard.Event{})
+	y.Result("Peers", []yard.Peer{})
 	y.Result("Cards", []yard.Card{})
 
 	notes := make([]yard.Notification, 0, 22)

@@ -212,11 +212,33 @@ controls.
 - **Scope and noise.** Optional `?scope=mine|crew` (default `mine`; any other
   value is `400`). `crew` returns recent `mail` events (`EventsOfKind`) addressed
   to local crew members (`Crew`), keyed `crewmail:<seq>`, each with the
-  recipient in `to`, through the same redaction and origin rules; outgoing peer
-  mail, mail to users and yard-authored mail are omitted, and a failed read is
-  `503`. In both scopes routine lifecycle notices (`crew_*`, `handoff`,
+  recipient in `to`, through the same redaction and origin rules; unbound
+  outgoing peer mail, mail to other users and yard-authored mail are omitted,
+  and a failed read is `503`. In both scopes routine lifecycle notices (`crew_*`, `handoff`,
   `session_started|ended|idle|stalled`, `quota_wait`, `heartbeat`) are dropped;
   mentions, hooks and failures such as `install_failed` stay.
+- **Two-way mail topics.** Mail whose two ends are exact — a local crew
+  member or user, or a linked peer's stable member (`sender`/`from_member`
+  with `from_peer` inbound, `to_member` with `to_peer` outbound) — folds into
+  one `kind: "topic"` item per unordered pair, keyed `topic:<opaque hash>` and
+  ordered by its latest message. `topic` carries `a`, `b`, `count`, optional
+  `clipped` (the window was full, earlier mail may be missing) and
+  `sent_unavailable`, and `messages` oldest first, each with decimal-string
+  `seq`, `at`, `from`, `to` (the mail's own spelling), `from_a`, `origin`,
+  `as`, `excerpt`/`hidden` and `reply_to` (only a message of the same topic)
+  or `reply_unavailable`; no answered preview is exposed. A topic with a peer
+  end is `external`. Timers, yard-authored mail, unbound or ambiguous ends
+  (empty `to_member`, legacy peer mail without a stable sender, a mapped `as`)
+  stay standalone. A peer end is the link, not its name: one `Peers` read
+  per scope resolves each event's peer name at its `seq` (`since`, `was`),
+  so a renamed link stays one topic and mail of a removed or replaced link
+  stays standalone; if `Peers` fails no peer end joins and `unavailable`
+  lists `sent`. `mine` adds one `EventsOfKind("mail", 40)` read whose
+  operator-sent or operator-received events only join topics (the unread
+  letter wins a duplicate `seq`); if it fails the unread inbox is kept,
+  `unavailable` lists `sent` and topics carry `sent_unavailable`. `crew`
+  groups events with a current crew member on either end; mail to a user
+  joins only when that user is the operator.
 - **Operator-only inputs.** Reads only the paired `[yardr] operator`'s own
   `UserInbox`, `UserNotifications` and open `ask` `Cards` (filtered by the
   bridge's `CardFilter`, excluding `move`, `preview` and `local_only` cards).

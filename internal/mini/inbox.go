@@ -1,6 +1,7 @@
 package mini
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"strings"
@@ -53,10 +54,12 @@ type inboxItem struct {
 	Deliveries      []inboxDelivery `json:"deliveries,omitempty"`
 	ReceiverKey     string          `json:"receiver_key,omitempty"`
 	To              string          `json:"to,omitempty"`
+	Topic           *inboxTopic     `json:"topic,omitempty"`
 
 	seq       uint64
 	blocking  bool
 	eventKind string
+	ends      *mailEnds
 }
 
 func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {
@@ -81,16 +84,28 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {
 	var (
 		box      *yard.Mailbox
 		mailErr  error
+		sent     []yard.Event
+		sentErr  error
+		links    []yard.Peer
+		linksErr error
 		notes    *yard.NotificationPage
 		notesErr error
 		rawCards []yard.Card
 		asksErr  error
 		wg       sync.WaitGroup
 	)
-	wg.Add(3)
+	wg.Add(5)
 	go func() {
 		defer wg.Done()
 		box, mailErr = s.yard.UserInbox(ctx, actor, inboxSectionLimit)
+	}()
+	go func() {
+		defer wg.Done()
+		sent, sentErr = s.yard.EventsOfKind(ctx, "mail", inboxSectionLimit)
+	}()
+	go func() {
+		defer wg.Done()
+		links, linksErr = s.yard.Peers(ctx)
 	}()
 	go func() {
 		defer wg.Done()
@@ -110,6 +125,10 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {
 	if mailErr != nil {
 		s.log.Warn("mini: inbox mail read failed", "section", inboxSectionMail)
 	}
+	if sentErr != nil || linksErr != nil {
+		s.log.Warn("mini: inbox sent mail read failed", "section", inboxSectionSent)
+		sentErr = cmp.Or(sentErr, linksErr)
+	}
 	if notesErr != nil {
 		s.log.Warn("mini: inbox notifications read failed", "section", inboxSectionNotifications)
 	}
@@ -122,7 +141,7 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {
 		hookRes = s.fetchInboxHooks(ctx, actor, notes.Notifications)
 	}
 
-	resp, allFailed := s.buildInbox(actor, box, mailErr, notes, notesErr, rawCards, asksErr, hookRes)
+	resp, allFailed := s.buildInbox(actor, box, mailErr, sent, sentErr, links, notes, notesErr, rawCards, asksErr, hookRes)
 	if allFailed {
 		writeError(w, http.StatusServiceUnavailable, "yard unavailable")
 		return

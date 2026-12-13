@@ -549,6 +549,75 @@ describe("MiniState SSE catch-up", () => {
     }
   });
 
+  test("a delayed reply tick refreshes the open Crew topic once and keeps it selected; Mine starts clear", async () => {
+    globalThis.document.hidden = false;
+    const urls = [];
+    let n = 1;
+    let sseController;
+    const msg = (i) => ({
+      seq: String(40 + i),
+      at: `2026-12-12T10:0${i}:00Z`,
+      from_a: i === 0,
+      origin: "internal",
+      excerpt: `m${i}`,
+    });
+    globalThis.fetch = createMiniFetch({
+      inbox: () => ({
+        items: [
+          {
+            key: "topic:cc",
+            kind: "topic",
+            origin: "internal",
+            at: "2026-12-12T10:00:00Z",
+            topic: {
+              a: "secretary",
+              b: "yardmaster",
+              count: n,
+              messages: Array.from({ length: n }, (_, i) => msg(i)),
+            },
+          },
+        ],
+        unavailable: [],
+        limited: [],
+      }),
+      onEvents: (init) =>
+        sseResponse(init.signal, (c) => {
+          sseController = c;
+        }),
+    });
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (url, init) => {
+      urls.push(String(url));
+      return origFetch(url, init);
+    };
+    const state = new MiniState();
+    const stop = state.run();
+    try {
+      await waitFor(() => Boolean(sseController));
+      state.selectInboxScope("crew");
+      await state.openInbox();
+      state.selectInboxItem("topic:cc");
+      const crew = () =>
+        urls.filter((u) => u.endsWith("/inbox?scope=crew")).length;
+      const before = crew();
+      n = 2;
+      sseController.enqueue(
+        encoder.encode('data: {"seq":41,"kind":"mail"}\n\n'),
+      );
+      await waitFor(
+        () => state.inboxSelectedItem?.topic?.messages.length === 2,
+      );
+      assert.equal(crew(), before + 1);
+      assert.equal(urls.filter((u) => u.endsWith("/events")).length, 1);
+      assert.equal(state.inboxSelectedKey, "topic:cc");
+      state.selectInboxScope("mine");
+      assert.equal(state.inboxSelectedKey, "");
+      await waitFor(() => urls.at(-1).endsWith("/inbox?scope=mine"));
+    } finally {
+      stop();
+    }
+  });
+
   test("sustained SSE ticks do not starve a slow partial Inbox read and coalesce into one follow-up", async () => {
     globalThis.document.hidden = false;
     let inboxStarts = 0;

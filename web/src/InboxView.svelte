@@ -11,9 +11,11 @@
     type InboxSection,
     inboxHookEventSummary,
     inboxSourceDisplayName,
+    inboxTopicOf,
     isExternalInboxItem,
     summarizeHookSources,
     type Translate,
+    topicTrust,
   } from "./api";
   import InboxDetail from "./InboxDetail.svelte";
   import InboxSources from "./InboxSources.svelte";
@@ -199,6 +201,7 @@
       case "mention":
       case "note":
       case "hook":
+      case "topic":
         return tr(`mini.inbox_kind_${kind}`);
       default:
         return tr("mini.inbox_kind_note");
@@ -273,8 +276,17 @@
       it.kind === "hook"
         ? Math.max(it.thread?.count ?? 0, it.deliveries?.length ?? 0)
         : 0;
-    const countPart =
-      count > 1 ? tr("mini.inbox_deliveries_count", { count }) : "";
+    const topic = inboxTopicOf(it);
+    const countPart = topic
+      ? tr(
+          topic.clipped || topic.sent_unavailable
+            ? "mini.inbox_topic_count_recent"
+            : "mini.inbox_topic_count",
+          { count: topic.messages.length },
+        )
+      : count > 1
+        ? tr("mini.inbox_deliveries_count", { count })
+        : "";
     return [timeClock(it.at, lang), kindLabel(it.kind), provenance, countPart]
       .filter(Boolean)
       .join(" · ");
@@ -452,6 +464,8 @@
                 {@const isPeer = it.kind === "peer" || (external && it.kind !== "hook")}
                 {@const isHook = it.kind === "hook"}
                 {@const countdown = it.kind === "ask" && it.default_at ? defaultCountdown(it.default_at, now, lang) : ""}
+                {@const topic = inboxTopicOf(it)}
+                {@const trust = topic ? topicTrust(topic) : { as: it.as }}
                 <button
                   type="button"
                   class="entry"
@@ -486,7 +500,15 @@
                   </span>
                   <span class="grow">
                     <span class="id-row">
-                      <bdi class="name">{displayName(it)}</bdi>
+                      {#if topic}
+                        <span class="name pair">
+                          <bdi class="pair-part">{topic.a}</bdi>
+                          <svg class="pair-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8 3 12l4 4M17 8l4 4-4 4M3 12h18" /></svg>
+                          <bdi class="pair-part">{topic.b}</bdi>
+                        </span>
+                      {:else}
+                        <bdi class="name">{displayName(it)}</bdi>
+                      {/if}
                       {#if external}
                         <span class="tag" class:peer={isPeer}>
                           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13" /></svg>
@@ -500,11 +522,11 @@
                       <time>{ageLabel(it.at, now)}</time>
                     </span>
 
-                    {#if isPeer}
+                    {#if isPeer && trust}
                       <span class="trust">
-                        {#if it.as}
+                        {#if trust.as}
                           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.6" /><ellipse cx="12" cy="12" rx="4.5" ry="9.6" /><path d="M2.4 12h19.2M4 6.7q8 3 16 0M4 17.3q8-3 16 0" /></svg>
-                          <bdi>{tr("mini.inbox_as_user", { user: it.as })}</bdi>
+                          <bdi>{topic ? tr("mini.inbox_topic_mapped_as", { user: trust.as }) : tr("mini.inbox_as_user", { user: trust.as })}</bdi>
                         {:else}
                           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 8 3v6c0 5-3.5 8-8 11-4.5-3-8-6-8-11V5ZM12 7v5m0 3v.1" /></svg>
                           <span>{tr("mini.inbox_untrusted_peer")}</span>
@@ -513,7 +535,9 @@
                     {/if}
 
                     {#if rowSnippet(it)}
-                      <span class="snippet"><bdi>{rowSnippet(it)}</bdi></span>
+                      <span class="snippet">
+                        {#if topic && it.sender}<b class="by"><bdi>{it.sender}</bdi></b>{" · "}{/if}<bdi>{rowSnippet(it)}</bdi>
+                      </span>
                     {/if}
 
                     {#if it.answered_preview}
@@ -986,6 +1010,35 @@
     white-space: nowrap;
     max-width: 100%;
     unicode-bidi: isolate;
+  }
+
+  .name.pair {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+
+  .pair-part {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+
+  .pair-arrow {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    stroke: var(--muted);
+    stroke-width: 1.8;
+    fill: none;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .by {
+    font-weight: 620;
+    color: var(--text);
   }
 
   .id-row time {

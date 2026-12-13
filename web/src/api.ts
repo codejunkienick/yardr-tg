@@ -252,9 +252,10 @@ export type InboxKind =
   | "peer"
   | "mention"
   | "note"
-  | "hook";
+  | "hook"
+  | "topic";
 export type InboxOrigin = "internal" | "external";
-export type InboxSection = "mail" | "notifications" | "asks" | "hooks";
+export type InboxSection = "mail" | "sent" | "notifications" | "asks" | "hooks";
 export type InboxScope = "mine" | "crew";
 export type InboxFilter = "all" | "internal" | "external";
 export type InboxHookStatus = "accepted" | "refused" | "blocked" | "unknown";
@@ -281,6 +282,32 @@ export interface InboxDelivery {
   excerpt?: string;
 }
 
+// One projected mail of a two-way topic. seq and reply_to are decimal
+// strings; reply_to names a message of the same topic only.
+export interface InboxTopicMessage {
+  seq: string;
+  at: string;
+  from?: string;
+  to?: string;
+  from_a: boolean;
+  origin: InboxOrigin | string;
+  as?: string;
+  excerpt?: string;
+  hidden?: boolean;
+  reply_to?: string;
+  reply_unavailable?: boolean;
+}
+
+// A read-only conversation between two exact mail endpoints, oldest first.
+export interface InboxTopic {
+  a: string;
+  b: string;
+  count: number;
+  clipped?: boolean;
+  sent_unavailable?: boolean;
+  messages: InboxTopicMessage[];
+}
+
 export interface InboxItem {
   key: string;
   kind: InboxKind | string;
@@ -301,6 +328,7 @@ export interface InboxItem {
   thread?: InboxThread;
   deliveries?: InboxDelivery[];
   receiver_key?: string;
+  topic?: InboxTopic;
 }
 
 export interface InboxResponse {
@@ -504,6 +532,39 @@ export function isExternalInboxItem(item: InboxItem): boolean {
   return (
     item.origin !== "internal" || item.kind === "peer" || item.kind === "hook"
   );
+}
+
+// inboxTopicOf is item's topic when it is a well-formed one, so a malformed
+// payload reads as a plain row instead of a broken transcript.
+export function inboxTopicOf(item?: InboxItem): InboxTopic | undefined {
+  const t = item?.kind === "topic" ? item.topic : undefined;
+  if (
+    !t ||
+    typeof t.a !== "string" ||
+    typeof t.b !== "string" ||
+    !Array.isArray(t.messages) ||
+    t.messages.length === 0 ||
+    !t.messages.every(
+      (m) =>
+        m &&
+        typeof m.seq === "string" &&
+        /^[1-9][0-9]*$/.test(m.seq) &&
+        typeof m.at === "string",
+    )
+  ) {
+    return undefined;
+  }
+  return t;
+}
+
+// topicTrust is the newest inbound peer message's trust, the one a row
+// shows: mapped as a user, or untrusted; undefined for a local topic.
+export function topicTrust(topic: InboxTopic): { as?: string } | undefined {
+  for (let i = topic.messages.length - 1; i >= 0; i--) {
+    const m = topic.messages[i];
+    if (m.origin === "external") return { as: m.as || undefined };
+  }
+  return undefined;
 }
 
 export function isEligibleLocalAsk(item: InboxItem): boolean {

@@ -292,6 +292,7 @@ type CrewMember struct {
 // Peer is a linked yard.
 type Peer struct {
 	Name     string     `json:"name"`
+	Key      string     `json:"key,omitempty"`
 	URL      string     `json:"url,omitempty"`
 	Send     []string   `json:"send"`
 	Receive  []string   `json:"receive"`
@@ -305,6 +306,17 @@ type Peer struct {
 	Error    string     `json:"error,omitempty"`
 	Mails    int        `json:"mails,omitempty"`
 	Messages int        `json:"messages,omitempty"`
+	// Since is the last event before the link was added and Was the names
+	// it had before a rename, oldest first: which events naming a peer mean
+	// this link.
+	Since uint64    `json:"since,omitempty"`
+	Was   []PeerWas `json:"was,omitempty"`
+}
+
+// PeerWas is a name a peer had up to the peer_renamed event Until.
+type PeerWas struct {
+	Name  string `json:"name"`
+	Until uint64 `json:"until"`
 }
 
 // PeerOut is one message waiting to go to a peer, or failed to.

@@ -2,9 +2,7 @@ package mini
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,13 +41,15 @@ func isSystemNotificationNoise(n yard.Notification) bool {
 // crew members, projected through the same redaction as operator mail.
 func (s *Server) serveCrewInbox(ctx context.Context, w http.ResponseWriter, r *http.Request) {
 	var (
-		events  []yard.Event
-		crew    []yard.CrewMember
-		evErr   error
-		crewErr error
-		wg      sync.WaitGroup
+		events   []yard.Event
+		crew     []yard.CrewMember
+		links    []yard.Peer
+		evErr    error
+		crewErr  error
+		linksErr error
+		wg       sync.WaitGroup
 	)
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		events, evErr = s.yard.EventsOfKind(ctx, "mail", inboxSectionLimit)
@@ -57,6 +57,10 @@ func (s *Server) serveCrewInbox(ctx context.Context, w http.ResponseWriter, r *h
 	go func() {
 		defer wg.Done()
 		crew, crewErr = s.yard.Crew(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		links, linksErr = s.yard.Peers(ctx)
 	}()
 	wg.Wait()
 	if evErr != nil || crewErr != nil {
@@ -72,44 +76,49 @@ func (s *Server) serveCrewInbox(ctx context.Context, w http.ResponseWriter, r *h
 	if len(events) >= inboxSectionLimit {
 		resp.Limited = append(resp.Limited, inboxSectionMail)
 	}
-	names := make([]string, 0, len(crew))
+	// Without the links no peer end is verified: peer mail stays standalone
+	// or out, and the sent context says so.
+	if linksErr != nil {
+		s.log.Warn("mini: inbox peer links read failed", "section", inboxSectionSent)
+		resp.Unavailable = append(resp.Unavailable, inboxSectionSent)
+	}
+	roster := make(map[string]bool, len(crew))
 	for _, m := range crew {
-		names = append(names, m.Name)
+		roster[m.Name] = true
 	}
 	var items []inboxItem
 	for _, e := range events {
-		if item, ok := projectCrewMail(e, names, hasSecret); ok {
+		if item, ok := projectCrewMail(e, roster, links, s.yard.Actor(), hasSecret); ok {
 			items = append(items, item)
 		}
 	}
-	resp.Items = dedupAndSortInbox(items)
+	resp.Items = groupInboxTopics(dedupAndSortInbox(items), inboxScopeCrew, "", len(events) >= inboxSectionLimit, linksErr != nil)
 	writeJSONWithETag(w, r, resp)
 }
 
-// projectCrewMail turns one mail event into an inbox item when it was
-// delivered to a local crew member. Outgoing peer mail, system-authored mail
-// and malformed events are dropped.
-func projectCrewMail(e yard.Event, crew []string, hasSecret func(string) bool) (inboxItem, bool) {
-	if e.Seq == 0 || e.At.IsZero() || e.Actor == "yard" {
+// projectCrewMail turns one mail event into an inbox item when a current
+// crew member is one of its exact ends (it then joins a topic), or else when
+// it was delivered to a local crew member. Other outgoing peer mail,
+// system-authored mail, mail to users other than the operator and malformed
+// events are dropped.
+func projectCrewMail(e yard.Event, roster map[string]bool, links peerLinks, actor string, hasSecret func(string) bool) (inboxItem, bool) {
+	l, d, ends, ok := mailEvent(e, links, hasSecret)
+	if !ok || e.Actor == "yard" {
 		return inboxItem{}, false
 	}
-	var d struct {
-		To     string `json:"to"`
-		ToPeer string `json:"to_peer"`
-		ToUser bool   `json:"to_user"`
-		Text   string `json:"text"`
-		Sender string `json:"sender"`
-		As     string `json:"as"`
+	if ends != nil && !ends.crew(roster, actor) {
+		ends = nil
 	}
-	if err := json.Unmarshal(e.Data, &d); err != nil || d.ToPeer != "" || d.ToUser || !slices.Contains(crew, d.To) {
+	if ends == nil && (d.ToPeer != nil || d.ToUser || !roster[d.To]) {
 		return inboxItem{}, false
 	}
-	item := projectMail(yard.Letter{
-		Seq: e.Seq, At: e.At, From: e.Actor, Sender: d.Sender, To: d.To, Text: d.Text, As: d.As,
-	}, hasSecret)
+	item := projectMail(l, hasSecret)
 	item.Key = "crewmail:" + strconv.FormatUint(e.Seq, 10)
 	to, toWithheld := sanitizeInboxText(d.To, inboxMaxTitle, false, hasSecret)
-	item.To = to
+	if ends != nil {
+		to, toWithheld = sanitizeInboxText(ends.toLabel, inboxMaxTitle, false, hasSecret)
+	}
+	item.To, item.ends = to, ends
 	item.Hidden = item.Hidden || toWithheld
 	return item, true
 }

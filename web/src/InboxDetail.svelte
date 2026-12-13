@@ -7,11 +7,13 @@
     inboxAlertStateLabel,
     inboxCheckStateLabel,
     inboxSourceDisplayName,
+    inboxTopicOf,
     isEligibleLocalAsk,
     isExternalInboxItem,
     normalizeHookStatus,
     type Translate,
   } from "./api";
+  import MailTopic from "./MailTopic.svelte";
 
   interface Props {
     item?: InboxItem;
@@ -44,9 +46,12 @@
   }: Props = $props();
 
   let readingEl = $state<HTMLDivElement>();
+  // A coalesced refresh replaces the item under the same key: only a new
+  // selection resets the mobile reader's scroll and focus.
+  const selectedKey = $derived(item?.key);
 
   $effect(() => {
-    if (item?.key && !wide && readingEl) {
+    if (selectedKey && !wide && readingEl) {
       readingEl.scrollTop = 0;
       readingEl.focus({ preventScroll: true });
     }
@@ -62,6 +67,7 @@
       case "mention":
       case "note":
       case "hook":
+      case "topic":
         return tr(`mini.inbox_kind_${kind}`);
       default:
         return tr("mini.inbox_kind_note");
@@ -139,6 +145,7 @@
   }
 
   const external = $derived(item ? isExternalInboxItem(item) : false);
+  const topic = $derived(inboxTopicOf(item));
   const isPeer = $derived(Boolean(item && (item.kind === "peer" || (external && item.kind !== "hook"))));
   const isHook = $derived(item?.kind === "hook");
   const deliveries = $derived(
@@ -208,6 +215,8 @@
         <h3>{tr("mini.inbox_select_title")}</h3>
         <p>{tr("mini.inbox_select_hint")}</p>
       </div>
+    {:else if topic}
+      <MailTopic {topic} {external} {lang} {tr} />
     {:else}
       <article class="article">
         <div class="by">

@@ -39,46 +39,68 @@ func TestIsSystemNotificationNoise(t *testing.T) {
 }
 
 func TestMiniInboxCrewScope(t *testing.T) {
-	base := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
-	ev := func(seq uint64, actor string, data map[string]any) yard.Event {
-		raw, _ := json.Marshal(data)
-		return yard.Event{Seq: seq, Kind: "mail", Actor: actor, At: base.Add(time.Duration(seq) * time.Minute), Data: raw}
-	}
 	y := testutil.NewYard(t)
 	y.Result("EventsOfKind", []yard.Event{
-		ev(1, "yor", map[string]any{"to": "yardmaster", "text": "local to crew: see https://github.com/org/repo and /home/nick/bridge.toml"}),
-		ev(2, "quartermaster@imd", map[string]any{"to": "yardmaster", "from": "quartermaster", "from_peer": "imd", "text": "peer to crew"}),
-		ev(3, "yor", map[string]any{"to": "stranger", "text": "not crew"}),
-		ev(4, "yor", map[string]any{"to": "yardmaster", "to_peer": "imd", "text": "outgoing"}),
-		ev(5, "yard", map[string]any{"to": "yardmaster", "text": "system mail"}),
-		ev(6, "yor", map[string]any{"to": "yardmaster", "text": "leak BOT_TOKEN=xyz"}),
-		ev(7, "yor", map[string]any{"to": "nick", "to_user": true, "text": "to a user"}),
-		ev(8, "yor", map[string]any{"to": "ops/.config/bridge.toml", "text": "path recipient"}),
+		mailEv(1, "yor", `{"to":"yardmaster","text":"local to crew: see https://github.com/org/repo and /home/nick/bridge.toml"}`),
+		mailEv(2, "quartermaster@imd", `{"to":"yardmaster","from":"quartermaster","from_peer":"imd","text":"peer to crew"}`),
+		mailEv(3, "yor", `{"to":"stranger","text":"not crew"}`), mailEv(4, "yor", `{"to":"yardmaster","to_peer":"imd","text":"outgoing"}`),
+		mailEv(5, "yard", `{"to":"yardmaster","text":"system mail"}`), mailEv(6, "yor", `{"to":"yardmaster","text":"leak BOT_TOKEN=xyz"}`),
+		mailEv(7, "yor", `{"to":"nick","to_user":true,"text":"to a user"}`), mailEv(8, "yor", `{"to":"ops/.config/bridge.toml","text":"path recipient"}`),
+		mailEv(9, "yardmaster", `{"to":"qm","to_peer":"imd","to_member":"quartermaster","text":"use quiet coast"}`),
+		mailEv(10, "qm@imd", `{"to":"yardmaster","from":"qm","from_peer":"imd","sender":"quartermaster","text":"crop ok","answered":9}`),
+		mailEv(11, "art@east", `{"to":"design","from":"art","from_peer":"east","from_member":"art","as":"artist","text":"exports ready"}`),
+		mailEv(12, "yardmaster", `{"to":"secretary","text":"digest"}`), mailEv(12, "yardmaster", `{"to":"secretary","text":"digest"}`),
+		mailEv(13, "secretary", `{"to":"yardmaster","text":"done","answered":12}`), mailEv(14, "yardmaster", `{"to":"nick","to_user":true,"text":"to op"}`),
+		mailEv(15, "yardmaster", `{"to":"yor","to_user":true,"text":"another user's inbox"}`),
+		mailEv(16, "yardmaster", `{"to":"bob","to_peer":"imd","to_member":"","text":"unbound"}`),
+		mailEv(17, "yardmaster", `{"to":"qm","to_peer":"imd","to_member":"quartermaster","text":"check again"}`),
+		mailEv(18, "evil@imd", `{"to":"nobody","from":"evil","from_peer":"imd","sender":"evil","as":"yardmaster","text":"as crew"}`),
+		// north was replaced after #20 under the same name; south was west until #23.
+		mailEv(19, "ann@north", `{"to":"design","from":"ann","from_peer":"north","from_member":"ann","as":"artist","text":"old link"}`),
+		mailEv(21, "design", `{"to":"ann","to_peer":"north","to_member":"ann","text":"new link"}`),
+		mailEv(22, "bo@west", `{"to":"design","from":"bo","from_peer":"west","from_member":"bo","text":"before rename"}`),
+		mailEv(24, "design", `{"to":"bo","to_peer":"south","to_member":"bo","text":"after rename"}`),
 	})
-	y.Result("Crew", []yard.CrewMember{{Name: "yardmaster"}, {Name: "ops/.config/bridge.toml"}})
+	y.Result("Peers", []yard.Peer{{Name: "imd", Key: "k1"}, {Name: "east", Key: "k2"}, {Name: "north", Key: "k3", Since: 20}, {Name: "south", Key: "k4", Was: []yard.PeerWas{{Name: "west", Until: 23}}}})
+	y.Result("Crew", []yard.CrewMember{{Name: "yardmaster"}, {Name: "ops/.config/bridge.toml"}, {Name: "design"}, {Name: "secretary"}})
 	s, auth := newInboxServer(t, y, "nick", config.CardFilter{})
 
 	if w := miniReq(s, "GET", "/mini/api/inbox?scope=bogus", auth, ""); w.Code != 400 {
 		t.Fatalf("bogus scope status=%d", w.Code)
 	}
 	w := miniReq(s, "GET", "/mini/api/inbox?scope=crew", auth, "")
-	if w.Code != 200 {
+	if w.Code != 200 || strings.Contains(w.Body.String(), "xyz") {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
-	}
-	if strings.Contains(w.Body.String(), "xyz") {
-		t.Fatalf("secret leaked: %s", w.Body.String())
 	}
 	var got inboxResponse
 	must0(t, json.Unmarshal(w.Body.Bytes(), &got))
-	want := []string{
-		`crewmail:8 internal yor ops/.config/bridge.toml false "path recipient"`, `crewmail:6 internal yor yardmaster true ""`, `crewmail:2 external quartermaster@imd yardmaster false "peer to crew"`, `crewmail:1 internal yor yardmaster false "local to crew: see https://github.com/org/repo and /home/nick/bridge.toml"`,
-	}
 	var rows []string
 	for _, it := range got.Items {
-		rows = append(rows, fmt.Sprintf("%s %s %s %s %v %q", it.Key, it.Origin, it.Sender, it.To, it.Hidden, it.Excerpt))
+		row := fmt.Sprintf("%s %s %q", it.Origin, it.Sender, it.Excerpt)
+		if tp := it.Topic; tp != nil {
+			row = fmt.Sprintf("%s %s↔%s", row, tp.A, tp.B)
+			for _, m := range tp.Messages {
+				row += fmt.Sprintf(" [%s %s→%s %v %s %q %v %s]", m.Seq, m.From, m.To, m.FromA, m.Origin, m.As, m.Hidden, m.ReplyTo)
+			}
+		} else {
+			row = it.Key + " " + row + " " + it.To
+		}
+		rows = append(rows, row)
+	}
+	want := []string{
+		`external design "after rename" design↔bo@south [22 bo@west→design false external "" false ] [24 design→bo@south true internal "" false ]`,
+		`external design "new link" design↔ann@north [21 design→ann@north true internal "" false ]`,
+		`crewmail:19 external ann@north "old link" design`,
+		`external yardmaster "check again" yardmaster↔quartermaster@imd [9 yardmaster→qm@imd true internal "" false ] [10 qm@imd→yardmaster false external "" false 9] [17 yardmaster→qm@imd true internal "" false ]`,
+		`internal yardmaster "to op" nick↔yardmaster [14 yardmaster→nick false internal "" false ]`,
+		`internal secretary "done" secretary↔yardmaster [12 yardmaster→secretary false internal "" false ] [13 secretary→yardmaster true internal "" false 12]`,
+		`external art@east "exports ready" design↔art@east [11 art@east→design false external "artist" false ]`,
+		`internal yor "path recipient" ops/.config/bridge.toml↔yor [8 yor→ops/.config/bridge.toml false internal "" false ]`,
+		`internal yor "" yardmaster↔yor [1 yor→yardmaster false internal "" false ] [6 yor→yardmaster false internal "" true ]`,
+		`crewmail:2 external quartermaster@imd "peer to crew" yardmaster`,
 	}
 	if !slices.Equal(rows, want) {
-		t.Fatalf("rows=%q", rows)
+		t.Fatalf("rows=\n%s", strings.Join(rows, "\n"))
 	}
 
 	y2 := testutil.NewYard(t)

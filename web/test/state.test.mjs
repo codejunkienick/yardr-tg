@@ -1066,4 +1066,132 @@ describe("mini back stack and toasts", () => {
     assert.match(missing, /mini\.inbox_sources_no_data/);
     assert.doesNotMatch(missing, /inbox_status_accepted/);
   });
+  test("a selected topic survives a coalesced update that grows it and clears on filter exclusion or removal", async () => {
+    const topicItem = (n) => ({
+      key: "topic:aa",
+      kind: "topic",
+      origin: "internal",
+      at: `2026-12-12T10:1${n}:00Z`,
+      sender: "yardmaster",
+      excerpt: `m${n - 1}`,
+      topic: {
+        a: "nick",
+        b: "yardmaster",
+        count: n,
+        messages: Array.from({ length: n }, (_, i) => ({
+          seq: String(50 + i),
+          at: `2026-12-12T10:1${i}:00Z`,
+          from_a: i % 2 === 0,
+          origin: "internal",
+          excerpt: `m${i}`,
+        })),
+      },
+    });
+    let items = [topicItem(1)];
+    const calls = [];
+    globalThis.fetch = async (url, init) => {
+      calls.push(`${init?.method ?? "GET"} ${url}`);
+      return new Response(
+        JSON.stringify({ items, unavailable: [], limited: [] }),
+        { status: 200 },
+      );
+    };
+    const s = new state.MiniState();
+    await s.openInbox();
+    s.selectInboxItem("topic:aa");
+    items = [topicItem(2)];
+    await s.loadInbox();
+    assert.equal(s.inboxSelectedKey, "topic:aa");
+    assert.deepEqual(
+      s.inboxSelectedItem?.topic?.messages.map((m) => m.seq),
+      ["50", "51"],
+    );
+    s.selectInboxFilter("external");
+    assert.equal(s.inboxSelectedKey, "");
+    s.selectInboxFilter("all");
+    s.selectInboxItem("topic:aa");
+    items = [];
+    await s.loadInbox();
+    assert.equal(s.inboxSelectedKey, "");
+    assert.ok(calls.every((c) => /^GET \/mini\/api\/inbox\?scope=/.test(c)));
+  });
+
+  test("MailTopic renders oldest-first direction and trust before inert text; replies jump only within the topic", async () => {
+    const { render } = await vite.ssrLoadModule("svelte/server");
+    const { default: InboxDetail } = await vite.ssrLoadModule(
+      "/src/InboxDetail.svelte",
+    );
+    const m = (seq, from, to, extra) => ({
+      seq,
+      at: "2026-12-12T10:00:00Z",
+      from,
+      to,
+      from_a: from === "yardmaster",
+      origin: "internal",
+      ...extra,
+    });
+    const html = render(InboxDetail, {
+      props: {
+        item: {
+          key: "topic:bb",
+          kind: "topic",
+          origin: "external",
+          at: "2026-12-12T10:00:00Z",
+          topic: {
+            a: "yardmaster",
+            b: "quartermaster@imd",
+            count: 4,
+            clipped: true,
+            messages: [
+              m("21", "qm@imd", "yardmaster", {
+                origin: "external",
+                hidden: true,
+              }),
+              m("27", "yardmaster", "qm@imd", {
+                excerpt: "<img src=x onerror=alert(1)> https://e.x/a",
+              }),
+              m("44", "qm@imd", "yardmaster", {
+                origin: "external",
+                as: "artist",
+                reply_to: "21",
+                excerpt: "crop ok",
+              }),
+              m("57", "yardmaster", "qm@imd", {
+                reply_unavailable: true,
+                excerpt: "check again",
+              }),
+            ],
+          },
+        },
+        sources: [],
+        wide: true,
+        now: 0,
+        lang: "en",
+        stale: false,
+        expired: false,
+        openingAsk: false,
+        openingCardID: "",
+        tr: (k, p) => (p ? `${k}${JSON.stringify(p)}` : k),
+        onBack: () => {},
+        openAskFor: () => {},
+      },
+    }).body;
+    assert.deepEqual(
+      [...html.matchAll(/data-seq="(\d+)"/g)].map((x) => x[1]),
+      ["21", "27", "44", "57"],
+    );
+    assert.match(html, /mini\.inbox_topic_clipped/);
+    assert.match(
+      html,
+      /inbox_untrusted_peer[\s\S]*inbox_hidden_content[\s\S]*&lt;img src=x/,
+    );
+    assert.doesNotMatch(html, /<img|<a /);
+    // The in-topic reply quotes the older message's projection (withheld), never a raw preview.
+    assert.match(
+      html,
+      /inbox_topic_mapped_as\{"user":"artist"\}[\s\S]*<button[^>]*class="quote[^"]*"[^>]*inbox_topic_jump\{&quot;seq&quot;:&quot;21&quot;\}[\s\S]*inbox_hidden_content[\s\S]*crop ok/,
+    );
+    assert.equal((html.match(/<button[^>]*class="quote/g) ?? []).length, 1);
+    assert.match(html, /inbox_topic_reply_unavailable[\s\S]*check again/);
+  });
 });
