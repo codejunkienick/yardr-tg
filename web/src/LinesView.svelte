@@ -12,7 +12,7 @@
     type Translate,
   } from "./api";
   import CrewView from "./CrewView.svelte";
-  import type { CrewIssue, TimersActivity } from "./linesActivity.svelte";
+  import type { CrewIssue, LineReader, TimersActivity } from "./linesActivity.svelte";
   import { listKeys } from "./listKeys";
   import StatusDot from "./StatusDot.svelte";
   import type { LinesSection } from "./state.svelte";
@@ -37,6 +37,11 @@
     showTimers?: (o: { by?: string; open?: string; member?: string }) => void;
     crewFocus?: string;
     onCrewFocused?: () => void;
+    /** Read-only crew line terminal opened from a Crew row. */
+    lineReader?: LineReader;
+    onCloseReader?: () => void;
+    /** From 821 px the reader sits beside Crew instead of replacing it. */
+    wide?: boolean;
     /** Depots scroll kept while another section is shown. */
     depotsScroll?: number;
     /** Row to refocus on return from a parcel opened here. */
@@ -63,6 +68,9 @@
     showTimers,
     crewFocus = "",
     onCrewFocused,
+    lineReader,
+    onCloseReader,
+    wide = false,
     depotsScroll = $bindable(0),
     focusID = "",
     onFocusRestored,
@@ -89,6 +97,34 @@
       mainEl.scrollTop = next === "depots" ? depotsScroll : 0;
       const a = document.activeElement;
       if (next === "depots" && (!a || a === document.body || mainEl.contains(a))) depotsBtn?.focus({ preventScroll: true });
+    });
+  });
+
+  // Opening a crew terminal moves focus into it; on a phone it replaces the
+  // list, so the list scroll is kept and restored. Closing hands focus back
+  // to the member's Terminal peek (or the Crew card if the row is gone).
+  const readerName = $derived(section === "crew" ? (lineReader?.name ?? "") : "");
+  let shownReader = "";
+  let crewScroll = 0;
+  $effect.pre(() => {
+    const next = readerName;
+    const prev = shownReader;
+    shownReader = next;
+    if (prev === next) return;
+    if (!prev && mainEl) crewScroll = mainEl.scrollTop;
+    if (!next && section !== "crew") return;
+    void tick().then(() => {
+      if (!mainEl) return;
+      if (next) {
+        if (!wide) mainEl.scrollTop = 0;
+        mainEl.querySelector<HTMLElement>("#crew-reader-title")?.focus({ preventScroll: true });
+        return;
+      }
+      if (!wide) mainEl.scrollTop = crewScroll;
+      const row = [...mainEl.querySelectorAll<HTMLElement>("[data-crew-peek]")].find((el) => el.dataset.crewPeek === prev);
+      const target = row ?? mainEl.querySelector<HTMLElement>("#crew-title");
+      target?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: "nearest" });
     });
   });
 
@@ -191,7 +227,7 @@
 {/snippet}
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<main class="content wide list-region" bind:this={mainEl} in:fade={{ duration: fadeDuration }} onkeydown={(e) => listKeys(e, onHelp)} onfocusin={trackLandedFocus}>
+<main class="content wide list-region" class:crew-reading={!!readerName} bind:this={mainEl} in:fade={{ duration: fadeDuration }} onkeydown={(e) => listKeys(e, onHelp)} onfocusin={trackLandedFocus}>
   {#if selectSection}
     <nav class="sections" aria-label={tr("mini.lines_sections")}>
       <button type="button" class="section-btn" bind:this={depotsBtn} aria-current={section === "depots" ? "true" : undefined} onclick={() => pickSection("depots")}>
@@ -206,7 +242,8 @@
     </nav>
   {/if}
   {#if section === "crew"}
-    <CrewView roster={crew?.roster} loading={crew?.loading ?? false} stale={crew?.issue === "offline"} error={!!crew?.issue} {now} {tr} {timers} {showTimers} focusMember={crewFocus} onFocusRestored={onCrewFocused} />
+    <CrewView roster={crew?.roster} loading={crew?.loading ?? false} stale={crew?.issue === "offline"} error={!!crew?.issue} {now} {lang} {tr} {timers} {showTimers} focusMember={crewFocus} onFocusRestored={onCrewFocused}
+      reader={lineReader} {onCloseReader} />
   {:else if section === "timers" && timers}
     <TimersView {timers} {now} {lang} {tr} />
   {:else if !home}
@@ -408,11 +445,15 @@
 
   .section-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 
+  /* A phone reader is full screen: its Back to Crew replaces the switch. */
+  .crew-reading .sections { display: none; }
+
   @media (min-width: 821px) {
     .sections {
       grid-template-columns: repeat(3, max-content);
       align-self: flex-start;
     }
+    .crew-reading .sections { display: grid; }
   }
 
   .quota-strip {

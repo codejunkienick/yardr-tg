@@ -1,7 +1,8 @@
 <script lang="ts">
   import { tick } from "svelte";
   import { type CrewMember, type CrewRoster, crewPhase, formatDuration, type Translate } from "./api";
-  import type { TimersActivity } from "./linesActivity.svelte";
+  import CrewTerminal from "./CrewTerminal.svelte";
+  import type { LineReader, TimersActivity } from "./linesActivity.svelte";
   import { countFor, countText, remainingText, timerSummary, timerTarget } from "./timerFormat";
 
   interface Props {
@@ -12,6 +13,7 @@
     /** No roster could be read; the status banner explains why. */
     error: boolean;
     now: number;
+    lang?: string;
     tr: Translate;
     timers?: TimersActivity;
     /** Count taps filter Timers by member; a preview opens that timer. */
@@ -19,9 +21,12 @@
     /** Member whose count regains focus after Back from Timers. */
     focusMember?: string;
     onFocusRestored?: () => void;
+    /** Read-only line terminal; absent, rows offer no Terminal peek. */
+    reader?: LineReader;
+    onCloseReader?: () => void;
   }
 
-  let { roster, loading, stale, error, now, tr, timers, showTimers, focusMember = "", onFocusRestored }: Props = $props();
+  let { roster, loading, stale, error, now, lang = "en", tr, timers, showTimers, focusMember = "", onFocusRestored, reader, onCloseReader }: Props = $props();
   let layoutEl = $state<HTMLElement>();
   const timerList = $derived(timers?.list);
   const timersStale = $derived(timers?.issue === "offline");
@@ -37,6 +42,9 @@
     });
   });
   const members = $derived(roster?.members ?? []);
+  const reading = $derived(reader?.name ?? "");
+  // The reader shows the open member's own row, never a neighbour's.
+  const readerMember = $derived(reading ? members.find((m) => m.name === reading) : undefined);
   const live = $derived(members.filter((m) => m.state === "running").length);
 
   function since(at: string | undefined): number | undefined {
@@ -49,6 +57,17 @@
     return m.model_source === "live" ? m.model : tr("mini.crew_model_configured", { model: m.model });
   }
 
+  function readerDetail(m: CrewMember | undefined): string {
+    if (!m) return "";
+    const parts = [modelText(m)];
+    if (m.state === "running") {
+      if (m.context_pct !== undefined) parts.push(tr("mini.crew_context", { pct: Math.round(m.context_pct) }));
+      const up = formatDuration(since(m.started_at), tr);
+      if (up) parts.push(tr("mini.crew_uptime", { age: up }));
+    }
+    return parts.join(" · ");
+  }
+
   function sampled(at: string | undefined): string {
     const age = since(at);
     if (age === undefined) return "";
@@ -56,7 +75,7 @@
   }
 </script>
 
-<div class="crew-layout" bind:this={layoutEl}>
+<div class="crew-layout" class:reading bind:this={layoutEl}>
   <div class="crew-main">
   {#if !roster}
     {#if loading || !error}
@@ -65,7 +84,7 @@
   {:else}
     <section class="crew-card" aria-labelledby="crew-title">
       <header class="crew-head">
-        <h2 id="crew-title">{tr("mini.crew")}</h2>
+        <h2 id="crew-title" tabindex="-1">{tr("mini.crew")}</h2>
         <span class="crew-count">{members.length}</span>
         {#if stale}<span class="crew-stale">{tr("mini.crew_stale")}</span>{/if}
         <span class="crew-live">{tr("mini.crew_live", { count: live })}</span>
@@ -84,7 +103,7 @@
             {@const phase = crewPhase(m)}
             {@const uptime = m.state === "running" ? formatDuration(since(m.started_at), tr) : ""}
             {@const count = countFor(timerList, timersStale, m.name)}
-            <li class="crew-row" data-crew={m.name} tabindex="-1">
+            <li class="crew-row" class:selected={reading === m.name} data-crew={m.name} tabindex="-1">
               <div class="crew-line">
                 <span class="crew-name">{m.name}</span>
                 <span class="crew-phase {phase.tone}"><i aria-hidden="true">{phase.glyph}</i>{tr(phase.key)}</span>
@@ -117,6 +136,14 @@
               {#if m.state === "running" && m.context_pct !== undefined && m.context_at}
                 <div class="crew-sample">{sampled(m.context_at)}</div>
               {/if}
+              {#if reader && m.state === "running" && m.line_key}
+                {@const key = m.line_key}
+                <button type="button" class="crew-peek" data-crew-peek={m.name} aria-controls={reading === m.name ? "crew-reader" : undefined}
+                  aria-current={reading === m.name ? "true" : undefined} aria-label={tr("mini.crew_peek_open", { name: m.name })}
+                  onclick={() => reader.open(m.name, key)}>
+                  <span aria-hidden="true">&gt;_</span>{tr("mini.peek_terminal")}
+                </button>
+              {/if}
             </li>
           {/each}
         </ul>
@@ -124,7 +151,9 @@
     </section>
   {/if}
   </div>
-  {#if timers}
+  {#if reader && reading}
+    <CrewTerminal {reader} member={readerMember} detail={readerDetail(readerMember)} {lang} {tr} onClose={() => onCloseReader?.()} />
+  {:else if timers}
     <section class="crew-card next-timers" aria-labelledby="next-timers-title">
       <header class="crew-head">
         <h2 id="next-timers-title">{tr("mini.timers_next")}</h2>
@@ -237,6 +266,13 @@
     overflow-wrap: anywhere;
   }
 
+  /* Phone: the reader replaces the list. From 821 px it takes the Next timers slot. */
+  .crew-layout.reading > .crew-main { display: none; }
+
+  @media (min-width: 821px) {
+    .crew-layout.reading > .crew-main { display: block; }
+  }
+
   .crew-head {
     display: flex;
     flex-wrap: wrap;
@@ -251,6 +287,8 @@
     font-size: 15px;
     font-weight: 650;
   }
+
+  .crew-head h2:focus { outline: none; }
 
   .crew-count {
     font-family: var(--mono);
@@ -301,6 +339,27 @@
   }
 
   .crew-row + .crew-row { border-top: 1px solid var(--border-dim); }
+  .crew-row.selected { background: var(--selected); box-shadow: inset 3px 0 0 var(--accent); }
+
+  .crew-peek {
+    align-self: flex-end;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 44px;
+    margin: -6px -8px -8px 0;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--accent);
+    font: 600 12.5px var(--sans);
+    cursor: pointer;
+  }
+
+  .crew-peek span { font-family: var(--mono); font-size: 11.5px; }
+  .crew-peek[aria-current="true"] { background: var(--surface-active); }
+  .crew-peek:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 
   .crew-line {
     display: flex;

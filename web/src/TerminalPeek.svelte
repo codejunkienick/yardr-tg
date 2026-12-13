@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  // Worker terminal of a parcel's current stop. Only this wrapper holds the
+  // two-tap Interrupt; the output itself is the shared read-only screen.
   import { RequestError, type Screen, type Translate } from "./api";
+  import TerminalScreen from "./TerminalScreen.svelte";
 
   const pollIntervalMs = 3000;
-  const nearBottomPx = 24;
 
   let { bead, tr, loadScreen, interruptSession, onToggle }: {
     bead: string;
@@ -19,7 +20,6 @@
   let loading = $state(false);
   let failed = $state(false);
   let screen = $state<Screen>();
-  let screenEl = $state<HTMLPreElement>();
   let confirmInterrupt = $state(false);
   let interrupting = $state(false);
   let interruptStatus = $state("");
@@ -66,17 +66,8 @@
     try {
       const result = await loadScreen(bead, current.signal);
       if (current.signal.aborted) return;
-      const wasNearBottom =
-        !screenEl ||
-        screenEl.scrollHeight - screenEl.scrollTop - screenEl.clientHeight <= nearBottomPx;
       failed = false;
       screen = result;
-      if (wasNearBottom) {
-        await tick();
-        if (!current.signal.aborted && screenEl) {
-          screenEl.scrollTop = screenEl.scrollHeight;
-        }
-      }
     } catch (err) {
       if (current.signal.aborted) return;
       if (err instanceof RequestError && err.status === 404) {
@@ -188,7 +179,7 @@
       {:else if failed}
         <div class="peek-status">{tr("mini.unavailable")}</div>
       {:else if screen}
-        <pre class="peek-screen" bind:this={screenEl}>{screen.lines}</pre>
+        <TerminalScreen lines={screen.lines} label={tr("mini.peek_terminal")} />
       {/if}
     </div>
   {/if}
@@ -307,17 +298,5 @@
   .peek-status {
     font-size: 11.5px;
     color: var(--text-2);
-  }
-
-  .peek-screen {
-    margin: 0;
-    font-family: var(--mono);
-    font-size: 10.5px;
-    line-height: 1.42;
-    color: var(--text-2);
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    overflow: auto;
-    max-height: 220px;
   }
 </style>

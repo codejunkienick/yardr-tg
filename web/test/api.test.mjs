@@ -28,6 +28,7 @@ describe("miniAPI body reads", () => {
   let visibleParcels;
   let parcelStatus;
   let parseCrewRoster;
+  let parseCrewScreen;
 
   function isStatusZero(err) {
     return err instanceof RequestError && err.status === 0;
@@ -52,6 +53,7 @@ describe("miniAPI body reads", () => {
       visibleParcels,
       parcelStatus,
       parseCrewRoster,
+      parseCrewScreen,
     } = await vite.ssrLoadModule("/src/api.ts"));
   });
 
@@ -306,6 +308,45 @@ describe("miniAPI body reads", () => {
     assert.equal(st({ parked_move: true }).kind, "parked");
     assert.deepEqual(st({}), { kind: "idle", reason: "mini.waiting" });
   });
+  test("crewScreen is one paired GET by the encoded roster key and fails closed on its answer", async () => {
+    const calls = [];
+    let body = { line_key: "a/b", lines: "ok", hidden: false, extra: 1 };
+    globalThis.fetch = async (url, init) => {
+      calls.push([
+        String(url),
+        init.method ?? "GET",
+        new Headers(init.headers).get("X-Telegram-Init-Data"),
+      ]);
+      return { ok: true, status: 200, json: async () => body };
+    };
+    const api = miniAPI("init");
+    const signal = new AbortController().signal;
+    assert.deepEqual(await api.crewScreen("a/b", signal), {
+      line_key: "a/b",
+      lines: "ok",
+      hidden: false,
+    });
+    assert.deepEqual(calls, [["/mini/api/crew/a%2Fb/screen", "GET", "init"]]);
+    await assert.rejects(
+      api.crewScreen("", signal),
+      (e) => e instanceof RequestError && e.status === 404,
+    );
+    assert.equal(calls.length, 1, "no read without a key");
+    body = { line_key: "k", lines: "x", hidden: true };
+    await assert.rejects(api.crewScreen("k", signal), isStatusZero);
+    for (const bad of [
+      null,
+      { line_key: "k", lines: 1, hidden: false },
+      { line_key: "k", lines: "" },
+      { lines: "", hidden: false },
+    ])
+      assert.throws(() => parseCrewScreen(bad));
+    assert.deepEqual(
+      parseCrewScreen({ line_key: "k", lines: "", hidden: true }),
+      { line_key: "k", lines: "", hidden: true },
+    );
+  });
+
   test("parseCrewRoster fails closed on the envelope and drops bad or prior-session fields", () => {
     for (const bad of [
       null,

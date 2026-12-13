@@ -163,7 +163,8 @@
     {:else if s.tab === "lines" && !s.detailID}
       <LinesView home={s.home} now={s.now} lang={s.lang} {tr} openDetail={s.selectParcel} onHelp={() => { helpOpen = true; }} fadeDuration={viewFade.duration} error={!!s.homeIssue}
         bind:expanded={s.linesBacklog} bind:landings={s.linesLandings} bind:quotaManual={s.linesQuota} focusID={s.parcelFocusID} onFocusRestored={() => { s.parcelFocusID = ""; }}
-        section={s.linesSection} selectSection={s.selectLinesSection} crew={s.crew} timers={s.timers} showTimers={s.showTimers} crewFocus={s.crewFocus} onCrewFocused={() => (s.crewFocus = "")} bind:depotsScroll={s.linesDepotsScroll} />
+        section={s.linesSection} selectSection={s.selectLinesSection} crew={s.crew} timers={s.timers} showTimers={s.showTimers} crewFocus={s.crewFocus} onCrewFocused={() => (s.crewFocus = "")} bind:depotsScroll={s.linesDepotsScroll}
+        lineReader={s.lineReader} onCloseReader={s.closeLineReader} {wide} />
     {:else}
       <main class="stage" class:split>
         {#if s.tab === "parcels" && (split || !s.detailID)}

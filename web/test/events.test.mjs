@@ -66,6 +66,7 @@ function createMiniFetch({
   onInbox,
   crew,
   timers,
+  crewScreen,
   onEvents = (init) => sseResponse(init.signal),
 } = {}) {
   return async (url, init = {}) => {
@@ -121,6 +122,10 @@ function createMiniFetch({
     }
     if (timers && path.endsWith("/timers")) {
       return timers(init);
+    }
+    const screen = path.match(/\/crew\/([^/]+)\/screen$/);
+    if (crewScreen && screen) {
+      return crewScreen(decodeURIComponent(screen[1]), init);
     }
     throw new Error(`unexpected request: ${path}`);
   };
@@ -967,10 +972,7 @@ describe("MiniState SSE catch-up", () => {
       assert.equal(state.linesSection, "timers");
       assert.equal(timerCalls, 1, "section change reuses the shown read");
       // t1 comes due: exactly one revalidation, answered with the roll-over.
-      items = [
-        row("t1", "secretary", at(2 * day)),
-        ...items.slice(1),
-      ];
+      items = [row("t1", "secretary", at(2 * day)), ...items.slice(1)];
       await waitFor(() => timerCalls === 2, 3_000);
       await sleep(1_600);
       assert.equal(timerCalls, 2, "one expiry refresh per (id, due)");
@@ -1002,6 +1004,143 @@ describe("MiniState SSE catch-up", () => {
         requests.filter((r) => !r.startsWith("GET ")),
         [],
       );
+    } finally {
+      stop();
+    }
+  });
+
+  test("signed roster → snapshot → Live → Pause → Back: one GET at a time, keyed by roster line, quiet when hidden, wiped on rotation and 403", async (t) => {
+    globalThis.document.hidden = false;
+    const start = Date.now();
+    const trace = [];
+    const requests = [];
+    let sse;
+    let secretaryKey = "k2";
+    let held;
+    const screens = { k1: "ym tail", k2: "sec tail", k3: "sec next" };
+    const member = (name, line_key, status = "working") => ({
+      name,
+      enabled: true,
+      state: "running",
+      status,
+      line_key,
+    });
+    const inner = createMiniFetch({
+      crew: () =>
+        jsonResponse({
+          members: [
+            member("yardmaster", "k1"),
+            member("secretary", secretaryKey, "blocked"),
+            { name: "archivist", enabled: true, state: "stopped" },
+          ],
+          limited: false,
+          partial: false,
+        }),
+      timers: () => jsonResponse({ items: [], limited: false, partial: false }),
+      crewScreen: async (key, init) => {
+        assert.equal(
+          new Headers(init.headers).get("X-Telegram-Init-Data"),
+          "user=1&hash=ok",
+        );
+        if (key === "k1" && !held)
+          await new Promise((res) => {
+            held = res;
+          });
+        if (key === "k3" && screens.k3 === "expire")
+          return jsonResponse({ error: "forbidden" }, 403);
+        return jsonResponse({
+          line_key: key,
+          lines: screens[key],
+          hidden: false,
+        });
+      },
+      onEvents: (init) =>
+        sseResponse(init.signal, (c) => {
+          sse = c;
+        }),
+    });
+    globalThis.fetch = (url, init = {}) => {
+      const r = `${init.method ?? "GET"} ${String(url).replace(/^.*\/api/, "")}`;
+      requests.push(r);
+      trace.push(`${String(Date.now() - start).padStart(5)}ms ${r}`);
+      return inner(url, init);
+    };
+    const screenReads = () =>
+      requests.filter((r) => r.endsWith("/screen")).length;
+    const state = new MiniState();
+    const stop = state.run();
+    const r = state.lineReader;
+    try {
+      await waitFor(() => Boolean(state.home && sse));
+      state.selectTab("lines");
+      state.selectLinesSection("crew");
+      await waitFor(() => state.crew.roster?.members.length === 3);
+      assert.equal(screenReads(), 0, "no read before an explicit tap");
+
+      // Rapid A → B while A is delayed: B's screen only.
+      r.open("yardmaster", "k1");
+      r.open("secretary", "k2");
+      await waitFor(() => r.screen?.lines === "sec tail");
+      held();
+      await sleep(30);
+      assert.equal(r.screen.lines, "sec tail");
+      assert.equal(r.name, "secretary");
+
+      // Live polls at the 3 s cadence; Pause stops it.
+      const before = screenReads();
+      r.setLive(true);
+      await waitFor(() => screenReads() === before + 2, 4_000);
+      r.setLive(false);
+      await sleep(3_200);
+      assert.equal(screenReads(), before + 2, "paused: no further reads");
+
+      // Hidden while Live: quiet; resume reads once.
+      r.setLive(true);
+      await waitFor(() => !r.loading);
+      const hiddenAt = screenReads();
+      setHidden(true);
+      await sleep(3_200);
+      assert.equal(screenReads(), hiddenAt, "hidden tab stays quiet");
+      setHidden(false);
+      await waitFor(() => screenReads() === hiddenAt + 1);
+
+      // The roster rotates secretary's session: output wiped, Live off.
+      secretaryKey = "k3";
+      sse.enqueue(encoder.encode(`data: {"seq":9,"kind":"crew_status"}\n\n`));
+      await waitFor(() => r.issue === "ended");
+      assert.deepEqual([r.screen, r.live, r.key], [undefined, false, ""]);
+
+      // Back closes the reader first, then leaves Crew.
+      state.goBack();
+      assert.deepEqual([state.linesSection, r.name], ["crew", ""]);
+      state.goBack();
+      assert.equal(state.linesSection, "depots");
+      const left = screenReads();
+      await sleep(100);
+
+      // Reopen the new session; a 403 expires the whole app.
+      state.selectLinesSection("crew");
+      await waitFor(() => !state.crew.loading && state.crew.roster);
+      screens.k3 = "expire";
+      r.open("secretary", "k3");
+      await waitFor(() => state.homeIssue === "expired");
+      assert.deepEqual(
+        [r.name, r.screen, state.crew.roster],
+        ["", undefined, undefined],
+      );
+      r.open("secretary", "k3");
+      await sleep(50);
+      assert.equal(screenReads(), left + 1, "nothing reads after expiry");
+      assert.deepEqual(
+        requests.filter((x) => !x.startsWith("GET ")),
+        [],
+        "no writes",
+      );
+      assert.deepEqual(
+        [...new Set(requests.filter((x) => x.includes("/crew/")))].sort(),
+        ["GET /crew/k1/screen", "GET /crew/k2/screen", "GET /crew/k3/screen"],
+      );
+      t.diagnostic(`trace:\n${trace.join("\n")}`);
     } finally {
       stop();
     }

@@ -215,6 +215,28 @@ export interface Screen {
   lines: string;
 }
 
+/** A crew line's terminal tail from GET /api/crew/{line_key}/screen. */
+export interface CrewScreen {
+  line_key: string;
+  lines: string;
+  /** Withheld for credential-like text; lines is then empty. */
+  hidden: boolean;
+}
+
+/** Checks a crew screen answer and fails closed on any other shape. */
+export function parseCrewScreen(raw: unknown): CrewScreen {
+  const r = raw as Partial<CrewScreen> | null;
+  if (
+    !r ||
+    typeof r.line_key !== "string" ||
+    typeof r.lines !== "string" ||
+    typeof r.hidden !== "boolean" ||
+    (r.hidden && r.lines !== "")
+  )
+    throw new Error("Invalid Mini App crew screen response");
+  return { line_key: r.line_key, lines: r.lines, hidden: r.hidden };
+}
+
 export interface MediaItem {
   hash: string;
   name: string;
@@ -981,6 +1003,17 @@ export function miniAPI(initData: string) {
     async timers(signal: AbortSignal): Promise<TimerList> {
       return request("/timers", { signal }, async (response) =>
         parseTimers(await response.json()),
+      );
+    },
+    async crewScreen(
+      lineKey: string,
+      signal: AbortSignal,
+    ): Promise<CrewScreen> {
+      if (!lineKey) throw new RequestError(404);
+      return request(
+        `/crew/${encodeURIComponent(lineKey)}/screen`,
+        { signal },
+        async (response) => parseCrewScreen(await response.json()),
       );
     },
     async media(

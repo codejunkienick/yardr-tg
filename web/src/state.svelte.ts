@@ -17,7 +17,11 @@ import {
   type SortMode,
   type Translate,
 } from "./api";
-import { CrewActivity, TimersActivity } from "./linesActivity.svelte";
+import {
+  CrewActivity,
+  LineReader,
+  TimersActivity,
+} from "./linesActivity.svelte";
 import { haptic, parseStartBead, webApp } from "./telegram";
 
 export type Tab = "parcels" | "lines";
@@ -207,12 +211,23 @@ export class MiniState {
   #homeStale = false;
   #stopped = false;
 
+  // One read-only crew line terminal, open only while Crew is on screen.
+  readonly lineReader = new LineReader({
+    load: (key, signal) => this.api.crewScreen(key, signal),
+    onExpired: () => {
+      this.#markExpired();
+      this.homeIssue = "expired";
+    },
+    onEnded: () => this.crew.signal(),
+  });
+
   readonly crew = new CrewActivity({
     load: (signal) => this.api.crew(signal),
     onExpired: () => {
       this.#markExpired();
       this.homeIssue = "expired";
     },
+    onData: (roster) => this.lineReader.sync(roster),
   });
 
   readonly timers = new TimersActivity({
@@ -368,6 +383,7 @@ export class MiniState {
       this.#stopped = true;
       this.crew.hide();
       this.timers.hide();
+      this.lineReader.close();
       document.removeEventListener("visibilitychange", onVisibility);
       launch.abort();
       this.#stopEvents();
@@ -412,6 +428,7 @@ export class MiniState {
       this.#clearRefreshTimers();
       this.crew.hide();
       this.timers.hide();
+      this.lineReader.pause();
       return;
     }
     this.now = Date.now();
@@ -432,10 +449,18 @@ export class MiniState {
 
   // Each Lines read runs only while its section is on screen; Crew also
   // needs the timers for its counts and preview. Anything else hides them.
+  // A hidden page pauses an open line terminal; leaving Crew closes it.
   #syncCrew() {
+    const shown = this.crewVisible && !this.#stopped && !this.#eventsExpired;
     const live = !this.#stopped && !this.#eventsExpired && !document.hidden;
-    if (this.crewVisible && live) this.crew.show();
-    else this.crew.hide();
+    if (!shown) this.lineReader.close();
+    if (shown && live) {
+      this.crew.show();
+      this.lineReader.resume();
+    } else {
+      this.crew.hide();
+      this.lineReader.pause();
+    }
     if ((this.crewVisible || this.timersVisible) && live) this.timers.show();
     else this.timers.hide();
   }
@@ -468,6 +493,7 @@ export class MiniState {
     this.#eventsExpired = true;
     this.crew.expire();
     this.timers.expire();
+    this.lineReader.expire();
     this.#stopEvents();
     this.#clearRefreshTimers();
     this.#inboxRequest?.abort();
@@ -721,7 +747,8 @@ export class MiniState {
       this.selectLinesSection(from === undefined ? "depots" : "crew");
       this.crewFocus = from ?? "";
     } else if (this.tab === "lines" && this.linesSection === "crew") {
-      this.selectLinesSection("depots");
+      if (this.lineReader.name) this.closeLineReader();
+      else this.selectLinesSection("depots");
     } else {
       this.tab = "parcels";
       this.#syncCrew();
@@ -764,6 +791,12 @@ export class MiniState {
     }
     this.tab = next;
     this.#syncCrew();
+    haptic?.selectionChanged();
+  };
+
+  closeLineReader = () => {
+    if (!this.lineReader.name) return;
+    this.lineReader.close();
     haptic?.selectionChanged();
   };
 

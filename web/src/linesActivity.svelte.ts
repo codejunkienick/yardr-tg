@@ -1,4 +1,9 @@
-import { type CrewRoster, RequestError, type TimerList } from "./api";
+import {
+  type CrewRoster,
+  type CrewScreen,
+  RequestError,
+  type TimerList,
+} from "./api";
 
 export type LinesIssue = "expired" | "offline";
 
@@ -199,5 +204,189 @@ export class TimersActivity extends ReadActivity<TimerList> {
     super.expire();
     this.#asked.clear();
     this.open = "";
+  }
+}
+
+/** ended: the line's session is gone or changed; unavailable: nothing could be read. */
+export type LineIssue = "ended" | "unavailable";
+
+export interface LineReaderOptions {
+  load: (lineKey: string, signal: AbortSignal) => Promise<CrewScreen>;
+  /** initData was refused: the owner stops every other read too. */
+  onExpired: () => void;
+  /** The line answered 404: the roster is worth reading again. */
+  onEnded?: () => void;
+  pollMs?: number;
+}
+
+/**
+ * Read-only reader of one crew line's terminal, bound to the roster's line
+ * key for one session generation. Opening reads one snapshot; Live polls
+ * every pollMs while open and the page is visible, one request at a time.
+ * Anything that changes the session (another member, close, a new roster
+ * key, 404, a mismatched answer, expiry) aborts the read, turns Live off and
+ * wipes the output, and a late answer for an older read is dropped. It has
+ * no write path.
+ */
+export class LineReader {
+  /** Roster name of the open member; "" when closed. */
+  name = $state("");
+  /** Line key being read; "" once its session ended. */
+  key = $state("");
+  /** The key whose session ended; it is never read again. */
+  endedKey = $state("");
+  screen = $state<CrewScreen>();
+  capturedAt = $state<number>();
+  /** Last failed read, kept beside an older screen. */
+  failedAt = $state<number>();
+  issue = $state<LineIssue>();
+  live = $state(false);
+  loading = $state(false);
+
+  readonly #o: Required<LineReaderOptions>;
+  #visible = true;
+  #expired = false;
+  #seq = 0;
+  #request: AbortController | undefined;
+  #timer: ReturnType<typeof setTimeout> | undefined;
+  /** A read was cut by hiding; resume takes it again. */
+  #cut = false;
+
+  constructor(o: LineReaderOptions) {
+    this.#o = { pollMs: 3_000, onEnded: () => {}, ...o };
+  }
+
+  /** Opens name's line by its roster key; the same open line is kept as is. */
+  open(name: string, key: string) {
+    if (this.#expired || !name || !key) return;
+    if (name === this.name && (key === this.key || key === this.endedKey))
+      return;
+    this.#stop();
+    this.#wipe();
+    this.name = name;
+    this.key = key;
+    this.endedKey = "";
+    if (this.#visible) void this.#read();
+    else this.#cut = true;
+  }
+
+  close() {
+    this.#stop();
+    this.#wipe();
+    this.name = "";
+    this.key = "";
+    this.endedKey = "";
+  }
+
+  refresh = () => {
+    if (!this.#request) void this.#read();
+  };
+
+  setLive(on: boolean) {
+    if (!this.key || this.#expired) return;
+    this.live = on;
+    if (!on) {
+      clearTimeout(this.#timer);
+      this.#timer = undefined;
+    } else if (!this.#request) void this.#read();
+  }
+
+  /** The page was hidden: no read or timer survives; Live is kept. */
+  pause() {
+    this.#visible = false;
+    if (this.#request) this.#cut = true;
+    this.#stop();
+  }
+
+  resume() {
+    if (this.#visible) return;
+    this.#visible = true;
+    if (this.live || this.#cut) void this.#read();
+    this.#cut = false;
+  }
+
+  /** A fresh roster: a vanished member or a new line key ends the read. */
+  sync(roster: CrewRoster) {
+    if (!this.key) return;
+    const m = roster.members.find((m) => m.name === this.name);
+    if (m?.line_key !== this.key) this.#end();
+  }
+
+  expire() {
+    this.#expired = true;
+    this.close();
+  }
+
+  #stop() {
+    this.#seq++;
+    this.#request?.abort();
+    this.#request = undefined;
+    clearTimeout(this.#timer);
+    this.#timer = undefined;
+    this.loading = false;
+  }
+
+  #wipe() {
+    this.live = false;
+    this.screen = undefined;
+    this.capturedAt = undefined;
+    this.failedAt = undefined;
+    this.issue = undefined;
+    this.#cut = false;
+  }
+
+  #end() {
+    this.#stop();
+    this.#wipe();
+    this.endedKey = this.key;
+    this.key = "";
+    this.issue = "ended";
+  }
+
+  async #read() {
+    if (this.#expired || !this.key || !this.#visible || this.#request) return;
+    clearTimeout(this.#timer);
+    this.#timer = undefined;
+    const seq = ++this.#seq;
+    const key = this.key;
+    const request = new AbortController();
+    this.#request = request;
+    this.loading = true;
+    try {
+      const screen = await this.#o.load(key, request.signal);
+      if (seq !== this.#seq || key !== this.key) return;
+      if (screen.line_key !== key) {
+        this.#stop();
+        this.#wipe();
+        this.issue = "unavailable";
+        this.failedAt = Date.now();
+        return;
+      }
+      this.screen = screen;
+      this.capturedAt = Date.now();
+      this.failedAt = undefined;
+      this.issue = undefined;
+    } catch (err) {
+      if (seq !== this.#seq || key !== this.key) return;
+      if (err instanceof RequestError && err.expired) {
+        this.expire();
+        this.#o.onExpired();
+        return;
+      }
+      if (err instanceof RequestError && err.status === 404) {
+        this.#end();
+        this.#o.onEnded();
+        return;
+      }
+      this.failedAt = Date.now();
+      if (!this.screen) this.issue = "unavailable";
+    } finally {
+      if (seq === this.#seq) {
+        this.#request = undefined;
+        this.loading = false;
+        if (this.live && this.#visible && this.key)
+          this.#timer = setTimeout(() => void this.#read(), this.#o.pollMs);
+      }
+    }
   }
 }

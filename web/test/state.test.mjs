@@ -1251,6 +1251,239 @@ describe("mini back stack and toasts", () => {
     assert.equal(calls.length, 4, "expired stays closed");
   });
 
+  test("LineReader: one read at a time, drops superseded lines, polls only live and visible, wipes on change and expiry", async () => {
+    const { LineReader } = await vite.ssrLoadModule(
+      "/src/linesActivity.svelte.ts",
+    );
+    const { RequestError } = await vite.ssrLoadModule("/src/api.ts");
+    const calls = [];
+    let expired = 0;
+    let ended = 0;
+    const r = new LineReader({
+      pollMs: 40,
+      onExpired: () => expired++,
+      onEnded: () => ended++,
+      load: (key, signal) =>
+        new Promise((res, rej) => {
+          const call = {
+            key,
+            aborted: false,
+            ok: (lines, k = key) => res({ line_key: k, lines, hidden: false }),
+            rej,
+          };
+          signal.addEventListener("abort", () => {
+            call.aborted = true;
+          });
+          calls.push(call);
+        }),
+    });
+    const settle = () => new Promise((res) => setTimeout(res, 5));
+    const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+    const roster = (...members) => ({
+      members,
+      limited: false,
+      partial: false,
+    });
+
+    // A → B while A is delayed: A is aborted and its late answer dropped.
+    r.open("a", "ka");
+    r.open("a", "ka");
+    assert.equal(calls.length, 1, "same line: one snapshot");
+    r.open("b", "kb");
+    assert.ok(calls[0].aborted);
+    calls[0].ok("secret of a");
+    calls[1].ok("b1");
+    await settle();
+    assert.equal(r.screen.lines, "b1");
+    assert.ok(r.capturedAt);
+    await wait(60);
+    assert.equal(calls.length, 2, "paused: no polling");
+
+    // Live: one request at a time, at pollMs, only while visible.
+    r.setLive(true);
+    assert.equal(calls.length, 3);
+    r.refresh();
+    assert.equal(calls.length, 3, "refresh waits for the read in flight");
+    calls[2].ok("b2");
+    await wait(60);
+    assert.equal(calls.length, 4, "next poll after pollMs");
+    r.pause();
+    assert.ok(calls[3].aborted, "hide aborts");
+    await wait(60);
+    assert.equal(calls.length, 4, "hidden stays quiet");
+    r.resume();
+    assert.equal(calls.length, 5, "resume reads again while Live");
+    calls[4].rej(new RequestError(503));
+    await settle();
+    assert.equal(
+      r.screen.lines,
+      "b2",
+      "transient failure keeps the last screen",
+    );
+    assert.ok(r.failedAt && !r.issue);
+    r.setLive(false);
+    await wait(60);
+    assert.equal(calls.length, 5, "Pause stops polling");
+
+    // A new generation ends the read: wiped, Live off, retry refused.
+    r.setLive(true);
+    calls[5].ok("b3");
+    await settle();
+    r.sync(roster({ name: "b", line_key: "kb2" }));
+    assert.deepEqual(
+      [r.name, r.key, r.issue, r.live, r.screen],
+      ["b", "", "ended", false, undefined],
+    );
+    r.refresh();
+    r.setLive(true);
+    await wait(60);
+    assert.equal(
+      calls.length,
+      6,
+      "no read against the new generation without an explicit open",
+    );
+
+    // 404 and a mismatched answer wipe; a vanished member never moves to a neighbour.
+    r.open("b", "kb2");
+    calls[6].rej(new RequestError(404));
+    await settle();
+    assert.deepEqual(
+      [r.name, r.key, r.issue, r.screen, ended],
+      ["b", "", "ended", undefined, 1],
+    );
+    r.open("b", "kb2");
+    assert.equal(calls.length, 7, "an ended key is never read again");
+    r.open("c", "kc");
+    calls[7].ok("not c", "kx");
+    await settle();
+    assert.deepEqual(
+      [r.key, r.issue, r.screen, r.live],
+      ["kc", "unavailable", undefined, false],
+    );
+    r.refresh();
+    calls[8].ok("c1");
+    await settle();
+    r.sync(roster({ name: "d", line_key: "kd" }));
+    assert.deepEqual([r.name, r.issue, r.screen], ["c", "ended", undefined]);
+
+    // Close twice, then 403 expires for good.
+    r.close();
+    r.close();
+    assert.deepEqual([r.name, r.key, r.screen], ["", "", undefined]);
+    r.open("d", "kd");
+    calls[9].rej(new RequestError(403));
+    await settle();
+    assert.equal(expired, 1);
+    assert.deepEqual([r.name, r.screen], ["", undefined]);
+    r.open("d", "kd");
+    assert.equal(calls.length, 10, "expired stays closed");
+  });
+
+  test("crew rows peek only live keyed lines; the reader is text-only, read-only and renders each state apart", async () => {
+    const { render } = await vite.ssrLoadModule("svelte/server");
+    const { default: CrewView } = await vite.ssrLoadModule(
+      "/src/CrewView.svelte",
+    );
+    const run = (name, status, line_key) => ({
+      name,
+      enabled: true,
+      state: "running",
+      status,
+      line_key,
+      model: "opus",
+      model_source: "live",
+      context_pct: 64,
+    });
+    const roster = {
+      members: [
+        run("ym", "working", "k1"),
+        run("sec", "blocked", "k2"),
+        run("nokey", "idle"),
+        { name: "arch", enabled: true, state: "stopped" },
+      ],
+      limited: false,
+      partial: false,
+    };
+    const tr = (k, v) => (v ? `${k}${JSON.stringify(v)}` : k);
+    const html = (reader) =>
+      render(CrewView, {
+        props: {
+          roster,
+          loading: false,
+          stale: false,
+          error: false,
+          now: Date.now(),
+          lang: "en",
+          tr,
+          reader,
+        },
+      }).body;
+    const reader = (o) => ({
+      name: "",
+      key: "",
+      live: false,
+      loading: false,
+      open() {},
+      refresh() {},
+      setLive() {},
+      ...o,
+    });
+    const peeks = (body) =>
+      [...body.matchAll(/data-crew-peek="([^"]+)"/g)].map((m) => m[1]);
+    assert.deepEqual(peeks(html(reader())), ["ym", "sec"]);
+    assert.deepEqual(peeks(html(undefined)), [], "no reader, no peek");
+    const at = Date.parse("2026-12-13T09:00:09Z");
+    const screen = (lines, hidden = false) => ({
+      line_key: "k2",
+      lines,
+      hidden,
+    });
+    const open = (o) => html(reader({ name: "sec", key: "k2", ...o }));
+    const cases = [
+      [
+        { screen: screen("<b>x</b>"), capturedAt: at, live: true },
+        /&lt;b>x&lt;\/b>[\s\S]*crew_peek_pause/,
+      ],
+      [{ screen: screen("", true), capturedAt: at }, /crew_peek_withheld/],
+      [{ screen: screen("  \n") }, /crew_peek_blank/],
+      [
+        { screen: screen("old"), capturedAt: at, failedAt: at + 3000 },
+        /crew_peek_stale[\s\S]*crew_peek_retry[\s\S]*>old</,
+      ],
+      [
+        { issue: "unavailable", failedAt: at },
+        /crew_peek_unavailable[\s\S]*crew_peek_retry/,
+      ],
+      [
+        { issue: "ended", key: "" },
+        /crew_peek_ended[\s\S]*crew_peek_open_current/,
+      ],
+      [{}, /mini\.loading/],
+    ];
+    for (const [o, want] of cases) {
+      const body = open(o);
+      assert.match(body, want);
+      assert.match(body, /class="crew-row[^"]* selected" data-crew="sec"/);
+      assert.match(body, /who-sub[^>]*>opus · mini\.crew_context\{"pct":64\}/);
+      for (const forbidden of [
+        /interrupt/i,
+        /<a\b/,
+        /<input/,
+        /<textarea/,
+        /contenteditable/,
+        /method=/,
+      ])
+        assert.doesNotMatch(body, forbidden);
+    }
+    const gone = html(reader({ name: "left", issue: "ended" }));
+    assert.match(gone, /crew_no_session/);
+    assert.doesNotMatch(
+      gone,
+      /crew-row[^"]* selected|crew_peek_open_current/,
+      "never a neighbour",
+    );
+  });
+
   test("CrewView words, missing versus measured context, bounded bars and empty/partial states", async () => {
     const { render } = await vite.ssrLoadModule("svelte/server");
     const { default: CrewView } = await vite.ssrLoadModule(
@@ -1509,18 +1742,21 @@ describe("mini back stack and toasts", () => {
       limited: false,
       partial: false,
     };
-    const body = render(CrewView, {
-      props: {
-        roster,
-        loading: false,
-        stale: false,
-        error: false,
-        now: 0,
-        tr: trk,
-        timers: a,
-        showTimers() {},
-      },
-    }).body;
+    const view = (reader) =>
+      render(CrewView, {
+        props: {
+          roster,
+          loading: false,
+          stale: false,
+          error: false,
+          now: 0,
+          tr: trk,
+          timers: a,
+          showTimers() {},
+          reader,
+        },
+      }).body;
+    const body = view();
     const row = (n) =>
       body.match(new RegExp(`data-crew="${n}"[\\s\\S]*?</li>`))[0];
     assert.match(
@@ -1538,5 +1774,19 @@ describe("mini back stack and toasts", () => {
       3,
       "next three only",
     );
+    // An open terminal takes the Next timers slot; closed, the slot returns.
+    const reader = (name) => ({
+      name,
+      key: name && "k",
+      live: false,
+      loading: false,
+    });
+    const reading = view(reader("x"));
+    assert.match(reading, /id="crew-reader"/);
+    assert.doesNotMatch(reading, /next-timers|next-row/);
+    assert.match(reading, /timers_count\{"count":3\}/, "counts stay on rows");
+    const closed = view(reader(""));
+    assert.doesNotMatch(closed, /id="crew-reader"/);
+    assert.equal((closed.match(/class="next-row[ "]/g) ?? []).length, 3);
   });
 });
