@@ -250,7 +250,6 @@ export type InboxKind =
 export type InboxOrigin = "internal" | "external";
 export type InboxSection = "mail" | "notifications" | "asks" | "hooks";
 export type InboxFilter = "all" | "internal" | "external";
-export type InboxMode = "simple" | "detailed";
 export type InboxHookStatus = "accepted" | "refused" | "blocked" | "unknown";
 
 export interface InboxHookSource {

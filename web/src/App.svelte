@@ -127,7 +127,6 @@
         filtered={s.inboxFiltered}
         counts={s.inboxCounts}
         filter={s.inboxFilter}
-        mode={s.inboxMode}
         selectedKey={s.inboxSelectedKey}
         selectedItem={s.inboxSelectedItem}
         sourcesOpen={s.inboxSourcesOpen}
@@ -150,7 +149,6 @@
         onFocusRestored={() => { s.inboxFocusKey = ""; }}
         onSourcesFocusRestored={() => { s.returnFocusSourcesBtn = false; }}
         selectFilter={s.selectInboxFilter}
-        selectMode={s.selectInboxMode}
         selectItem={s.selectInboxItem}
         closeItem={s.closeInboxItem}
         openSources={s.openInboxSources}

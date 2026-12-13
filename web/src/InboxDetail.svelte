@@ -4,7 +4,6 @@
     type InboxDelivery,
     type InboxHookSource,
     type InboxItem,
-    type InboxMode,
     inboxAlertStateLabel,
     inboxCheckStateLabel,
     inboxSourceDisplayName,
@@ -17,7 +16,6 @@
   interface Props {
     item?: InboxItem;
     sources?: InboxHookSource[];
-    mode: InboxMode;
     wide: boolean;
     now: number;
     lang: string;
@@ -26,7 +24,6 @@
     openingAsk: boolean;
     openingCardID: string;
     tr: Translate;
-    selectMode: (mode: InboxMode) => void;
     onBack: () => void;
     openAskFor: (beadID: string, cardID: string) => void;
   }
@@ -34,7 +31,6 @@
   let {
     item,
     sources = [],
-    mode,
     wide,
     now,
     lang,
@@ -43,7 +39,6 @@
     openingAsk,
     openingCardID,
     tr,
-    selectMode,
     onBack,
     openAskFor,
   }: Props = $props();
@@ -81,19 +76,6 @@
     if (it.sender) return it.sender;
     if (isExternalInboxItem(it)) return tr("mini.inbox_unknown_sender");
     return kindLabel(it.kind);
-  }
-
-  function timeClock(iso: string, locale: string): string {
-    const ms = Date.parse(iso);
-    if (Number.isNaN(ms)) return "";
-    try {
-      return new Intl.DateTimeFormat(locale || "en", {
-        hour: "2-digit",
-        minute: "2-digit",
-      }).format(new Date(ms));
-    } catch {
-      return "";
-    }
   }
 
   function reviewStateLabel(state?: string): string {
@@ -139,9 +121,7 @@
   }
 
   function deliveryTimestamp(d: InboxDelivery): string {
-    return mode === "detailed"
-      ? formatTimestamp(d.at, lang, true)
-      : timeClock(d.at, lang);
+    return formatTimestamp(d.at, lang, true);
   }
 
   function formatTimestamp(iso: string, locale: string, detailed: boolean): string {
@@ -206,14 +186,6 @@
   <div class="panel-head">
     {#if wide}
       <h2 class="panel-heading">{tr("mini.inbox_details")}</h2>
-      <fieldset class="seg mode-seg" aria-label={tr("mini.inbox_mode_label")}>
-        <button type="button" aria-pressed={mode === "simple"} onclick={() => selectMode("simple")}>
-          {tr("mini.inbox_mode_simple")}
-        </button>
-        <button type="button" aria-pressed={mode === "detailed"} onclick={() => selectMode("detailed")}>
-          {tr("mini.inbox_mode_detailed")}
-        </button>
-      </fieldset>
     {:else}
       <button type="button" class="back-btn" onclick={onBack} aria-label={tr("mini.inbox_title")}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
@@ -395,7 +367,6 @@
           <p class="body muted">{tr("mini.inbox_hidden_content")}</p>
         {/if}
 
-        {#if mode === "detailed"}
           <dl class="data">
             <div class="pair">
               <dt>{tr("mini.inbox_meta_origin")}</dt>
@@ -457,8 +428,7 @@
                 <dd>{tr("mini.inbox_delivery_chat")}</dd>
               </div>
             {/if}
-          </dl>
-        {/if}
+        </dl>
 
         {#if isHook}
           <div class="guard">
@@ -497,18 +467,6 @@
     {/if}
   </div>
 
-  {#if !wide}
-    <div class="disclose">
-      <fieldset class="seg" aria-label={tr("mini.inbox_mode_label")}>
-        <button type="button" aria-pressed={mode === "simple"} onclick={() => selectMode("simple")}>
-          {tr("mini.inbox_mode_simple")}
-        </button>
-        <button type="button" aria-pressed={mode === "detailed"} onclick={() => selectMode("detailed")}>
-          {tr("mini.inbox_mode_detailed")}
-        </button>
-      </fieldset>
-    </div>
-  {/if}
 </section>
 
 <style>
@@ -1004,54 +962,6 @@
   .next-btn:disabled {
     opacity: 0.5;
     cursor: default;
-  }
-
-  .seg {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-    margin: 0;
-    padding: 3px;
-    border: 0;
-    border-radius: 12px;
-    background: var(--surface);
-  }
-
-  .seg button {
-    flex: 1;
-    min-width: 44px;
-    min-height: 44px;
-    padding: 6px 12px;
-    border: 0;
-    border-radius: 9px;
-    background: transparent;
-    color: var(--muted);
-    font: 580 13px var(--sans);
-    white-space: nowrap;
-    cursor: pointer;
-  }
-
-  .seg button[aria-pressed="true"] {
-    background: var(--bg);
-    color: var(--text);
-    font-weight: 650;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
-  }
-
-  .mode-seg {
-    min-width: 196px;
-  }
-
-  .disclose {
-    border-top: 1px solid var(--border);
-    padding: 10px 16px calc(10px + var(--sa-b));
-    background: var(--bg);
-    flex-shrink: 0;
-  }
-
-  .disclose .seg {
-    max-width: 380px;
-    margin: 0 auto;
   }
 
   .empty-detail {

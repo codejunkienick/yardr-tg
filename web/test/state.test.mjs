@@ -172,7 +172,6 @@ describe("mini back stack and toasts", () => {
     const s = new state.MiniState();
     await s.openInbox();
     assert.equal(s.inboxOpen, true);
-    assert.equal(s.inboxMode, "simple");
     assert.deepEqual(s.inboxCounts, { all: 2, internal: 1, external: 1 });
 
     s.selectInboxFilter("external");

@@ -8,7 +8,6 @@ import {
   type Home,
   type InboxFilter,
   type InboxItem,
-  type InboxMode,
   type InboxResponse,
   inboxFilterCounts,
   type Move,
@@ -134,7 +133,6 @@ export class MiniState {
   inboxStale = $state(false);
   inboxStaleCards = $state<Record<string, number>>({});
   inboxFilter = $state<InboxFilter>("all");
-  inboxMode = $state<InboxMode>("simple");
   inboxSelectedKey = $state("");
   inboxSourcesOpen = $state(false);
   inboxWide = $state(false);
@@ -739,12 +737,6 @@ export class MiniState {
     if (this.inboxFilter === next) return;
     this.inboxFilter = next;
     this.inboxScrollTop = 0;
-    haptic?.selectionChanged();
-  };
-
-  selectInboxMode = (next: InboxMode) => {
-    if (this.inboxMode === next) return;
-    this.inboxMode = next;
     haptic?.selectionChanged();
   };
 

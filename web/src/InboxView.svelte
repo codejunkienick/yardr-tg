@@ -6,7 +6,6 @@
     formatDuration,
     type InboxFilter,
     type InboxItem,
-    type InboxMode,
     type InboxResponse,
     type InboxSection,
     inboxHookEventSummary,
@@ -24,7 +23,6 @@
     filtered: InboxItem[];
     counts: Record<InboxFilter, number>;
     filter: InboxFilter;
-    mode: InboxMode;
     selectedKey: string;
     selectedItem?: InboxItem;
     sourcesOpen: boolean;
@@ -47,7 +45,6 @@
     onFocusRestored: () => void;
     onSourcesFocusRestored: () => void;
     selectFilter: (filter: InboxFilter) => void;
-    selectMode: (mode: InboxMode) => void;
     selectItem: (key: string) => void;
     closeItem: () => void;
     openSources: () => void;
@@ -62,7 +59,6 @@
     filtered,
     counts,
     filter,
-    mode,
     selectedKey,
     selectedItem,
     sourcesOpen,
@@ -85,7 +81,6 @@
     onFocusRestored,
     onSourcesFocusRestored,
     selectFilter,
-    selectMode,
     selectItem,
     closeItem,
     openSources,
@@ -302,16 +297,6 @@
         </div>
         {#if !expired}
           <div class="head-tools">
-            {#if !wide}
-              <button
-                type="button"
-                class="mode-chip"
-                aria-pressed={mode === "detailed"}
-                onclick={() => selectMode(mode === "detailed" ? "simple" : "detailed")}
-              >
-                {tr(mode === "detailed" ? "mini.inbox_mode_detailed" : "mini.inbox_mode_simple")}
-              </button>
-            {/if}
             <button
               type="button"
               class="icon-btn"
@@ -427,9 +412,7 @@
                       <time>{ageLabel(it.at, now)}</time>
                     </span>
                     <span class="snippet"><bdi>{rowSnippet(it)}</bdi></span>
-                    {#if mode === "detailed"}
-                      <span class="meta"><bdi>{detailMeta(it)}</bdi></span>
-                    {/if}
+                    <span class="meta"><bdi>{detailMeta(it)}</bdi></span>
                   </span>
                 </button>
               {/each}
@@ -515,9 +498,7 @@
                       </span>
                     {/if}
 
-                    {#if mode === "detailed"}
-                      <span class="meta"><bdi>{detailMeta(it)}</bdi></span>
-                    {/if}
+                    <span class="meta"><bdi>{detailMeta(it)}</bdi></span>
                   </span>
                 </button>
               {/each}
@@ -560,7 +541,6 @@
     <InboxDetail
       item={selectedItem}
       sources={inbox?.sources ?? []}
-      {mode}
       {wide}
       {now}
       {lang}
@@ -569,7 +549,6 @@
       {openingAsk}
       {openingCardID}
       {tr}
-      {selectMode}
       onBack={closeItem}
       {openAskFor}
     />
@@ -664,24 +643,6 @@
     fill: none;
     stroke-linecap: round;
     stroke-linejoin: round;
-  }
-
-  .mode-chip {
-    min-height: 44px;
-    padding: 0 10px;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background: var(--surface);
-    color: var(--text-2);
-    font: 580 12px var(--sans);
-    white-space: nowrap;
-    cursor: pointer;
-  }
-
-  .mode-chip[aria-pressed="true"] {
-    background: var(--surface-active);
-    border-color: var(--border-strong);
-    color: var(--text);
   }
 
   @keyframes spin {
