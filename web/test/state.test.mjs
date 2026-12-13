@@ -109,11 +109,13 @@ describe("mini back stack and toasts", () => {
     const s = new state.MiniState();
     assert.deepEqual(s.linesBacklog, {});
     s.linesBacklog = { depot: true };
+    s.linesLandings = { depot: true };
     s.detailID = "b1";
     s.detail = { id: "b1", revision: "r1" };
     s.goBack();
     assert.equal(s.detailID, "");
     assert.deepEqual(s.linesBacklog, { depot: true });
+    assert.deepEqual(s.linesLandings, { depot: true });
   });
 
   test("Back closes the sort chooser first; opening a parcel keeps selection and focus target", async () => {

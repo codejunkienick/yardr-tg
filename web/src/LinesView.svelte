@@ -23,6 +23,7 @@
     openDetail: (id: string) => void;
     onHelp: () => void;
     expanded: Record<string, boolean>;
+    landings?: Record<string, boolean>;
     quotaManual?: boolean | null;
     /** Row to refocus on return from a parcel opened here. */
     focusID?: string;
@@ -39,6 +40,7 @@
     openDetail,
     onHelp,
     expanded = $bindable({}),
+    landings = $bindable({}),
     quotaManual = $bindable(null),
     focusID = "",
     onFocusRestored,
@@ -55,6 +57,33 @@
     });
   });
   const lines = $derived(home?.lines ?? []);
+
+  // Landing rows can vanish between refreshes. If the focused one did, hand
+  // focus to the depot's fold (or the depot itself) instead of dropping to <body>.
+  let landedFocusDepot = "";
+  function trackLandedFocus() {
+    const el = document.activeElement as HTMLElement | null;
+    landedFocusDepot = el && mainEl?.contains(el) ? (el.closest<HTMLElement>("[data-landed]")?.dataset.landed ?? "") : "";
+  }
+  $effect(() => {
+    void lines;
+    const depot = landedFocusDepot;
+    if (!depot) return;
+    void tick().then(() => {
+      const a = document.activeElement;
+      if (a && a !== document.body) return;
+      const sec = [...(mainEl?.querySelectorAll<HTMLElement>("section.depot") ?? [])].find((el) => el.dataset.depot === depot);
+      (sec?.querySelector<HTMLElement>(".landed-fold") ?? sec)?.focus({ preventScroll: true });
+    });
+  });
+  function newestLanding(items: { landed_at: string }[]): string {
+    let best = Number.NaN;
+    for (const l of items) {
+      const t = Date.parse(l.landed_at);
+      if (!Number.isNaN(t) && !(t <= best)) best = t;
+    }
+    return Number.isNaN(best) ? "" : landedAge(new Date(best).toISOString());
+  }
   const quota = $derived(home?.quota ?? []);
 
   const hotQuotaCount = $derived(
@@ -86,7 +115,7 @@
 
   function landedAge(at: string): string {
     const seconds = Math.floor((now - Date.parse(at)) / 1000);
-    return formatDuration(seconds, tr);
+    return Number.isFinite(seconds) ? formatDuration(Math.max(0, seconds), tr) : "";
   }
 
   function shortBeadID(id: string, depot: string): string {
@@ -117,12 +146,13 @@
 {/snippet}
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<main class="content list-region" bind:this={mainEl} in:fade={{ duration: fadeDuration }} onkeydown={(e) => listKeys(e, onHelp)}>
+<main class="content wide list-region" bind:this={mainEl} in:fade={{ duration: fadeDuration }} onkeydown={(e) => listKeys(e, onHelp)} onfocusin={trackLandedFocus}>
   {#if !home}
     {#if !error}
       <div class="empty-card" role="status">{tr("mini.loading")}</div>
     {/if}
   {:else}
+    <div class="lines-layout" class:has-quota={quota.length > 0}>
     {#if quota.length > 0}
       <section class="quota-strip" aria-label={tr("mini.quota_title")}>
         <button
@@ -187,11 +217,12 @@
       </section>
     {/if}
 
+    <div class="depots">
     {#if !lines.length}
       <div class="empty-card" role="status">{tr("mini.lines_empty")}</div>
     {:else}
       {#each lines as line (line.depot)}
-        <section class="depot">
+        <section class="depot" data-depot={line.depot} tabindex="-1">
           <header class="depot-head">
             <span class="depot-name">{line.depot}</span>
             {#if line.seats?.capped}
@@ -241,14 +272,31 @@
           {/if}
 
           {#if line.landings?.length}
-            <div class="landed-head">{tr("mini.lines_landed_24h")}</div>
-            {#each line.landings as landing (landing.bead)}
-              {@render beadRow(landing.bead, landing.title, "", landedAge(landing.landed_at), line.depot)}
-            {/each}
+            {@const open = landings[line.depot] ?? false}
+            {@const newest = newestLanding(line.landings)}
+            <div class="landed" data-landed={line.depot}>
+              <button
+                type="button"
+                class="landed-fold"
+                aria-expanded={open}
+                onclick={() => { landings[line.depot] = !open; }}>
+                <span class="landed-label">{tr("mini.lines_landed_24h")}</span>
+                <span class="landed-count">{line.landings.length}</span>
+                {#if newest}<span class="landed-newest">{tr("mini.lines_landed_newest", { age: newest })}</span>{/if}
+                <span class="landed-chev" aria-hidden="true">{open ? "▾" : "▸"}</span>
+              </button>
+              {#if open}
+                {#each line.landings as landing (landing.bead)}
+                  {@render beadRow(landing.bead, landing.title, "", landedAge(landing.landed_at), line.depot)}
+                {/each}
+              {/if}
+            </div>
           {/if}
         </section>
       {/each}
     {/if}
+    </div>
+    </div>
   {/if}
 </main>
 
@@ -260,6 +308,8 @@
     padding: 4px 12px;
     display: flex;
     flex-direction: column;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .quota-head {
@@ -368,6 +418,8 @@
     display: flex;
     flex-wrap: wrap;
     gap: 4px 10px;
+    min-width: 0;
+    overflow-wrap: anywhere;
     font-family: var(--mono);
     font-size: 12px;
     font-variant-numeric: tabular-nums;
@@ -456,6 +508,7 @@
     display: flex;
     flex-direction: column;
     gap: 5px;
+    min-width: 0;
   }
 
   .stage.manual { border-left-style: dashed; }
@@ -470,6 +523,8 @@
   .stage-name {
     font-size: 12.5px;
     font-weight: 560;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .stage-flow {
@@ -492,9 +547,7 @@
     border-radius: 5px;
     padding: 1px 6px;
     max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
   .stage-route.route-full {
@@ -506,7 +559,7 @@
     width: 100%;
     min-height: 44px;
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 7px;
     text-align: left;
     background: var(--surface-inset);
@@ -531,9 +584,7 @@
   .bead-title {
     font-size: 12.5px;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
   .bead-age {
@@ -558,10 +609,64 @@
     cursor: pointer;
   }
 
-  .landed-head {
+  .landed {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .landed-fold {
+    width: 100%;
+    min-height: 44px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 8px;
+    text-align: left;
     font-family: var(--mono);
-    font-size: 11px;
-    color: var(--muted);
-    margin-top: 2px;
+    font-size: 12px;
+    color: var(--text-2);
+    background: transparent;
+    border: 1px solid var(--border-dim);
+    border-radius: 8px;
+    padding: 6px 10px;
+    cursor: pointer;
+  }
+
+  .landed-count { color: var(--text); }
+  .landed-newest { color: var(--muted); }
+  .landed-chev { margin-left: auto; font-size: 11px; color: var(--muted); }
+
+  .lines-layout,
+  .depots {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    min-width: 0;
+  }
+
+  .depot { min-width: 0; align-self: stretch; }
+  .depot:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+
+  @media (min-width: 821px) {
+    .depots {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      align-items: start;
+      gap: 10px;
+    }
+    .depots > .empty-card { grid-column: 1 / -1; }
+  }
+
+  @media (min-width: 1190px) {
+    .lines-layout.has-quota {
+      display: grid;
+      grid-template-columns: minmax(260px, 320px) minmax(0, 1fr);
+      align-items: start;
+      gap: 12px;
+    }
+    .quota-strip { position: sticky; top: 0; }
+    .lines-layout.has-quota > .depots { grid-column: 2; }
+    .lines-layout.has-quota > .quota-strip { grid-column: 1; grid-row: 1; }
   }
 </style>

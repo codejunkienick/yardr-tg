@@ -79,7 +79,7 @@
     {/if}
   </div>
 {:else}
-  <div class="app" class:wide={s.tab === "parcels" && listChrome}>
+  <div class="app" class:wide={listChrome}>
     {#if listChrome}
       <header class="topbar">
         <div class="topbar-title">
@@ -162,7 +162,7 @@
       />
     {:else if s.tab === "lines" && !s.detailID}
       <LinesView home={s.home} now={s.now} lang={s.lang} {tr} openDetail={s.selectParcel} onHelp={() => { helpOpen = true; }} fadeDuration={viewFade.duration} error={!!s.homeIssue}
-        bind:expanded={s.linesBacklog} bind:quotaManual={s.linesQuota} focusID={s.parcelFocusID} onFocusRestored={() => { s.parcelFocusID = ""; }} />
+        bind:expanded={s.linesBacklog} bind:landings={s.linesLandings} bind:quotaManual={s.linesQuota} focusID={s.parcelFocusID} onFocusRestored={() => { s.parcelFocusID = ""; }} />
     {:else}
       <main class="stage" class:split>
         {#if s.tab === "parcels" && (split || !s.detailID)}

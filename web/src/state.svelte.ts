@@ -160,6 +160,7 @@ export class MiniState {
   mediaCompare = $state<[number, number]>();
   mediaNoteOpen = $state(false);
   linesBacklog = $state<Record<string, boolean>>({});
+  linesLandings = $state<Record<string, boolean>>({});
   linesQuota = $state<boolean | null>(null);
   openingCardID = $state("");
   writing = $state(false);
