@@ -17,9 +17,11 @@ import {
   type SortMode,
   type Translate,
 } from "./api";
+import { CrewActivity } from "./linesActivity.svelte";
 import { haptic, parseStartBead, webApp } from "./telegram";
 
 export type Tab = "parcels" | "lines";
+export type LinesSection = "depots" | "crew";
 // expired: initData was refused (403), reopening the Mini App is the only fix.
 // offline: transient failure, Retry may work. Loaded content is kept either way.
 export type Issue = "expired" | "offline";
@@ -162,6 +164,8 @@ export class MiniState {
   linesBacklog = $state<Record<string, boolean>>({});
   linesLandings = $state<Record<string, boolean>>({});
   linesQuota = $state<boolean | null>(null);
+  linesSection = $state<LinesSection>("depots");
+  linesDepotsScroll = 0;
   openingCardID = $state("");
   writing = $state(false);
   now = $state(Date.now());
@@ -187,6 +191,14 @@ export class MiniState {
   #homeStale = false;
   #stopped = false;
 
+  readonly crew = new CrewActivity({
+    load: (signal) => this.api.crew(signal),
+    onExpired: () => {
+      this.#markExpired();
+      this.homeIssue = "expired";
+    },
+  });
+
   readonly tr: Translate = (key, vars) => {
     let text = this.bootstrap?.strings?.[key] || key;
     for (const [name, value] of Object.entries(vars ?? {})) {
@@ -195,6 +207,12 @@ export class MiniState {
     return text;
   };
 
+  crewVisible = $derived(
+    this.tab === "lines" &&
+      this.linesSection === "crew" &&
+      !this.detailID &&
+      !this.inboxOpen,
+  );
   openingAsk = $derived(this.openingCardID !== "");
   openAsks = $derived(
     this.detail?.asks?.filter((ask) => !ask.default_at && !ask.answered_at) ??
@@ -245,11 +263,19 @@ export class MiniState {
       ? this.detailIssue
       : this.inboxOpen
         ? this.inboxIssue
-        : this.homeIssue,
+        : this.crewVisible
+          ? this.crew.issue
+          : this.homeIssue,
   );
   hasContent = $derived(
     Boolean(
-      this.detailID ? this.detail : this.inboxOpen ? this.inbox : this.home,
+      this.detailID
+        ? this.detail
+        : this.inboxOpen
+          ? this.inbox
+          : this.crewVisible
+            ? this.crew.roster
+            : this.home,
     ),
   );
   loading = $derived(
@@ -257,7 +283,9 @@ export class MiniState {
       ? this.detailLoading
       : this.inboxOpen
         ? this.inboxLoading
-        : this.homeLoading,
+        : this.crewVisible
+          ? this.crew.loading
+          : this.homeLoading,
   );
   updatedLabel = $derived(
     this.#ageLabel(
@@ -265,7 +293,9 @@ export class MiniState {
         ? this.detailUpdatedAt
         : this.inboxOpen
           ? this.inboxUpdatedAt
-          : this.homeUpdatedAt,
+          : this.crewVisible
+            ? this.crew.updatedAt
+            : this.homeUpdatedAt,
       "mini.updated",
     ),
   );
@@ -296,6 +326,7 @@ export class MiniState {
     if (this.initData) void this.#start(launch.signal);
     return () => {
       this.#stopped = true;
+      this.crew.hide();
       document.removeEventListener("visibilitychange", onVisibility);
       launch.abort();
       this.#stopEvents();
@@ -338,6 +369,7 @@ export class MiniState {
     if (document.hidden) {
       this.#stopEvents();
       this.#clearRefreshTimers();
+      this.crew.hide();
       return;
     }
     this.now = Date.now();
@@ -352,7 +384,20 @@ export class MiniState {
     } else {
       void this.loadHome();
     }
+    this.#syncCrew();
     this.#startEvents();
+  }
+
+  // The roster reads only while Crew is on screen; anything else hides it.
+  #syncCrew() {
+    if (
+      this.crewVisible &&
+      !this.#stopped &&
+      !this.#eventsExpired &&
+      !document.hidden
+    )
+      this.crew.show();
+    else this.crew.hide();
   }
 
   #startEvents() {
@@ -381,6 +426,7 @@ export class MiniState {
 
   #markExpired() {
     this.#eventsExpired = true;
+    this.crew.expire();
     this.#stopEvents();
     this.#clearRefreshTimers();
     this.#inboxRequest?.abort();
@@ -468,6 +514,10 @@ export class MiniState {
       }
       return;
     }
+    if (this.crewVisible && tick.kind.startsWith("crew_")) {
+      this.crew.signal();
+      return;
+    }
     if (ignoredEventKinds.has(tick.kind)) {
       return;
     }
@@ -495,6 +545,7 @@ export class MiniState {
       this.#scheduleInboxRefresh();
     } else {
       this.#scheduleHomeRefresh();
+      if (this.crewVisible) this.crew.signal();
     }
   }
 
@@ -618,8 +669,11 @@ export class MiniState {
       this.inboxLoading = false;
       this.returnFocusInboxBtn = true;
       this.#refreshStaleHome();
+    } else if (this.tab === "lines" && this.linesSection === "crew") {
+      this.selectLinesSection("depots");
     } else {
       this.tab = "parcels";
+      this.#syncCrew();
     }
   };
 
@@ -639,6 +693,7 @@ export class MiniState {
     this.mediaIndex = undefined;
     this.mediaCompare = undefined;
     this.mediaNoteOpen = false;
+    this.#syncCrew();
     if (this.tab === "parcels" && !this.parcelFocusID) {
       this.parcelFocusID = this.parcelSelectedID;
     }
@@ -657,6 +712,14 @@ export class MiniState {
       this.#refreshStaleHome();
     }
     this.tab = next;
+    this.#syncCrew();
+    haptic?.selectionChanged();
+  };
+
+  selectLinesSection = (next: LinesSection) => {
+    if (this.linesSection === next) return;
+    this.linesSection = next;
+    this.#syncCrew();
     haptic?.selectionChanged();
   };
 
@@ -728,6 +791,7 @@ export class MiniState {
     this.mediaCompare = refresh ? this.mediaCompare : undefined;
     if (!refresh) this.mediaNoteOpen = false;
     this.detailID = id;
+    this.#syncCrew();
     this.detailLoading = true;
     if (!refresh) {
       this.detail = undefined;
@@ -809,6 +873,7 @@ export class MiniState {
       this.#homeStale = true;
     }
     this.inboxOpen = true;
+    this.#syncCrew();
     this.inboxSelectedKey = "";
     this.inboxScrollTop = 0;
     this.inboxFocusKey = "";
@@ -968,6 +1033,7 @@ export class MiniState {
     }
     if (this.detailID) return this.#loadDetail(this.detailID, true);
     if (this.inboxOpen) return this.loadInbox();
+    if (this.crewVisible) return this.crew.refresh();
     return this.loadHome();
   };
 

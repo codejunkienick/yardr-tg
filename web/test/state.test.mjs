@@ -1194,4 +1194,148 @@ describe("mini back stack and toasts", () => {
     assert.equal((html.match(/<button[^>]*class="quote/g) ?? []).length, 1);
     assert.match(html, /inbox_topic_reply_unavailable[\s\S]*check again/);
   });
+
+  test("CrewActivity reads only while shown, drops superseded answers, keeps stale rows offline and clears on 403", async () => {
+    const { CrewActivity } = await vite.ssrLoadModule(
+      "/src/linesActivity.svelte.ts",
+    );
+    const { RequestError } = await vite.ssrLoadModule("/src/api.ts");
+    const roster = (name) => ({
+      members: [{ name, enabled: true, state: "stopped" }],
+      limited: false,
+      partial: false,
+    });
+    const calls = [];
+    let expired = 0;
+    const a = new CrewActivity({
+      quietMs: 60,
+      onExpired: () => expired++,
+      load: (signal) =>
+        new Promise((res, rej) => {
+          const call = { res, rej, aborted: false };
+          signal.addEventListener("abort", () => {
+            call.aborted = true;
+          });
+          calls.push(call);
+        }),
+    });
+    const settle = () => new Promise((r) => setTimeout(r, 5));
+    a.refresh();
+    a.signal();
+    assert.equal(calls.length, 0, "no read while hidden");
+    a.show();
+    a.refresh();
+    assert.ok(calls[0].aborted);
+    calls[1].res(roster("new"));
+    calls[0].res(roster("old"));
+    await settle();
+    assert.equal(a.roster.members[0].name, "new");
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(calls.length, 3, "one quiet revalidation");
+    assert.equal(a.loading, false, "quiet read shows no spinner");
+    calls[2].rej(new RequestError(0));
+    await settle();
+    assert.equal(a.issue, "offline");
+    assert.equal(a.roster.members[0].name, "new", "last roster kept as stale");
+    a.hide();
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(calls.length, 3, "hidden: no quiet reads");
+    a.show();
+    calls[3].rej(new RequestError(403));
+    await settle();
+    assert.equal(a.roster, undefined);
+    assert.equal(a.issue, "expired");
+    assert.equal(expired, 1);
+    a.hide();
+    a.show();
+    assert.equal(calls.length, 4, "expired stays closed");
+  });
+
+  test("CrewView words, missing versus measured context, bounded bars and empty/partial states", async () => {
+    const { render } = await vite.ssrLoadModule("svelte/server");
+    const { default: CrewView } = await vite.ssrLoadModule(
+      "/src/CrewView.svelte",
+    );
+    const now = Date.parse("2026-12-12T12:00:00Z");
+    const run = (status, extra = {}) => ({
+      name: status,
+      enabled: true,
+      state: "running",
+      status,
+      started_at: "2026-12-12T10:00:00Z",
+      ...extra,
+    });
+    const html = (roster, issue) =>
+      render(CrewView, {
+        props: {
+          roster,
+          loading: false,
+          stale: issue === "offline",
+          error: !!issue,
+          now,
+          tr: (k, v) => (v ? `${k}${JSON.stringify(v)}` : k),
+        },
+      }).body;
+    const body = html(
+      {
+        members: [
+          run("working", {
+            model: "opus",
+            model_source: "live",
+            context_pct: 0,
+            context_at: "2026-12-12T11:58:00Z",
+          }),
+          run("blocked", {
+            context_pct: 140,
+            context_at: "2026-12-12T11:59:58Z",
+          }),
+          run("idle"),
+          run("thinking"),
+          {
+            name: "archivist",
+            enabled: true,
+            state: "stopped",
+            model: "sonnet",
+            model_source: "configured",
+          },
+          { name: "off", enabled: false, state: "failed" },
+          { name: "odd", enabled: true, state: "unknown" },
+        ],
+        limited: false,
+        partial: true,
+      },
+      "offline",
+    );
+    const rows = [...body.matchAll(/data-crew="([^"]+)"[\s\S]*?<\/li>/g)].map(
+      (m) => m[0],
+    );
+    const has = (i, text) => assert.ok(rows[i].includes(text), `${i}: ${text}`);
+    has(0, ">mini.crew_running<");
+    has(0, 'crew_context{"pct":0}');
+    has(0, "width:0%");
+    has(0, "crew_sampled_ago");
+    has(1, "mini.crew_waiting");
+    has(1, 'crew_context{"pct":140}');
+    has(1, "width:100%");
+    has(1, "crew_sampled_now");
+    has(2, "mini.crew_idle");
+    has(2, "crew_context_unknown");
+    has(3, "mini.crew_running_unknown");
+    has(4, 'crew_model_configured{"model":"sonnet"}');
+    has(4, "crew_no_session");
+    has(5, "mini.crew_disabled");
+    has(6, "mini.crew_unknown");
+    for (const text of [
+      "mini.crew_partial",
+      "mini.crew_stale",
+      'crew_live{"count":4}',
+    ])
+      assert.ok(body.includes(text), text);
+    assert.ok(!body.includes("crew_failed"), "disabled outranks failed");
+    assert.match(
+      html({ members: [], limited: false, partial: false }),
+      /mini\.crew_empty/,
+    );
+    assert.doesNotMatch(html(undefined, "offline"), /mini\.loading|crew_empty/);
+  });
 });

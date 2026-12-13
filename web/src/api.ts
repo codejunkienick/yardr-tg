@@ -238,6 +238,125 @@ export interface Stop {
   notes?: { author?: string; text: string }[];
 }
 
+export type CrewState = "running" | "stopped" | "failed" | "unknown";
+export type CrewStatus = "working" | "blocked" | "idle" | "unknown";
+
+/** One allowlisted roster row from GET /api/crew. */
+export interface CrewMember {
+  name: string;
+  enabled: boolean;
+  state: CrewState;
+  status?: CrewStatus;
+  started_at?: string;
+  model?: string;
+  model_source?: "live" | "configured";
+  context_pct?: number;
+  context_at?: string;
+  line_key?: string;
+}
+
+export interface CrewRoster {
+  members: CrewMember[];
+  limited: boolean;
+  partial: boolean;
+}
+
+const crewStates = new Set(["running", "stopped", "failed"]);
+const crewStatuses = new Set(["working", "blocked", "idle"]);
+const optionalString = (v: unknown) => v === undefined || typeof v === "string";
+
+/**
+ * Checks a roster answer and fails closed: a malformed envelope throws, a
+ * malformed row is dropped and marks the roster partial, and additive
+ * states or statuses read as unknown.
+ */
+export function parseCrewRoster(raw: unknown): CrewRoster {
+  const r = raw as Partial<CrewRoster> | null;
+  if (!r || !Array.isArray(r.members) || typeof r.limited !== "boolean")
+    throw new Error("Invalid Mini App crew response");
+  let partial = r.partial === true;
+  const members: CrewMember[] = [];
+  const seen = new Set<string>();
+  for (const m of r.members as Partial<CrewMember>[]) {
+    const ok =
+      m &&
+      typeof m.name === "string" &&
+      m.name !== "" &&
+      !seen.has(m.name) &&
+      typeof m.enabled === "boolean" &&
+      typeof m.state === "string" &&
+      [
+        m.status,
+        m.started_at,
+        m.model,
+        m.model_source,
+        m.context_at,
+        m.line_key,
+      ].every(optionalString) &&
+      (m.context_pct === undefined ||
+        (Number.isFinite(m.context_pct) && m.context_pct >= 0));
+    if (!ok) {
+      partial = true;
+      continue;
+    }
+    seen.add(m.name as string);
+    const state = (
+      crewStates.has(m.state as string) ? m.state : "unknown"
+    ) as CrewState;
+    const running = state === "running";
+    members.push({
+      name: m.name as string,
+      enabled: m.enabled as boolean,
+      state,
+      status: running
+        ? ((crewStatuses.has(m.status ?? "")
+            ? m.status
+            : "unknown") as CrewStatus)
+        : undefined,
+      started_at: running ? m.started_at : undefined,
+      model: m.model || undefined,
+      model_source: m.model
+        ? m.model_source === "live"
+          ? "live"
+          : "configured"
+        : undefined,
+      context_pct: running && m.context_at ? m.context_pct : undefined,
+      context_at:
+        running && m.context_pct !== undefined ? m.context_at : undefined,
+      line_key: running ? m.line_key : undefined,
+    });
+  }
+  return { members, limited: r.limited, partial };
+}
+
+export type CrewTone = "run" | "wait" | "idle" | "fault" | "off";
+
+/** What a row says about its line session: words, a glyph and a tone. */
+export function crewPhase(m: CrewMember): {
+  key: string;
+  glyph: string;
+  tone: CrewTone;
+} {
+  if (m.state === "running") {
+    switch (m.status) {
+      case "working":
+        return { key: "mini.crew_running", glyph: "▶", tone: "run" };
+      case "blocked":
+        return { key: "mini.crew_waiting", glyph: "⏸", tone: "wait" };
+      case "idle":
+        return { key: "mini.crew_idle", glyph: "◷", tone: "idle" };
+      default:
+        return { key: "mini.crew_running_unknown", glyph: "▷", tone: "run" };
+    }
+  }
+  if (!m.enabled) return { key: "mini.crew_disabled", glyph: "⊘", tone: "off" };
+  if (m.state === "failed")
+    return { key: "mini.crew_failed", glyph: "✕", tone: "fault" };
+  if (m.state === "stopped")
+    return { key: "mini.crew_stopped", glyph: "■", tone: "off" };
+  return { key: "mini.crew_unknown", glyph: "?", tone: "off" };
+}
+
 export interface EventTick {
   seq: number;
   kind: string;
@@ -759,6 +878,11 @@ export function miniAPI(initData: string) {
     ): Promise<InboxResponse> {
       return request(`/inbox?scope=${scope}`, { signal }, (response) =>
         response.json(),
+      );
+    },
+    async crew(signal: AbortSignal): Promise<CrewRoster> {
+      return request("/crew", { signal }, async (response) =>
+        parseCrewRoster(await response.json()),
       );
     },
     async media(

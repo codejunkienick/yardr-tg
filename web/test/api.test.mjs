@@ -27,6 +27,7 @@ describe("miniAPI body reads", () => {
   let topicTrust;
   let visibleParcels;
   let parcelStatus;
+  let parseCrewRoster;
 
   function isStatusZero(err) {
     return err instanceof RequestError && err.status === 0;
@@ -50,6 +51,7 @@ describe("miniAPI body reads", () => {
       topicTrust,
       visibleParcels,
       parcelStatus,
+      parseCrewRoster,
     } = await vite.ssrLoadModule("/src/api.ts"));
   });
 
@@ -303,5 +305,107 @@ describe("miniAPI body reads", () => {
     );
     assert.equal(st({ parked_move: true }).kind, "parked");
     assert.deepEqual(st({}), { kind: "idle", reason: "mini.waiting" });
+  });
+  test("parseCrewRoster fails closed on the envelope and drops bad or prior-session fields", () => {
+    for (const bad of [
+      null,
+      {},
+      { members: {}, limited: false },
+      { members: [], limited: "no" },
+    ])
+      assert.throws(() => parseCrewRoster(bad));
+    const at = "2026-12-12T10:00:00Z";
+    const got = parseCrewRoster({
+      limited: true,
+      future: { x: 1 },
+      members: [
+        {
+          name: "ym",
+          enabled: true,
+          state: "running",
+          status: "working",
+          context_pct: 0,
+          context_at: at,
+          line_key: "k",
+          config: { token: "x" },
+        },
+        {
+          name: "sec",
+          enabled: true,
+          state: "running",
+          status: "napping",
+          context_pct: 40,
+        },
+        {
+          name: "arch",
+          enabled: true,
+          state: "stopped",
+          status: "idle",
+          started_at: at,
+          context_pct: 30,
+          context_at: at,
+          line_key: "old",
+        },
+        { name: "new", enabled: true, state: "paused", model: "m" },
+        { name: "ym", enabled: true, state: "running" },
+        { name: "", enabled: true, state: "running" },
+        { name: "neg", enabled: true, state: "running", context_pct: -1 },
+        { name: 7, enabled: true, state: "running" },
+      ],
+    });
+    assert.deepEqual(got, {
+      limited: true,
+      partial: true,
+      members: [
+        {
+          name: "ym",
+          enabled: true,
+          state: "running",
+          status: "working",
+          started_at: undefined,
+          model: undefined,
+          model_source: undefined,
+          context_pct: 0,
+          context_at: at,
+          line_key: "k",
+        },
+        {
+          name: "sec",
+          enabled: true,
+          state: "running",
+          status: "unknown",
+          started_at: undefined,
+          model: undefined,
+          model_source: undefined,
+          context_pct: undefined,
+          context_at: undefined,
+          line_key: undefined,
+        },
+        {
+          name: "arch",
+          enabled: true,
+          state: "stopped",
+          status: undefined,
+          started_at: undefined,
+          model: undefined,
+          model_source: undefined,
+          context_pct: undefined,
+          context_at: undefined,
+          line_key: undefined,
+        },
+        {
+          name: "new",
+          enabled: true,
+          state: "unknown",
+          status: undefined,
+          started_at: undefined,
+          model: "m",
+          model_source: "configured",
+          context_pct: undefined,
+          context_at: undefined,
+          line_key: undefined,
+        },
+      ],
+    });
   });
 });

@@ -2,6 +2,7 @@
   import { onMount, tick } from "svelte";
   import { fade } from "svelte/transition";
   import {
+    type CrewRoster,
     defaultCountdown,
     formatDuration,
     type Home,
@@ -10,8 +11,11 @@
     quotaTone,
     type Translate,
   } from "./api";
+  import CrewView from "./CrewView.svelte";
+  import type { CrewIssue } from "./linesActivity.svelte";
   import { listKeys } from "./listKeys";
   import StatusDot from "./StatusDot.svelte";
+  import type { LinesSection } from "./state.svelte";
 
   interface Props {
     home?: Home;
@@ -25,6 +29,11 @@
     expanded: Record<string, boolean>;
     landings?: Record<string, boolean>;
     quotaManual?: boolean | null;
+    section?: LinesSection;
+    selectSection?: (next: LinesSection) => void;
+    crew?: { roster?: CrewRoster; loading: boolean; issue?: CrewIssue };
+    /** Depots scroll kept while another section is shown. */
+    depotsScroll?: number;
     /** Row to refocus on return from a parcel opened here. */
     focusID?: string;
     onFocusRestored?: () => void;
@@ -42,10 +51,37 @@
     expanded = $bindable({}),
     landings = $bindable({}),
     quotaManual = $bindable(null),
+    section = "depots",
+    selectSection,
+    crew,
+    depotsScroll = $bindable(0),
     focusID = "",
     onFocusRestored,
   }: Props = $props();
   let mainEl = $state<HTMLElement>();
+  let depotsBtn = $state<HTMLButtonElement>();
+
+  function pickSection(next: LinesSection) {
+    if (next === section) return;
+    if (section === "depots" && mainEl) depotsScroll = mainEl.scrollTop;
+    selectSection?.(next);
+  }
+
+  // Back from another section restores the Depots scroll and hands focus to
+  // its selector; folds live in the bound maps and survive on their own.
+  let shownSection: LinesSection | undefined;
+  $effect(() => {
+    const next = section;
+    const prev = shownSection;
+    shownSection = next;
+    if (prev === undefined || prev === next) return;
+    void tick().then(() => {
+      if (!mainEl) return;
+      mainEl.scrollTop = next === "depots" ? depotsScroll : 0;
+      const a = document.activeElement;
+      if (next === "depots" && (!a || a === document.body || mainEl.contains(a))) depotsBtn?.focus({ preventScroll: true });
+    });
+  });
 
   onMount(() => {
     if (!focusID) return;
@@ -147,7 +183,19 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <main class="content wide list-region" bind:this={mainEl} in:fade={{ duration: fadeDuration }} onkeydown={(e) => listKeys(e, onHelp)} onfocusin={trackLandedFocus}>
-  {#if !home}
+  {#if selectSection}
+    <nav class="sections" aria-label={tr("mini.lines_sections")}>
+      <button type="button" class="section-btn" bind:this={depotsBtn} aria-current={section === "depots" ? "true" : undefined} onclick={() => pickSection("depots")}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" /></svg>{tr("mini.lines_depots")}
+      </button>
+      <button type="button" class="section-btn" aria-current={section === "crew" ? "true" : undefined} onclick={() => pickSection("crew")}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Zm-6 9a6 6 0 0 1 12 0M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14.5a6 6 0 0 1 3 5.5" /></svg>{tr("mini.crew")}
+      </button>
+    </nav>
+  {/if}
+  {#if section === "crew"}
+    <CrewView roster={crew?.roster} loading={crew?.loading ?? false} stale={crew?.issue === "offline"} error={!!crew?.issue} {now} {tr} />
+  {:else if !home}
     {#if !error}
       <div class="empty-card" role="status">{tr("mini.loading")}</div>
     {/if}
@@ -301,6 +349,58 @@
 </main>
 
 <style>
+  .sections {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+    padding: 4px;
+    border: 1px solid var(--border-dim);
+    border-radius: 11px;
+    background: var(--surface);
+    flex-shrink: 0;
+  }
+
+  .section-btn {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    padding: 8px 12px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text-2);
+    font: 600 13.5px var(--sans);
+    cursor: pointer;
+  }
+
+  .section-btn svg {
+    width: 17px;
+    height: 17px;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    fill: none;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    flex-shrink: 0;
+  }
+
+  .section-btn[aria-current="true"] {
+    background: var(--surface-active);
+    border-color: var(--border);
+    color: var(--text);
+  }
+
+  .section-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+
+  @media (min-width: 821px) {
+    .sections {
+      grid-template-columns: repeat(2, max-content);
+      align-self: flex-start;
+    }
+  }
+
   .quota-strip {
     background: var(--surface);
     border: 1px solid var(--border-dim);

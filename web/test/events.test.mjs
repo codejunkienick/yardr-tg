@@ -64,6 +64,7 @@ function createMiniFetch({
   onHome,
   onDetail,
   onInbox,
+  crew,
   onEvents = (init) => sseResponse(init.signal),
 } = {}) {
   return async (url, init = {}) => {
@@ -113,6 +114,9 @@ function createMiniFetch({
     }
     if (path.endsWith("/events")) {
       return onEvents(init);
+    }
+    if (crew && path.endsWith("/crew")) {
+      return crew(init);
     }
     throw new Error(`unexpected request: ${path}`);
   };
@@ -801,6 +805,89 @@ describe("MiniState SSE catch-up", () => {
       setHidden(false);
       await waitFor(() => state.inbox?.items?.[0]?.thread?.count === 3);
       assert.equal(homeCalls, baselineHome);
+    } finally {
+      stop();
+    }
+  });
+  test("signed launch → Lines → Crew → status change → Back: one paired GET per entry, coalesced crew ticks, no Home wake, no POSTs", async () => {
+    globalThis.document.hidden = false;
+    let homeCalls = 0;
+    let crewCalls = 0;
+    let status = "working";
+    let sse;
+    const requests = [];
+    const inner = createMiniFetch({
+      onHome: () => homeCalls++,
+      crew: (init) => {
+        crewCalls++;
+        assert.equal(
+          new Headers(init.headers).get("X-Telegram-Init-Data"),
+          "user=1&hash=ok",
+        );
+        return jsonResponse({
+          members: [
+            {
+              name: "yardmaster",
+              enabled: true,
+              state: "running",
+              status,
+              line_key: "k1",
+            },
+          ],
+          limited: false,
+          partial: false,
+        });
+      },
+      onEvents: (init) =>
+        sseResponse(init.signal, (c) => {
+          sse = c;
+        }),
+    });
+    globalThis.fetch = (url, init = {}) => {
+      requests.push(
+        `${init.method ?? "GET"} ${String(url).replace(/^.*\/api/, "")}`,
+      );
+      return inner(url, init);
+    };
+    const tick = (seq, kind) =>
+      sse.enqueue(encoder.encode(`data: {"seq":${seq},"kind":"${kind}"}\n\n`));
+    const state = new MiniState();
+    const stop = state.run();
+    try {
+      await waitFor(() => Boolean(state.home && sse));
+      await sleep(600);
+      tick(1, "crew_status");
+      await sleep(450);
+      assert.equal(crewCalls, 0, "no hidden roster read");
+      state.selectTab("lines");
+      state.selectLinesSection("crew");
+      await waitFor(() => state.crew.roster?.members[0]?.status === "working");
+      assert.equal(crewCalls, 1);
+      const homeBaseline = homeCalls;
+      status = "blocked";
+      tick(2, "crew_status");
+      tick(3, "crew_usage");
+      tick(4, "crew_launch_failed");
+      await waitFor(() => state.crew.roster?.members[0]?.status === "blocked");
+      await sleep(450);
+      assert.equal(crewCalls, 2, "burst coalesced into one read");
+      assert.equal(homeCalls, homeBaseline, "crew chatter never wakes Home");
+      state.goBack();
+      assert.equal(state.tab, "lines");
+      assert.equal(state.linesSection, "depots");
+      tick(5, "crew_status");
+      await sleep(450);
+      assert.equal(crewCalls, 2, "nothing reads Crew once left");
+      assert.deepEqual(
+        requests.filter((r) => !r.startsWith("GET ")),
+        [],
+      );
+      assert.deepEqual([...new Set(requests)].sort(), [
+        "GET /bootstrap",
+        "GET /crew",
+        "GET /events",
+        "GET /home",
+      ]);
     } finally {
       stop();
     }
