@@ -1,34 +1,9 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { createServer } from "vite";
+import { doc, El, install, List } from "./dom.mjs";
 
-class El {
-  constructor(name, { hidden = false, within = "" } = {}) {
-    this.name = name;
-    this.hidden = hidden;
-    this.within = within;
-  }
-  getClientRects() {
-    return this.hidden ? [] : [{}];
-  }
-  hasAttribute() {
-    return false;
-  }
-  focus() {
-    doc.activeElement = this;
-  }
-  closest(sel) {
-    return this.within && sel.includes(this.within) ? this : null;
-  }
-}
-const doc = {
-  activeElement: null,
-  open: false,
-  querySelector: () => (doc.open ? {} : null),
-};
-globalThis.HTMLElement = El;
-globalThis.document = doc;
-globalThis.window = {};
+install();
 
 describe("listKeys", () => {
   let vite;
@@ -50,7 +25,7 @@ describe("listKeys", () => {
     new El("b"),
     new El("c"),
   ];
-  const list = Object.assign(new El("list"), { querySelectorAll: () => rows });
+  const list = new List(rows);
   const press = (key, extra = {}) => {
     const e = {
       key,

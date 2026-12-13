@@ -2,7 +2,7 @@
   import { onMount, tick } from "svelte";
   import { fade } from "svelte/transition";
   import { type Filter, formatDuration, type Home, type Parcel, parcelStatus, type SortMode, type Translate, visibleParcels } from "./api";
-  import { listKeys } from "./listKeys";
+  import { captureRowAnchor, listKeys, type RowAnchor, restoreRowAnchor } from "./listKeys";
   import StatusDot from "./StatusDot.svelte";
 
   interface Props {
@@ -87,6 +87,23 @@
   $effect(() => {
     if (wasOpen && !sortOpen) void tick().then(() => sortBtn?.focus({ preventScroll: true }));
     wasOpen = sortOpen;
+  });
+
+  // An event refresh swaps the queue under a focused row: capture the row
+  // and its scrollport offset before the DOM applies, re-anchor after.
+  let anchor: RowAnchor | null = null;
+
+  $effect.pre(() => {
+    void items;
+    anchor = captureRowAnchor(listEl);
+  });
+
+  $effect(() => {
+    void items;
+    if (!anchor) return;
+    const captured = anchor;
+    anchor = null;
+    void tick().then(() => restoreRowAnchor(listEl, captured));
   });
 
   function toTop() {
@@ -457,13 +474,14 @@
   .track {
     grid-area: track;
     display: flex;
-    gap: 3px;
+    /* Gaps shrink past 20 stages so segments+gaps never exceed the 84px cap. */
+    gap: min(3px, calc(60px / var(--n)));
     width: min(calc(var(--n) * 14px), 84px);
   }
 
   .seg {
     flex: 1 1 0;
-    min-width: 2px;
+    min-width: 0;
     height: 4px;
     border-radius: 2px;
     background: var(--dot-idle);
@@ -530,7 +548,8 @@
     .parcels:not(.compact) .head,
     .parcels:not(.compact) .parcel {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) 150px minmax(0, 220px) 64px 64px;
+      /* ETA fits a 13-char range (98px measured) without scrollport overflow. */
+      grid-template-columns: minmax(0, 1fr) 150px minmax(0, 220px) 64px 112px;
       grid-template-areas:
         "title stage state age eta"
         "meta track state age eta";
@@ -556,6 +575,9 @@
     .c-status { grid-area: state; }
     .c-age { grid-area: age; }
     .c-eta { grid-area: eta; }
+
+    /* Matches the 34px sticky column header so keyboard focus never hides a title. */
+    .parcels:not(.compact) .parcel { scroll-margin-top: 34px; }
 
     .parcels:not(.compact) .meta { display: contents; }
     .parcels:not(.compact) .meta > * + *::before { content: none; }
