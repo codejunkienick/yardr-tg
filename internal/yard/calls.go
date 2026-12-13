@@ -213,6 +213,17 @@ func (c *Client) Crew(ctx context.Context) ([]CrewMember, error) {
 	return out, c.Call(ctx, "Crew", args{}, &out)
 }
 
+// Timers lists the live timers name set or is told by, soonest first; ""
+// lists every live timer. It is yardr's own positional call. An empty list
+// is a non-nil empty slice; a yard without the call is ErrNoMethod.
+func (c *Client) Timers(ctx context.Context, name string) ([]Timer, error) {
+	var rows []json.RawMessage
+	if err := c.Call(ctx, "Timers", []any{name}, &rows); err != nil {
+		return nil, err
+	}
+	return decodeTimers(rows)
+}
+
 // GetCrew reads one crew member.
 func (c *Client) GetCrew(ctx context.Context, name string) (*CrewMember, error) {
 	var m CrewMember

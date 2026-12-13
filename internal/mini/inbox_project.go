@@ -26,16 +26,16 @@ const (
 var localActorRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$`)
 
 // settingsLikeRE matches actual secret material that must be withheld even
-// without a generic secret assignment match: private key blocks,
-// whitespace-separated netrc credentials, URL userinfo credentials
-// (scheme://user:password@host), and secret assignments with values
-// (bot_token=..., callback_secret=..., hook_secret=...). Ordinary
-// credential-free URLs, filesystem paths and config filenames are NOT
+// without a generic secret assignment match: PEM/OpenSSH private keys and
+// OpenPGP private key armor, whitespace-separated netrc credentials, URL
+// userinfo credentials (scheme://user:password@host), and secret assignments
+// with values (bot_token=..., callback_secret=..., hook_secret=...).
+// Ordinary credential-free URLs, filesystem paths and config filenames are NOT
 // withheld: the inbox serves the paired operator's own mail on their own
 // device, and hiding them concealed most Crew and operator mail without
 // protecting any secret value.
 var settingsLikeRE = regexp.MustCompile(
-	`(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----` +
+	`(?i)-----BEGIN [A-Z ]*(?:PRIVATE|SECRET) KEY(?: BLOCK)?-----` +
 		`|(?:^|[\s;,])(?:machine\s+\S+(?:\s+\S+)*\s+(?:login|password|account)|default\s+(?:login|password)|login\s+\S+\s+password)\s+\S+` +
 		`|\b(?:bot_token|callback_secret|hook_secret)\b\s*[:=]\s*\S` +
 		`|(?:[a-z][a-z0-9+.-]*:|(?:^|[\s(<\[{"'\x60]))//[^\s/@:]*:[^\s/@]+@[^\s/]+`,

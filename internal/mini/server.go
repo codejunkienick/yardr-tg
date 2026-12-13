@@ -257,6 +257,9 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, expiresAt t
 	case p == api+"/crew" && r.Method == http.MethodGet:
 		s.handleCrew(w, r)
 		return true
+	case p == api+"/timers" && r.Method == http.MethodGet:
+		s.handleTimers(w, r)
+		return true
 	case p == api+"/events" && r.Method == http.MethodGet:
 		s.handleEvents(w, r, expiresAt)
 		return true

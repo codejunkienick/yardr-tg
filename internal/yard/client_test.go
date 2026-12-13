@@ -142,6 +142,14 @@ func TestTypedCalls(t *testing.T) {
 				m := g.([]CrewMember)
 				return m[0].State == "running" && m[0].Generation == "g1" && m[0].Config["model"] == "opus"
 			}},
+		{"Timers", "Timers", func(c *Client) (any, error) { return c.Timers(Ctx(t), "") },
+			`[""]`, `[` + Future(`{"id":"t2","by":"yardmaster","to":"nick","to_user":true,"reason":"r","set_at":"2026-12-02T09:00:00Z",
+				"due":"2026-12-02T10:00:00Z","every":"1d","ends":"2026-12-09T10:00:00Z","unless":{"bead":"yd-1","stage":"review","zz":1},"fired":2}`) + `]`,
+			func(g any) bool {
+				ts := g.([]Timer)
+				return len(ts) == 1 && ts[0].By == "yardmaster" && ts[0].ToUser && ts[0].Every == "1d" && ts[0].Ends != nil &&
+					ts[0].Unless.Stage == "review" && ts[0].Due.Equal(time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC))
+			}},
 		{"GetCrew", "GetCrew", func(c *Client) (any, error) { return c.GetCrew(Ctx(t), "yardmaster") },
 			`{"name":"yardmaster"}`, Future(`{"name":"yardmaster","revision":"c1","state":"stopped"}`),
 			func(g any) bool { return g.(*CrewMember).Revision == "c1" }},
@@ -403,5 +411,33 @@ func TestDecodeErrorHidesNumber(t *testing.T) {
 	_, err := y.Client(t, "nick").GetCard(Ctx(t), "ask:yd-1:3")
 	if err == nil || !strings.Contains(err.Error(), "turn") || strings.Contains(err.Error(), "98765") {
 		t.Fatalf("err %v", err)
+	}
+}
+
+// Timers: [] is an empty list; null, an older yard and a bad row are
+// errors, a bad row named by index and field, never by value.
+func TestTimersResultShapes(t *testing.T) {
+	y := testutil.NewYard(t)
+	c := y.Client(t, "nick")
+	if _, err := c.Timers(Ctx(t), ""); !errors.Is(err, ErrNoMethod) {
+		t.Fatalf("older yard: %v", err)
+	}
+	y.Result("Timers", `[]`)
+	if ts, err := c.Timers(Ctx(t), "nick"); err != nil || ts == nil || len(ts) != 0 {
+		t.Fatalf("empty: %v %v", ts, err)
+	}
+	SameJSON(t, "request", y.Called("Timers")[1].Raw, `["nick"]`)
+	due := `"due":"2026-12-02T10:00:00Z"`
+	for result, want := range map[string]string{
+		`null`:                         "result: no list",
+		`[{"id":"t1","due":"sekrit"}]`: "row 0: field due: not a time",
+		`[{"id":"t1"}]`:                "row 0: field due: missing",
+		`[{"id":"t1",` + due + `},{` + due + `,"ends":"sekrit"}]`: "row 1: field ends: not a time",
+		`[{"id":"t1",` + due + `,"unless":"sekrit"}]`:             "row 0: field unless: string",
+	} {
+		y.Result("Timers", result)
+		if _, err := c.Timers(Ctx(t), ""); err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "sekrit") {
+			t.Fatalf("%s: err %v, want %q", result, err, want)
+		}
 	}
 }
