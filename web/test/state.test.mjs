@@ -855,4 +855,69 @@ describe("mini back stack and toasts", () => {
     assert.match(body, /class="icon-btn[^"]*"/);
     assert.match(body, /class="close-btn[^"]*"/);
   });
+
+  test("InboxDetail keeps hook receiver status distinct and hostile copy inert", async () => {
+    const { render } = await vite.ssrLoadModule("svelte/server");
+    const { default: InboxDetail } = await vite.ssrLoadModule(
+      "/src/InboxDetail.svelte",
+    );
+    const mk = (receiver_key, sources, extra = {}, wide = true) =>
+      render(InboxDetail, {
+        props: {
+          item: {
+            ...extra,
+            key: "h1",
+            kind: "hook",
+            source: "forgejo",
+            receiver_key,
+            at: "2026-12-12T10:00:00Z",
+            thread: { title: "T", count: 2 },
+            deliveries: [
+              {
+                key: "d1",
+                kind: "issue_comment",
+                at: "2026-12-12T09:00:00Z",
+                author: "<b>x</b>",
+                excerpt: "<a href=http://e.x>http://e.x</a>",
+              },
+            ],
+          },
+          sources,
+          wide,
+          now: 0,
+          lang: "en",
+          stale: false,
+          expired: false,
+          openingAsk: false,
+          openingCardID: "",
+          tr: (k) => k,
+          onBack: () => {},
+          openAskFor: () => {},
+        },
+      }).body;
+    assert.match(
+      mk("r", [], { to: "<i>design</i>" }),
+      /inbox_meta_to[\s\S]*&lt;i>design/,
+    );
+    assert.match(
+      mk("r", []),
+      /class="close-btn[^"]*"[^>]*aria-label="mini\.inbox_close"/,
+    );
+    assert.doesNotMatch(mk("r", [], {}, false), /close-btn/);
+    const refused = mk("r1", [
+      {
+        key: "r1",
+        source: "forgejo",
+        status: "refused",
+        refused_at: "2026-12-12T10:05:00Z",
+        accepted_at: "2026-12-12T08:00:00Z",
+      },
+    ]);
+    assert.match(refused, /mini\.inbox_status_refused/);
+    assert.doesNotMatch(refused, /inbox_status_accepted/);
+    assert.doesNotMatch(refused, /<b>x<\/b>|<a href/);
+    const missing = mk("gone", []);
+    assert.match(missing, /mini\.inbox_sources_no_data/);
+    assert.doesNotMatch(missing, /inbox_status_accepted/);
+  });
 });

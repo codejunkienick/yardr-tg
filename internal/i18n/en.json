@@ -569,6 +569,7 @@
  "mini.inbox_meta_delivery": "Delivery",
  "mini.inbox_meta_deliveries": "Deliveries",
  "mini.inbox_meta_last_delivery": "Last delivery",
+ "mini.inbox_meta_to": "Recipient",
  "mini.inbox_delivery_chat": "Telegram chat",
  "mini.inbox_expired_title": "Session expired",
  "mini.inbox_expired_hint": "Reopen the Mini App in Telegram.",

@@ -61,6 +61,8 @@
     if (Number.isNaN(ms)) return "";
     try {
       return new Intl.DateTimeFormat(lang || "en", {
+        month: "short",
+        day: "numeric",
         hour: "2-digit",
         minute: "2-digit",
       }).format(new Date(ms));

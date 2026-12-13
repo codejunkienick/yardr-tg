@@ -186,6 +186,11 @@
   <div class="panel-head">
     {#if wide}
       <h2 class="panel-heading">{tr("mini.inbox_details")}</h2>
+      {#if item}
+        <button type="button" class="close-btn" onclick={onBack} aria-label={tr("mini.inbox_close")}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+        </button>
+      {/if}
     {:else}
       <button type="button" class="back-btn" onclick={onBack} aria-label={tr("mini.inbox_title")}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
@@ -386,6 +391,12 @@
                 <dd><bdi>{item.sender}</bdi></dd>
               </div>
             {/if}
+            {#if item.to}
+              <div class="pair">
+                <dt>{tr("mini.inbox_meta_to")}</dt>
+                <dd><bdi>{item.to}</bdi></dd>
+              </div>
+            {/if}
             {#if item.as}
               <div class="pair">
                 <dt>{tr("mini.inbox_meta_mapped")}</dt>
@@ -404,10 +415,10 @@
                 <dd>{totalDeliveries}</dd>
               </div>
             {/if}
-            {#if isHook && receiver}
+            {#if isHook}
               <div class="pair">
                 <dt>{tr("mini.inbox_meta_last_delivery")}</dt>
-                <dd>{receiverReceiptLabel(receiver)}</dd>
+                <dd>{receiver ? receiverReceiptLabel(receiver) : tr("mini.inbox_sources_no_data")}</dd>
               </div>
             {/if}
             {#if item.bead}
@@ -512,7 +523,21 @@
     cursor: pointer;
   }
 
-  .back-btn svg {
+  .close-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--text);
+    cursor: pointer;
+  }
+
+  .back-btn svg,
+  .close-btn svg {
     width: 22px;
     height: 22px;
     stroke: currentColor;
@@ -531,7 +556,7 @@
   }
 
   .article {
-    max-width: 720px;
+    max-width: 710px;
     margin: 0 auto;
     padding: 20px 18px calc(24px + var(--sa-b));
     overflow-wrap: anywhere;

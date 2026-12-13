@@ -569,6 +569,7 @@
  "mini.inbox_meta_delivery": "Куда",
  "mini.inbox_meta_deliveries": "События",
  "mini.inbox_meta_last_delivery": "Последнее событие",
+ "mini.inbox_meta_to": "Получатель",
  "mini.inbox_delivery_chat": "Чат Telegram",
  "mini.inbox_expired_title": "Сессия истекла",
  "mini.inbox_expired_hint": "Откройте мини-приложение в Telegram ещё раз.",
