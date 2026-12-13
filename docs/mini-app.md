@@ -231,13 +231,14 @@ controls.
   latest deliveries per grouped thread (ordered oldest-first inside detail).
   ANSI escapes, control characters and Unicode format/bidi characters are
   stripped; fields are clipped (`120` runes title/sender, `300` runes excerpt,
-  `60` runes reply quote). Suspect text — secrets, private keys, settings
-  sections/keys, protected filenames, URLs, filesystem paths and hostnames
-  embedded in homelab alert names — is withheld (`hidden: true`) before
-  clipping. Sensitive asks (secret, run, setup, depot-push, identity,
-  concealed, weighty or required-field/approval asks) replace their title
-  with a localized placeholder. All external copy renders as inert plain text
-  (no HTML, auto-links or remote avatars).
+  `60` runes reply quote). Suspect text — secrets, private key blocks,
+  netrc credentials, URL userinfo credentials and hostnames embedded in
+  homelab alert names — is withheld (`hidden: true`) before clipping.
+  Sensitive asks (secret, run,
+  setup, depot-push, identity, concealed, weighty or required-field/approval
+  asks) replace their title with a localized placeholder. URLs, paths and
+  filenames render as inert plain text (no HTML, auto-links or remote
+  avatars).
 - **Read-only & chat handoff.** Viewing Inbox or selecting items never marks
   mail, notifications or asks read, never advances stream cursors and never
   writes to SQLite. Revalidation reuses `/api/events` SSE ticks (`hook`,

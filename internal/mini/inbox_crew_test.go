@@ -46,7 +46,7 @@ func TestMiniInboxCrewScope(t *testing.T) {
 	}
 	y := testutil.NewYard(t)
 	y.Result("EventsOfKind", []yard.Event{
-		ev(1, "yor", map[string]any{"to": "yardmaster", "text": "local to crew"}),
+		ev(1, "yor", map[string]any{"to": "yardmaster", "text": "local to crew: see https://github.com/org/repo and /home/nick/bridge.toml"}),
 		ev(2, "quartermaster@imd", map[string]any{"to": "yardmaster", "from": "quartermaster", "from_peer": "imd", "text": "peer to crew"}),
 		ev(3, "yor", map[string]any{"to": "stranger", "text": "not crew"}),
 		ev(4, "yor", map[string]any{"to": "yardmaster", "to_peer": "imd", "text": "outgoing"}),
@@ -71,11 +71,11 @@ func TestMiniInboxCrewScope(t *testing.T) {
 	var got inboxResponse
 	must0(t, json.Unmarshal(w.Body.Bytes(), &got))
 	want := []string{
-		"crewmail:8 internal yor  true", "crewmail:6 internal yor yardmaster true", "crewmail:2 external quartermaster@imd yardmaster false", "crewmail:1 internal yor yardmaster false",
+		`crewmail:8 internal yor ops/.config/bridge.toml false "path recipient"`, `crewmail:6 internal yor yardmaster true ""`, `crewmail:2 external quartermaster@imd yardmaster false "peer to crew"`, `crewmail:1 internal yor yardmaster false "local to crew: see https://github.com/org/repo and /home/nick/bridge.toml"`,
 	}
 	var rows []string
 	for _, it := range got.Items {
-		rows = append(rows, fmt.Sprintf("%s %s %s %s %v", it.Key, it.Origin, it.Sender, it.To, it.Hidden))
+		rows = append(rows, fmt.Sprintf("%s %s %s %s %v %q", it.Key, it.Origin, it.Sender, it.To, it.Hidden, it.Excerpt))
 	}
 	if !slices.Equal(rows, want) {
 		t.Fatalf("rows=%q", rows)

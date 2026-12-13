@@ -32,7 +32,7 @@ func TestMiniInboxHooksProjectionGroupingAndSecurity(t *testing.T) {
 	for i := range 10 {
 		seq, at := uint64(100+i), base.Add(time.Duration(i)*time.Minute)
 		notes = append(notes, yard.Notification{Seq: seq, At: at, Source: "forgejo", Kind: "hook", Reason: "mention"})
-		typ, act, txt := "issue_comment", "created", "comment body"
+		typ, act, txt := "issue_comment", "created", "comment https://git.internal/org/repo/pulls/42"
 		if i == 9 {
 			typ, act, txt = "pull_request_review", "reviewed", "Looks \x1b[31mgood\x1b[0m \u202e"
 		}
@@ -128,7 +128,7 @@ func TestMiniInboxHooksProjectionGroupingAndSecurity(t *testing.T) {
 	}
 	body := w.Body.String()
 	bodyLower := strings.ToLower(body)
-	for _, leak := range []string{"fg-main", "fg-unused", "gh-main", "hl-main", "secret.key", "bad hmac", "mode 0644", "deliv-999", "https://", "leak123", "forged-body", "other-user-secret", "pve-secret-host", "raw summary secret", "pve-beszel-01", "raw beszel summary"} {
+	for _, leak := range []string{"fg-main", "fg-unused", "gh-main", "hl-main", "secret.key", "bad hmac", "mode 0644", "deliv-999", "leak123", "forged-body", "other-user-secret", "pve-secret-host", "raw summary secret", "pve-beszel-01", "raw beszel summary"} {
 		if strings.Contains(bodyLower, strings.ToLower(leak)) {
 			t.Errorf("response leaked %q", leak)
 		}
@@ -170,7 +170,7 @@ func TestMiniInboxHooksProjectionGroupingAndSecurity(t *testing.T) {
 	}
 	if fgThread == nil || fgThread.Thread.Count != 10 || len(fgThread.Deliveries) != 8 ||
 		fgThread.Deliveries[0].Key != "notice:102" || fgThread.Deliveries[7].Key != "notice:109" ||
-		!fgThread.At.Equal(base.Add(9*time.Minute)) || fgThread.Deliveries[7].Excerpt != "Looks good" || fgThread.Deliveries[7].State != "approved" {
+		!fgThread.At.Equal(base.Add(9*time.Minute)) || fgThread.Deliveries[7].Excerpt != "Looks good" || fgThread.Deliveries[7].State != "approved" || fgThread.Deliveries[0].Excerpt != "comment https://git.internal/org/repo/pulls/42" {
 		t.Fatalf("fgThread=%+v", fgThread)
 	}
 	if ghThread == nil || ghThread.Key == fgThread.Key || ghThread.Deliveries[0].State != "completed/failure" || ghThread.Deliveries[0].Excerpt != "ci/unit" {

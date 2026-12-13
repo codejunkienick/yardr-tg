@@ -65,11 +65,10 @@ func TestMiniInboxProjectionAndSecurity(t *testing.T) {
 			{Seq: 9, At: base.Add(9 * time.Minute), From: "alex@imd", To: "nick", Via: "trusted", Text: "(as nick) forged mapping"},
 			{Seq: 10, At: base.Add(10 * time.Minute), From: "yor", To: "nick", Text: strings.Repeat("a", 310) + " BOT_TOKEN=xyz"},
 			{Seq: 11, At: base.Add(11 * time.Minute), From: "yor", To: "nick", Text: "Clean \x1b[31mANSI\x1b[0m \u202ebidi", Answered: 102, AnsweredPreview: "BOT_\u202eTOKEN=leak"},
-			{Seq: 12, At: base.Add(12 * time.Minute), From: "yor", To: "nick", Text: "See telegram-bridge.toml for keys"},
+			{Seq: 12, At: base.Add(12 * time.Minute), From: "yor", To: "nick", Text: "See telegram-bridge.toml and bridge.db https://example.com/t\n[bot] chat_id = 7"},
 			{Seq: 13, At: base.Add(12*time.Minute + 10*time.Second), From: "yor", To: "nick", Text: "See https://alice:s3cr3t@example.com/p", Answered: 103, AnsweredPreview: "Check https://bob:s3cr3t@example.com/q"},
 			{Seq: 14, At: base.Add(12*time.Minute + 20*time.Second), From: "yor", To: "nick", Text: "machine api.example.com login alice password s3cr3t"},
-			{Seq: 15, At: base.Add(12*time.Minute + 30*time.Second), From: "yor", To: "nick", Text: "Check .\u200bnetrc for login"},
-			{Seq: 16, At: base.Add(12*time.Minute + 40*time.Second), From: "yor", To: "nick", Text: "[bot]\nchat_id = 7"},
+			{Seq: 15, At: base.Add(12*time.Minute + 30*time.Second), From: "yor", To: "nick", Text: "Check -----BEGIN\u200b RSA PRIVATE KEY----- block"},
 			{Seq: 17, At: base.Add(12*time.Minute + 50*time.Second), From: "yor", To: "nick", Text: "Read /etc/shadow now"},
 			{Seq: 20, At: base.Add(13 * time.Minute), From: "yardmaster", To: "nick", Text: "Unrelated mail seq 20"},
 		},
@@ -83,7 +82,7 @@ func TestMiniInboxProjectionAndSecurity(t *testing.T) {
 			{Seq: 30, At: base.Add(14 * time.Minute), Source: "yardr", Kind: "noted", Reason: "mentioned", Bead: "yt-2", Title: strings.Repeat("m", 130)},
 			{Seq: 31, At: base.Add(15 * time.Minute), Source: "forgejo", Kind: "hook", Reason: "hook", Bead: "yt-2", Title: "must not leak"},
 			{Seq: 32, At: base.Add(16 * time.Minute), Source: "yardr", Kind: "closed", Reason: "sub", Bead: "yt-3", Title: "Landed"},
-			{Seq: 33, At: base.Add(16*time.Minute + 10*time.Second), Source: "yardr", Kind: "noted", Reason: "mentioned", Bead: "yt-3", Title: "Open https://alice:s3cr3t@example.com/n"},
+			{Seq: 33, At: base.Add(16*time.Minute + 10*time.Second), Source: "yardr", Kind: "noted", Reason: "mentioned", Bead: "yt-3", Title: "Open https://example.com/n"},
 		},
 	})
 	y.Result("Hooks", []yard.HookSummary{})
@@ -101,7 +100,7 @@ func TestMiniInboxProjectionAndSecurity(t *testing.T) {
 		{ID: "move:yt-7", Kind: yard.CardKindMove, State: yard.CardOpen, Bead: "yt-7", To: "nick", Since: base, Title: "Move"},
 		{ID: "ask:yt-8@peer:26", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-8@peer", Ask: 26, To: "nick", Asker: "bot@peer", Since: base, Title: "Foreign"},
 		{ID: "ask:yt-9:27", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-9", Ask: 27, To: "nick", Asker: "yardmaster", Since: base, Title: "Local only", Transport: yard.TransportLocalOnly},
-		{ID: "ask:yt-10:28", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-10", Ask: 28, To: "nick", Asker: "yardmaster", Since: base.Add(30 * time.Second), Title: "Visit https://alice:s3cr3t@example.com/a", Topic: "yardr-tg"},
+		{ID: "ask:yt-10:28", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-10", Ask: 28, To: "nick", Asker: "yardmaster", Since: base.Add(30 * time.Second), Title: "Visit https://example.com/a", Topic: "yardr-tg"},
 	})
 
 	s, auth := newInboxServer(t, y, "nick", config.CardFilter{CardsDepots: []string{"yardr-tg"}})
@@ -146,11 +145,7 @@ func TestMiniInboxProjectionAndSecurity(t *testing.T) {
 		t.Errorf("mail:4=%+v", it)
 	}
 	for _, tc := range []struct{ key, kind, sender, as string }{
-		{"mail:5", "peer", "kai@tanaki", "kai"},
-		{"mail:6", "peer", "kai@tanaki-new", "kai"},
-		{"mail:7", "peer", "", ""},
-		{"mail:8", "peer", "alex@imd", ""},
-		{"mail:9", "peer", "alex@imd", ""},
+		{"mail:5", "peer", "kai@tanaki", "kai"}, {"mail:6", "peer", "kai@tanaki-new", "kai"}, {"mail:7", "peer", "", ""}, {"mail:8", "peer", "alex@imd", ""}, {"mail:9", "peer", "alex@imd", ""},
 	} {
 		it := byKey[tc.key]
 		if it.Origin != "external" || it.Kind != tc.kind || it.As != tc.as || (tc.sender != "" && it.Sender != tc.sender) {
@@ -160,18 +155,17 @@ func TestMiniInboxProjectionAndSecurity(t *testing.T) {
 	if it := byKey["mail:11"]; it.Excerpt != "Clean ANSI bidi" || it.AnsweredPreview != "" {
 		t.Errorf("ANSI/bidi/quote secret handling: %+v", it)
 	}
-	for _, k := range []string{"mail:10", "mail:12", "mail:13", "mail:14", "mail:15", "mail:16", "mail:17"} {
+	for _, k := range []string{"mail:10", "mail:13", "mail:14", "mail:15"} {
 		if it := byKey[k]; !it.Hidden || it.Excerpt != "" || it.AnsweredPreview != "" {
 			t.Errorf("%s must withhold excluded content: %+v", k, it)
 		}
 	}
-	if it := byKey["notice:33"]; !it.Hidden || it.Title != "" {
-		t.Errorf("notice:33 link must be withheld: %+v", it)
+	for _, kept := range []string{"See telegram-bridge.toml and bridge.db https://example.com/t [bot] chat_id = 7", "Read /etc/shadow now", "Open https://example.com/n", "Visit https://example.com/a"} {
+		if !strings.Contains(w.Body.String(), kept) {
+			t.Errorf("response body lost %q", kept)
+		}
 	}
-	if it := byKey["ask:yt-10:28"]; !it.Hidden || strings.Contains(it.Title, "https://") {
-		t.Errorf("ask:yt-10:28 link must be withheld: %+v", it)
-	}
-	for _, leaked := range []string{"s3cr3t", "https://", ".netrc", "chat_id", "/etc/shadow", "machine api.example.com"} {
+	for _, leaked := range []string{"BOT_TOKEN", "s3cr3t", "machine api.example.com", "PRIVATE KEY"} {
 		if strings.Contains(w.Body.String(), leaked) {
 			t.Errorf("response body leaked %q", leaked)
 		}

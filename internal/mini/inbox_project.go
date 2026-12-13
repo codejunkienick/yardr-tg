@@ -25,31 +25,20 @@ const (
 // local actors, crew members and peer segments never contain '@' or whitespace.
 var localActorRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$`)
 
-// settingsLikeRE matches private key blocks, bridge/config sections and
-// settings keys, whitespace-separated netrc credentials, and protected
-// config/credential filenames (including leading-dot files like .netrc)
-// that must be withheld even without a generic secret assignment match.
+// settingsLikeRE matches actual secret material that must be withheld even
+// without a generic secret assignment match: private key blocks,
+// whitespace-separated netrc credentials, URL userinfo credentials
+// (scheme://user:password@host), and secret assignments with values
+// (bot_token=..., callback_secret=..., hook_secret=...). Ordinary
+// credential-free URLs, filesystem paths and config filenames are NOT
+// withheld: the inbox serves the paired operator's own mail on their own
+// device, and hiding them concealed most Crew and operator mail without
+// protecting any secret value.
 var settingsLikeRE = regexp.MustCompile(
 	`(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----` +
-		`|(?:^|[\s(<\[{"'\x60,;])\[\[?(?:bot|telegram|yardr(?:\.[a-z0-9_]+)?|http|mini|topics?|auto_topics|menu|command|reactions|typing|transcribe)\]\]?(?:$|[\s)>\]}"'\x60,:;!?])` +
-		`|\b(?:callback_secret(?:_file)?|hook_secret(?:_file)?|hook_url|bot_token|token_file|secret_file|env_file|local_read_url|chat_id|bot_id|user_id|account_id|state_dir|lock_dir|health_file|pairing_update_id|handler_write_paths|system_prefix|base_path|max_age_seconds|cards_depots|cards_askers|cards_exclude_depots|cards_exclude_askers|cards_push(?:_topic|_kinds)?|handoff_notices|telegram_bridge_settings)\b\s*[:=]` +
 		`|(?:^|[\s;,])(?:machine\s+\S+(?:\s+\S+)*\s+(?:login|password|account)|default\s+(?:login|password)|login\s+\S+\s+password)\s+\S+` +
-		`|(?:^|[^A-Za-z0-9_.-])(?:\.netrc|\.git-credentials|\.pgpass|\.npmrc|\.pypirc|\.htpasswd|\.env(?:\.[A-Za-z0-9._-]+)?|telegram-bridge\.toml|yardr-tg\.toml|local\.nu|authorized_keys|known_hosts|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.[A-Za-z0-9._-]+)?)(?:$|[^A-Za-z0-9_.-])` +
-		`|(?:^|[\s(<\[{"'\x60/\\])[A-Za-z0-9_.-]+\.(?:pem|key|p12|pfx|kdbx|db|db-wal|db-shm|db-journal|sqlite|sqlite3|sqlite-wal|sqlite-shm|sqlite3-wal|sqlite3-shm|toml)(?:$|[\s)>\]}"'\x60,:;!?])`,
-)
-
-// linkOrPathRE matches links/URLs (including userinfo) and filesystem paths
-// (absolute Unix, home-relative, dot-relative, Windows, and protected dotdirs)
-// that the inbox contract excludes from browser-facing fields.
-var linkOrPathRE = regexp.MustCompile(
-	`(?i)[a-z][a-z0-9+.-]*://\S+` +
-		`|(?:^|[\s(<\[{"'\x60])//[^\s/@:]+:[^\s/@]+@[^\s/]+` +
-		`|(?:^|[\s(<\[{"'\x60])(?:www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+|mailto:\S+)` +
-		`|(?:^|[\s(<\[{"'\x60:=,])/(?:[A-Za-z0-9._~+-]+/)+[A-Za-z0-9._~+-]*` +
-		`|(?:^|[\s(<\[{"'\x60:=,])/(?:(?:etc|home|root|var|tmp|proc|sys|dev|usr|opt|srv|run|mnt|media|Users|private)(?:$|[\s)>\]}"'\x60,:;!?])|\.[A-Za-z0-9._-]+|[A-Za-z0-9._-]+\.[A-Za-z0-9._-]+)` +
-		`|(?:^|[\s(<\[{"'\x60:=,])(?:~|\.\.?)/[A-Za-z0-9._~+/=-]+` +
-		`|(?:^|[\s(<\[{"'\x60:=,])[A-Za-z]:\\[^\s"'<>|]+` +
-		`|(?:^|[\s(<\[{"'\x60:=,/])\.(?:ssh|gnupg|aws|kube|docker|password-store|config|local)/[^\s"'<>|]*`,
+		`|\b(?:bot_token|callback_secret|hook_secret)\b\s*[:=]\s*\S` +
+		`|(?:[a-z][a-z0-9+.-]*:|(?:^|[\s(<\[{"'\x60]))//[^\s/@:]*:[^\s/@]+@[^\s/]+`,
 )
 
 func (s *Server) buildInbox(
@@ -467,8 +456,7 @@ func isSuspectText(s string, hasSecret func(string) bool) bool {
 		return true
 	}
 	plain := config.StripANSI(s)
-	return settingsLikeRE.MatchString(s) || settingsLikeRE.MatchString(plain) ||
-		linkOrPathRE.MatchString(s) || linkOrPathRE.MatchString(plain)
+	return settingsLikeRE.MatchString(s) || settingsLikeRE.MatchString(plain)
 }
 
 // sanitizeInboxText strips ANSI escapes, control characters, and Unicode format/
