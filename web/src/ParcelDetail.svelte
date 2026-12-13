@@ -3,8 +3,10 @@
   import BeadActions from "./BeadActions.svelte";
   import MediaGallery from "./MediaGallery.svelte";
   import StatusDot from "./StatusDot.svelte";
+  import TimelineGap from "./TimelineGap.svelte";
   import TimelineStop from "./TimelineStop.svelte";
   import { webApp } from "./telegram";
+  import { type StopRow, timelineRows } from "./timeline";
 
   let {
     detail,
@@ -112,6 +114,20 @@
   const defaults = $derived(detail.asks?.filter((item) => item.default_at ||
     (item.answered_at && now - Date.parse(item.answered_at) <= 72 * 60 * 60 * 1000)) ?? []);
   const stops = $derived(detail.stops ?? []);
+  const rows = $derived(timelineRows(stops, detail.id));
+  // Expanded history gaps, by boundary key: kept across same-key refreshes,
+  // dropped once a replan removes the gap, reset per parcel.
+  let openGaps = $state<Set<string>>(new Set());
+  $effect(() => {
+    const keys = new Set(rows.flatMap((row) => (row.kind === "gap" ? [row.key] : [])));
+    if ([...openGaps].some((key) => !keys.has(key))) openGaps = new Set([...openGaps].filter((key) => keys.has(key)));
+  });
+  function toggleGap(key: string) {
+    const next = new Set(openGaps);
+    if (!next.delete(key)) next.add(key);
+    openGaps = next;
+    onToggle();
+  }
   const meta = $derived([detail.id, detail.depot,
     detail.revision && tr("mini.revision", { value: detail.revision.slice(0, 6) }),
     detail.eta ? tr("mini.eta", { value: detail.eta }) : detail.late,
@@ -141,6 +157,14 @@
         : rev.verdict === "findings"
           ? tr("mini.expert_verdict_findings")
           : "";
+    if (rev.status === "match" && sha && rev.verdict === "findings") {
+      return {
+        kind: "findings" as const,
+        glyph: "!",
+        label: tr("mini.expert_match", { verdict, sha }),
+        title: rev.author ? `${rev.author} · ${rev.sha}` : rev.sha,
+      };
+    }
     if (rev.status === "match" && sha) {
       return {
         kind: "match" as const,
@@ -349,9 +373,19 @@
 <section class="timeline-region" aria-label={tr("mini.timeline_heading")}>
   <h3 class="region-head">{tr("mini.timeline_heading")}</h3>
   <ol class="timeline">
-    {#each stops as stop, index (`${detail.id}:${stop.stage}:${stop.attempt}${stop.status === "upcoming" ? ":up" : ""}`)}
-      <TimelineStop {stop} {tr} {reduceMotion} {onToggle} {loadScreen} {interruptSession}
-        bead={detail.id} live={detail.working ?? false} last={index === stops.length - 1} />
+    {#snippet stopItem(row: StopRow)}
+      <TimelineStop stop={row.stop} {tr} {reduceMotion} {onToggle} {loadScreen} {interruptSession}
+        bead={detail.id} live={detail.working ?? false} last={row.index === stops.length - 1} />
+    {/snippet}
+    {#each rows as row (row.key)}
+      {#if row.kind === "gap"}
+        <TimelineGap gap={row} open={openGaps.has(row.key)} {tr} onclick={() => toggleGap(row.key)} />
+        {#if openGaps.has(row.key)}
+          {#each row.rows as inner (inner.key)}{@render stopItem(inner)}{/each}
+        {/if}
+      {:else}
+        {@render stopItem(row)}
+      {/if}
     {/each}
   </ol>
 </section>
@@ -841,7 +875,7 @@
     color: var(--wait-text);
   }
 
-  .gate-fail, .landing-fail {
+  .gate-fail, .landing-fail, .expert-findings {
     border-color: rgba(229, 103, 90, 0.55);
     background: rgba(229, 103, 90, 0.16);
     color: var(--fault-text);

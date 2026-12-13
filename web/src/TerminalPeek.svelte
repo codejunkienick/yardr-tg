@@ -174,7 +174,7 @@
             {tr("mini.refresh")}
           </button>
           {#if screen}
-            <button type="button" class="peek-btn" class:interrupt-arm={confirmInterrupt} disabled={interrupting} onclick={onInterrupt}>
+            <button type="button" class="peek-btn peek-danger" class:interrupt-arm={confirmInterrupt} disabled={interrupting} onclick={onInterrupt}>
               {tr(confirmInterrupt ? "mini.peek_interrupt_confirm" : "mini.peek_interrupt")}
             </button>
           {/if}
@@ -288,9 +288,15 @@
     color: var(--run);
   }
 
+  .peek-btn.peek-danger {
+    margin-left: 14px;
+    border-color: var(--fault);
+    color: var(--fault-text);
+  }
+
   .peek-btn.interrupt-arm {
-    border-color: var(--wait);
-    color: var(--wait);
+    background: var(--fault);
+    color: var(--bg, #fff);
   }
 
   .peek-btn:disabled {
@@ -309,7 +315,8 @@
     font-size: 10.5px;
     line-height: 1.42;
     color: var(--text-2);
-    white-space: pre;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
     overflow: auto;
     max-height: 220px;
   }

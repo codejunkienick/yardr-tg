@@ -13,7 +13,8 @@
   const slideOptions = $derived({ duration: reduceMotion ? 0 : 160 });
   const current = $derived(stop.status === "current");
   const upcoming = $derived(stop.status === "upcoming");
-  const hasDetails = $derived(Boolean(stop.error || stop.notes?.length));
+  const hasNotes = $derived(Boolean(stop.notes?.length));
+  const hasDetails = $derived(current ? Boolean(stop.error || hasNotes) : hasNotes);
   const nodeTone = $derived(current ? `now-${stop.tone || "idle"}` : upcoming ? "upcoming" : stop.tone === "fault" ? "fault" : "done");
   const label = $derived(stop.attempt > 1 ? tr("mini.attempt", { stage: stop.stage, n: stop.attempt }) : stop.stage);
   const meta = $derived([stop.model, formatDuration(stop.duration_sec, tr), current ? "" : stop.outcome].filter(Boolean).join(" · "));
@@ -25,7 +26,7 @@
 </script>
 
 {#snippet details()}
-  {#if stop.error}<div class="stop-err">{stop.error}</div>{/if}
+  {#if current && stop.error}<div class="stop-err">{stop.error}</div>{/if}
   {#each stop.notes ?? [] as note}
     <div class="stop-note">{#if note.author}<span class="stop-note-author">{note.author}</span>{/if}{note.text}</div>
   {/each}
@@ -56,6 +57,7 @@
           <strong>{label}</strong><span class="stop-mono">{meta}<span aria-hidden="true">{expanded ? " ▾" : " ▸"}</span></span>
         </span>
       </button>
+      {#if stop.error}<div class="stop-err stop-err-rail">{stop.error}</div>{/if}
       {#if expanded}<div class="stop-card" transition:slide={slideOptions}>{@render details()}</div>{/if}
     {/if}
   </div>
@@ -134,7 +136,7 @@
 
   .stop-toggle {
     width: 100%;
-    min-height: 42px;
+    min-height: 44px;
     padding: 0;
     border: 0;
     border-radius: 6px;
@@ -204,6 +206,8 @@
     color: var(--muted);
     margin-right: 5px;
   }
+
+  .stop-err-rail { margin-bottom: 4px; }
 
   .stop-err {
     color: var(--fault);

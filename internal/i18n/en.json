@@ -1039,6 +1039,9 @@
  "mini.filter_parcels": "Filter parcels",
  "mini.sort_by": "Sort by",
  "mini.note_btn": "Note",
+ "mini.timeline_range": "{from} → {to}",
+ "mini.timeline_show": "{n} earlier steps",
+ "mini.timeline_hide": "Hide {n} earlier steps",
  "mini.timeline_heading": "Timeline",
  "mini.evidence_heading": "Evidence",
  "mini.stage_of": "stage {n} of {total}"

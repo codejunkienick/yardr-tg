@@ -85,6 +85,31 @@ describe("parcel detail frame", () => {
     assert.match(html({ eta: "", late: "late 5m" }), /late 5m/);
   });
 
+  test("timeline folds routine history behind one collapsed 44px button and keeps ask and current visible", () => {
+    const st = (stage, status = "completed", tone = "done") => ({
+      stage,
+      attempt: 1,
+      status,
+      tone,
+    });
+    const out = html({
+      asks: [ask(1)],
+      stops: [
+        st("a"),
+        st("b"),
+        st("c"),
+        st("d"),
+        st("e"),
+        st("f", "current", "run"),
+      ],
+    });
+    assert.match(out, /class="gap-btn[^"]*"[^>]*aria-expanded="false"/);
+    assert.match(out, /mini\.timeline_show\{"n":3\}/);
+    assert.doesNotMatch(out, /<strong[^>]*>b<\/strong>/);
+    assert.match(out, /<strong[^>]*>f<\/strong>/);
+    assert.match(out, /mini\.note_btn/);
+  });
+
   test("note joins Hold/More only while an ask is open; asks are numbered when several", () => {
     assert.equal(noteInActions({ ...base, asks: [ask(1)] }), true);
     assert.equal(
@@ -110,5 +135,41 @@ describe("parcel detail frame", () => {
     });
     assert.equal(out.match(/timeline-region/g).length, 1);
     assert.equal(out.match(/class="[^"]*evidence-region/g).length, 1);
+  });
+
+  test("evidence: findings match is not approval; stale, landing fail and missing stay distinct", () => {
+    const sha = "abcdef123";
+    const out = html({
+      head_sha: sha,
+      expert_review: { status: "match", verdict: "findings", sha },
+      landing_test: { status: "fail", sha },
+      gate: { status: "pass", sha, exact_head: false, line: "x" },
+    });
+    assert.match(out, /expert-pill expert-findings[^>]*>\s*<span[^>]*>!</);
+    assert.doesNotMatch(out, /expert-match/);
+    assert.match(out, /landing-fail/);
+    assert.match(out, /gate-stale/);
+    assert.match(
+      html({ head_sha: sha, diff_stat: "1 file" }),
+      /^(?!.*(expert-pill|landing-pill|gate-pill))/s,
+    );
+  });
+
+  test("completed stop error stays visible on the rail while notes stay folded", () => {
+    const out = html({
+      stops: [
+        {
+          stage: "x",
+          attempt: 1,
+          status: "completed",
+          tone: "fault",
+          error: "lock timed out",
+          notes: [{ text: "n1" }],
+        },
+        { stage: "y", attempt: 1, status: "current", tone: "run" },
+      ],
+    });
+    assert.equal(out.match(/lock timed out/g).length, 1);
+    assert.doesNotMatch(out, /n1/);
   });
 });
