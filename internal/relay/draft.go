@@ -33,8 +33,9 @@ const (
 
 var (
 	working      = regexp.MustCompile(`^(?:` + draftSpinner + `(Working)$|` + liveSpinner + `(\p{Lu}\p{L}*ing\b.*(?:…|\.\.\.|esc to interrupt\)))$)`)
-	agyCounter   = regexp.MustCompile(`^` + draftSpinner + `(Running [Cc]ommand(?::? *(?:\d+(?:\.\d+)?[hms]?)? *(?:…|\.\.\.)? *(?:\d+(?:\.\d+)?[hms]?)?)$)`)
+	agyCounter   = regexp.MustCompile(`^` + draftSpinner + `(Running [Cc]ommand(?::? *(?:` + draftElapsed + `|\d+(?:\.\d+)?)? *(?:…|\.\.\.)? *(?:` + draftElapsed + `|\d+(?:\.\d+)?)?)$)`)
 	agyThought   = regexp.MustCompile(`^(?:[●○\x{2800}-\x{28ff}] )?((?:Thought for ` + draftElapsed + ` \(.+\)|(?:Thought|Thinking): .+))$`)
+	agyThinking  = regexp.MustCompile(`^[\x{2800}-\x{28ff}] ?((?:\p{Lu}\p{L}*ing)\b.*(?:…|\.\.\.)(?: ` + draftElapsed + `)?)$`)
 	agyStep      = regexp.MustCompile(`^● (?:Ran \(|Ran \d+ commands?\b|Explored \d+ files?\b)`)
 	codexProse   = regexp.MustCompile(`^• (?:(?:Everything|Something|Nothing|Anything)\b|[A-Z][a-z]*ing (?:is|are|was|were)\b|[A-Z][a-z]*ing .*\w\.$|.*\w(?:\.\.\.|…) \S)`)
 	draftThought = regexp.MustCompile(`^(?:[✻✽✶✳✢·∴] |┃ ◆ )(Thinking(?:….*|\.\.\..*|: .+))$`)
@@ -161,6 +162,11 @@ func draftRowStatus(row, clean string) (action, thought, status string) {
 			return action, "", action
 		}
 		return action, "", ""
+	}
+	// agy's live animated thinking line outranks its Running command
+	// counter: as a thought it wins either way round, like other tools.
+	if m := agyThinking.FindStringSubmatch(clean); m != nil {
+		return "", m[1], m[1]
 	}
 	if m := working.FindStringSubmatch(clean); m != nil {
 		return "", "", m[1] + m[2]
