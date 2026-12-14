@@ -11,6 +11,7 @@ yardr-tg <command> [--settings <path>] [flags]
 | `init` | Interactive setup wizard: validate bot token, pair private chat, write `0600` secrets, minimal config and optional `systemd --user` unit or `launchd` LaunchAgent |
 | `serve` | Run the bridge daemon |
 | `check` | Validate settings, store, `yard.sock` and Telegram without polling |
+| `skills` | Extract or inspect the bundled Telegram skills |
 | `topics` | List configured and discovered topics (from the store, read only) |
 | `send` | Send a message through the running daemon (text, or `-` for stdin) |
 | `pin` | Keep a slot pinned with text through the running daemon |
@@ -141,8 +142,31 @@ The `yardr-tg init` connector template ships one `topic` call (`action`) under `
 - `skills/telegram-run-asks` — native run-ask approvals
 - `skills/telegram-voice-transcripts` — voice note transcripts
 
-Install them into a yard with:
+On startup, `serve` logs one notice if the local copies are missing, outdated
+or unreadable. `check` prints the same notice and continues its health checks.
+Both look in the `skills` directory beside the settings file.
+
+After upgrading the binary, check and refresh the local copies with the
+settings path used by the bridge:
 
 ```sh
-for s in skills/telegram-*; do yardr skill add "$s"; done
+yardr-tg skills status --settings "$S"
+yardr-tg skills extract --settings "$S"
 ```
+
+`status` reports each bundled `SKILL.md` as up-to-date, missing, outdated or
+unreadable. It exits 0 when all bundled copies match and 1 when any need
+attention. Both commands default to `$TELEGRAM_BRIDGE_SETTINGS` and use the
+settings path to locate the skills directory.
+
+`extract` refreshes the bundled `SKILL.md` files with private permissions
+(`0700` directories and `0600` files). To stage a clean set for review, use
+`yardr-tg skills extract --dir /path/to/staging`. The directory passed to
+`--dir` directly holds the extracted `telegram-*` directories and takes
+precedence over `--settings`.
+
+Review the staged directories, then run the `yardr skill add` loop printed by
+`extract` in the intended yard. The loop matches every `telegram-*` entry
+in the extraction directory. `yardr skill add` replaces an installed skill
+with the same name, so install individual reviewed skills if you maintain
+custom versions in the yard.

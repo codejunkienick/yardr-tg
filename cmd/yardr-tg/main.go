@@ -43,7 +43,8 @@ const (
 // DBName is the bridge database in the state directory.
 const DBName = "yardr-tg.sqlite3"
 
-const usage = `usage: yardr-tg <command> [--settings <path>] [flags]
+func usage() string {
+	return `usage: yardr-tg <command> [--settings <path>] [flags]
 
 commands:
   init     interactive setup wizard: validate token, pair chat, write config
@@ -54,18 +55,22 @@ commands:
   pin      keep a slot pinned with text through the running daemon
   unpin    unpin a slot through the running daemon
   react    react to a message through the running daemon
-`
+` + i18n.MustFor(i18n.English).T("skills.command_summary", nil) + "\n"
+}
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprint(stderr, usage)
+		fmt.Fprint(stderr, usage())
 		return exitUsage
 	}
 	cmd, rest := args[0], args[1:]
 	if cmd == "init" {
 		return runInit(context.Background(), rest, stdin, stdout, stderr, defaultInitDeps())
+	}
+	if cmd == "skills" {
+		return runSkills(rest, stdout, stderr)
 	}
 	if cmd == "hook-normalize" {
 		return runHookNormalize(stdin, stdout, stderr)
@@ -91,7 +96,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "send", "pin", "unpin", "react":
 		call = clientCall(cmd, fs, stdin, stdout)
 	default:
-		fmt.Fprint(stderr, usage)
+		fmt.Fprint(stderr, usage())
 		return exitUsage
 	}
 	if err := fs.Parse(rest); err != nil {
@@ -156,6 +161,9 @@ func serve(cfg *config.Config, log *slog.Logger) (int, error) {
 	hookURL, err := resolveYardHookURL(cfg.Yardr.Home, cfg.Yardr.HookURL)
 	if err != nil {
 		return 0, err
+	}
+	if notice := skillsNotice(cfg); notice != "" {
+		log.Warn(notice)
 	}
 	token, err := config.ReadSecret(cfg.TokenFile)
 	if err != nil {

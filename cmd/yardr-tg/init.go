@@ -436,8 +436,8 @@ func executeInit(ctx context.Context, opts initOptions, home, settingsPath strin
 			return err
 		}
 	}
-	skillsDir, err := writeEmbeddedSkills(opts.configDir)
-	if err != nil {
+	skillsDir := filepath.Join(opts.configDir, "skills")
+	if err := writeEmbeddedSkills(skillsDir); err != nil {
 		return err
 	}
 	if _, err := config.Load(settingsPath, home); err != nil {
@@ -575,7 +575,7 @@ func printNextSteps(out io.Writer, opts initOptions, home, exePath string, userI
 	fmt.Fprintf(out, "%s hook add %s --source %s --secret-file %s\n", yardr, opts.hookName, opts.hookName, hookSecretPath)
 	fmt.Fprintf(out, "%s subscribe %s %s --scope all\n", yardr, crew, opts.hookName)
 	fmt.Fprintf(out, "%s user identity %s --source %s --id %d\n", yardr, opts.operator, opts.hookName, userID)
-	fmt.Fprintf(out, "for s in %s/telegram-*; do %s skill add \"$s\"; done\n", skillsDir, yardr)
+	fmt.Fprintln(out, skillAddLoop(skillsDir, yardr))
 	switch hookInfo.mode {
 	case hookListenerActive:
 		fmt.Fprintf(out, "# Existing yardr hook listener active at %s (%s); keeping it unchanged.\n", hookInfo.raw, hookInfo.source)

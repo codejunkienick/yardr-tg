@@ -9,10 +9,8 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"text/template"
@@ -21,7 +19,6 @@ import (
 	"yardr-tg/internal/config"
 	"yardr-tg/internal/tg"
 	"yardr-tg/internal/yard"
-	"yardr-tg/skills"
 )
 
 // sourceCredentialEnv returns a deterministic, collision-free environment
@@ -146,46 +143,6 @@ func renderSourceDeclaration(opts initOptions, exePath string) []byte {
 		panic(err)
 	}
 	return b.Bytes()
-}
-
-// writeEmbeddedSkills materializes bundled skills into <configDir>/skills so
-// binary-only installs have real local skill paths to pass to `yardr skill add`.
-func writeEmbeddedSkills(configDir string) (string, error) {
-	skillsDir := filepath.Join(configDir, "skills")
-	if err := os.MkdirAll(skillsDir, 0o700); err != nil {
-		return "", fmt.Errorf("init: cannot create skills directory %s", skillsDir)
-	}
-	if err := os.Chmod(skillsDir, 0o700); err != nil {
-		return "", fmt.Errorf("init: cannot set 0700 on %s", skillsDir)
-	}
-	entries, err := fs.ReadDir(skills.FS, ".")
-	if err != nil {
-		return "", errors.New("init: cannot read bundled skills")
-	}
-	var names []string
-	for _, e := range entries {
-		if e.IsDir() && strings.HasPrefix(e.Name(), "telegram-") {
-			names = append(names, e.Name())
-		}
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		data, err := fs.ReadFile(skills.FS, name+"/SKILL.md")
-		if err != nil {
-			return "", fmt.Errorf("init: cannot read bundled skill %s", name)
-		}
-		dir := filepath.Join(skillsDir, name)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return "", fmt.Errorf("init: cannot create skill directory %s", dir)
-		}
-		if err := os.Chmod(dir, 0o700); err != nil {
-			return "", fmt.Errorf("init: cannot set 0700 on %s", dir)
-		}
-		if err := writePrivateFile(filepath.Join(dir, "SKILL.md"), data, true); err != nil {
-			return "", err
-		}
-	}
-	return skillsDir, nil
 }
 
 type hookListenerMode int

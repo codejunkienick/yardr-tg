@@ -43,6 +43,9 @@ func check(cfg *config.Config, out io.Writer) (int, error) {
 	for _, k := range cfg.Unknown {
 		fmt.Fprintf(out, "warn settings key not read: %s\n", k)
 	}
+	if notice := skillsNotice(cfg); notice != "" {
+		fmt.Fprintln(out, "warn", notice)
+	}
 	token, err := config.ReadSecret(cfg.TokenFile)
 	line("token_file", err)
 	if cfg.Yardr.HookURL == "" {
