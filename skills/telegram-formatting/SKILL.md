@@ -38,7 +38,8 @@ yardr call <source> send text="$(cat body.html)" format=html topic=<name> --json
 
 - Escape `&`, `<`, `>` as `&amp;`, `&lt;`, `&gt;` in all text (including `<placeholders>`, shell `&&`, and URLs); bridge refuses unescaped chars or disallowed tags/nesting (`html_text_not_escaped`, `html_tag_not_allowed`, `html_nesting_not_allowed`).
 - Supported extras: `<blockquote expandable>` (put long logs/details here), `<tg-spoiler>`. Limits: 4096 visible UTF-16 units for messages, 1024 for captions. Link previews are off.
-- Put copyable terminal commands or forwardable text in a standalone `<pre>`-only message so it copies cleanly.
+- Copyable terminal commands (1–256 runes): attach a native Bot API 7.11+ `copy_text` button — `yardr call <source> send text="<cmd html>" format=html keyboard='[[{"text":"Copy command","copy_text":"<cmd>"}]]'`. `copy_text` takes a string or `{"text":"..."}`, and must not share the button with `callback_data` or `url`.
+- Wrap commands in `<pre><code class="language-sh">...</code></pre>` for a language header with mobile copy support; commands over 256 chars go in a standalone `<pre><code class="language-sh">...</code></pre>`-only message. Forwardable text goes in a standalone `<pre>`-only message so it copies cleanly.
 
 ## Rich messages
 
