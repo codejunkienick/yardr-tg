@@ -30,6 +30,7 @@ type Carousel struct {
 	ThreadID       int64
 	MessageID      int64
 	CurrentPage    int
+	LastCallbackID string
 	Format         string // plain or html
 	Pages          []CarouselPage
 	PickLabel      string
@@ -70,7 +71,7 @@ func scanCarousel(row *sql.Row) (Carousel, bool, error) {
 	var pagesRaw, actionsRaw string
 	var closed int
 	err := row.Scan(&c.ID, &c.ConversationID, &c.ThreadID, &c.MessageID, &c.CurrentPage, &c.Format,
-		&pagesRaw, &c.PickLabel, &actionsRaw, &c.PickedValue, &closed)
+		&pagesRaw, &c.PickLabel, &actionsRaw, &c.PickedValue, &closed, &c.LastCallbackID)
 	ok, err := found(err)
 	if !ok || err != nil {
 		return c, ok, err
@@ -88,23 +89,23 @@ func scanCarousel(row *sql.Row) (Carousel, bool, error) {
 // Carousel loads one carousel by its short hex id.
 func (s *Store) Carousel(ctx context.Context, id string) (Carousel, bool, error) {
 	return scanCarousel(s.db.QueryRowContext(ctx, `SELECT id, conversation_id, thread_id, message_id, current_page, format,
-		pages_json, pick_label, actions_json, picked_value, closed FROM carousels WHERE id = ?`, id))
+		pages_json, pick_label, actions_json, picked_value, closed, last_callback_id FROM carousels WHERE id = ?`, id))
 }
 
 // CarouselByMessageID loads one carousel by its Telegram message id.
 func (s *Store) CarouselByMessageID(ctx context.Context, mid int64) (Carousel, bool, error) {
 	return scanCarousel(s.db.QueryRowContext(ctx, `SELECT id, conversation_id, thread_id, message_id, current_page, format,
-		pages_json, pick_label, actions_json, picked_value, closed FROM carousels WHERE message_id = ?`, mid))
+		pages_json, pick_label, actions_json, picked_value, closed, last_callback_id FROM carousels WHERE message_id = ?`, mid))
 }
 
-// UpdateCarouselPage persists the current page and any newly cached file_ids.
-func (s *Store) UpdateCarouselPage(ctx context.Context, id string, page int, pages []CarouselPage, now time.Time) error {
+// UpdateCarouselPage commits navigation and its replay marker together.
+func (s *Store) UpdateCarouselPage(ctx context.Context, id string, page int, pages []CarouselPage, callbackID string, now time.Time) error {
 	raw, err := json.Marshal(pages)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE carousels SET current_page = ?, pages_json = ?, updated_at = ? WHERE id = ? AND closed = 0`,
-		page, string(raw), ms(now), id)
+	_, err = s.db.ExecContext(ctx, `UPDATE carousels SET current_page = ?, pages_json = ?, last_callback_id = ?, updated_at = ?
+		WHERE id = ? AND closed = 0`, page, string(raw), callbackID, ms(now), id)
 	return err
 }
 

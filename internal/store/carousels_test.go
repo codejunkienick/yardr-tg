@@ -34,11 +34,11 @@ func TestCarouselsLifecycleAndGC(t *testing.T) {
 		t.Fatalf("by message id: ok=%v err=%v got=%+v", ok, err, got)
 	}
 	got.Pages[1].FileID = "fid-1"
-	if err := s.UpdateCarouselPage(ctx, c.ID, 1, got.Pages, t0.Add(time.Minute)); err != nil {
+	if err := s.UpdateCarouselPage(ctx, c.ID, 1, got.Pages, "q1", t0.Add(time.Minute)); err != nil {
 		t.Fatalf("update page: %v", err)
 	}
 	got, ok, err = s.Carousel(ctx, c.ID)
-	if err != nil || !ok || got.CurrentPage != 1 || got.Pages[1].FileID != "fid-1" {
+	if err != nil || !ok || got.CurrentPage != 1 || got.Pages[1].FileID != "fid-1" || got.LastCallbackID != "q1" {
 		t.Fatalf("after flip: ok=%v err=%v got=%+v", ok, err, got)
 	}
 	won, err := s.CloseCarousel(ctx, c.ID, "pick", t0.Add(2*time.Minute))

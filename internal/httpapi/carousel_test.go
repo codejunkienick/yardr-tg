@@ -1,15 +1,12 @@
 package httpapi_test
 
 import (
-	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
-
-	_ "modernc.org/sqlite"
 
 	"yardr-tg/internal/store"
 	"yardr-tg/internal/testutil"
@@ -99,11 +96,10 @@ func TestCarouselValidationAndTextFlow(t *testing.T) {
 	// Tap pick -> delivers one hook, closes carousel, clears keyboard.
 	b.tg.Updates <- tap(13, mid, "car:"+cid+":pick")
 	b.drained(t, 13)
-	testutil.Wait(t, "carousel pick hook", func() bool { return len(b.called("hook")) == 1 })
-	h := b.called("hook")[0].Body
+	hooks := b.called("hook")
 	wantHook := "[carousel pick | page: 1/3 | value: pick | message: " + strconv.Itoa(mid) + "] Slide 1"
-	if h["text"] != wantHook || h["kind"] != "action" {
-		t.Fatalf("hook: got %v, want %q", h, wantHook)
+	if len(hooks) != 1 || hooks[0].Body["text"] != wantHook || hooks[0].Body["kind"] != "action" {
+		t.Fatalf("hook: got %v, want %q", hooks, wantHook)
 	}
 	m = b.tg.Message(int64(mid))
 	if len(m.Keyboard) != 0 || !strings.Contains(m.Text, "✓ Pick this") {
@@ -178,10 +174,9 @@ func TestCarouselMediaFileIDCachingAndAction(t *testing.T) {
 	// Tap action button on page 1 -> delivers hook with action value and closes via editMessageCaption.
 	b.tg.Updates <- tap(23, mid, "car:"+cid+":act:0")
 	b.drained(t, 23)
-	testutil.Wait(t, "carousel action hook", func() bool { return len(b.called("hook")) == 1 })
 	want := "[carousel pick | page: 2/2 | value: more | message: " + strconv.Itoa(mid) + "] Photo B"
-	if got := b.called("hook")[0].Body["text"]; got != want {
-		t.Fatalf("action hook: got %q, want %q", got, want)
+	if hooks := b.called("hook"); len(hooks) != 1 || hooks[0].Body["text"] != want {
+		t.Fatalf("action hook: got %v, want %q", hooks, want)
 	}
 	if m := b.tg.Message(int64(mid)); len(m.Keyboard) != 0 || !strings.Contains(m.Text, "✓ More photos") {
 		t.Fatalf("closed media message: %+v", m)
@@ -196,7 +191,7 @@ func TestCarouselFailureAndReplacement(t *testing.T) {
 	}
 	sendCar := func(extra map[string]any) (string, int) {
 		body := map[string]any{
-			"pages":      []map[string]any{{"text": "A"}, {"text": "B"}},
+			"pages":      []map[string]any{{"text": "A"}, {"text": "B"}, {"text": "C"}},
 			"pick_label": "Pick",
 		}
 		for k, v := range extra {
@@ -239,46 +234,53 @@ func TestCarouselFailureAndReplacement(t *testing.T) {
 		t.Fatalf("retired carousel pick delivered hook: %v", b.called("hook"))
 	}
 
-	// 3. Failed page write after Telegram edit holds cursor until reconciled; Pick then sends B.
+	// 3. A lost edit response, failed page write, and failed cursor write each retain Next.
 	cid3, mid3 := sendCar(map[string]any{"key": "car-reconcile"})
-	db, err := sql.Open("sqlite", filepath.Join(b.cfg.StateDir, "yardr-tg.sqlite3"))
-	if err != nil {
-		t.Fatal(err)
+	dbPath := filepath.Join(b.cfg.StateDir, "yardr-tg.sqlite3")
+	next := tap(33, mid3, "car:"+cid3+":next")
+	assertRetained := func() {
+		polls := len(b.called("getUpdates"))
+		testutil.Wait(t, "poll after fault", func() bool { return len(b.called("getUpdates")) > polls })
+		if cur, _, err := b.st.Cursor(ctx, store.CursorTelegramOffset); err != nil || cur != 33 {
+			t.Fatalf("Next cursor=%d, want 33 (err=%v)", cur, err)
+		}
 	}
-	defer db.Close()
-	if _, err := db.Exec(`CREATE TRIGGER fail_car_page BEFORE UPDATE OF current_page ON carousels
-		BEGIN SELECT RAISE(ABORT, 'injected'); END;`); err != nil {
-		t.Fatal(err)
-	}
-	b.tg.Updates <- tap(33, mid3, "car:"+cid3+":next")
-	testutil.Wait(t, "telegram edited to B", func() bool { return b.tg.Message(int64(mid3)).Text == "B" })
-	if cur, _, _ := b.st.Cursor(ctx, store.CursorTelegramOffset); cur > 33 {
-		t.Fatalf("failed page write consumed update: cursor=%d", cur)
-	}
-	if _, err := db.Exec(`DROP TRIGGER fail_car_page;`); err != nil {
-		t.Fatal(err)
-	}
-	b.tg.Updates <- tap(33, mid3, "car:"+cid3+":next")
-	b.drained(t, 33)
-	if saved, _, _ := b.st.Carousel(ctx, cid3); saved.CurrentPage != 1 {
-		t.Fatalf("after retry reconcile: page=%d, want 1", saved.CurrentPage)
-	}
-
-	// 4. Lost Telegram edit response (Cut) also holds cursor and reconciles on retry before Pick.
 	editsBefore := len(b.called("editMessageText"))
 	b.tg.Cut.Store(true)
-	b.tg.Updates <- tap(34, mid3, "car:"+cid3+":next")
+	b.tg.Updates <- next
 	testutil.Wait(t, "cut edit attempt", func() bool { return len(b.called("editMessageText")) > editsBefore })
+	assertRetained()
 	b.tg.Cut.Store(false)
-	if cur, _, _ := b.st.Cursor(ctx, store.CursorTelegramOffset); cur > 34 {
-		t.Fatalf("unconfirmed edit consumed update: cursor=%d", cur)
+
+	testutil.ExecSQL(t, dbPath, `CREATE TRIGGER fail_car_page BEFORE UPDATE OF current_page ON carousels
+		BEGIN SELECT RAISE(ABORT, 'injected'); END`)
+	b.tg.Updates <- next
+	testutil.Wait(t, "Telegram edited to B", func() bool { return b.tg.Message(int64(mid3)).Text == "B" })
+	assertRetained()
+	testutil.ExecSQL(t, dbPath, `DROP TRIGGER fail_car_page;
+		CREATE TRIGGER fail_car_cursor BEFORE INSERT ON cursor WHEN NEW.name = 'telegram_offset'
+		BEGIN SELECT RAISE(ABORT, 'injected'); END`)
+	b.tg.Updates <- next
+	testutil.Wait(t, "page B committed", func() bool {
+		saved, ok, err := b.st.Carousel(ctx, cid3)
+		return err == nil && ok && saved.CurrentPage == 1
+	})
+	assertRetained()
+
+	// Replay the same unacknowledged update after reopening the bridge.
+	b.stop()
+	testutil.ExecSQL(t, dbPath, `DROP TRIGGER fail_car_cursor`)
+	b.stateDir = b.cfg.StateDir
+	b = startBridge(t, `read = "✍"`, b.fakes)
+	editsBefore = len(b.called("editMessageText"))
+	b.tg.Updates <- next
+	b.tg.Updates <- tap(34, mid3, "car:"+cid3+":pick")
+	b.drained(t, 34)
+	want := "[carousel pick | page: 2/3 | value: pick | message: " + strconv.Itoa(mid3) + "] B"
+	if hooks := b.called("hook"); len(hooks) != 1 || hooks[0].Body["text"] != want {
+		t.Fatalf("replayed Next changed Pick: got %v, want %q", hooks, want)
 	}
-	b.tg.Updates <- tap(34, mid3, "car:"+cid3+":next")
-	b.tg.Updates <- tap(35, mid3, "car:"+cid3+":pick")
-	b.drained(t, 35)
-	testutil.Wait(t, "reconciled pick hook", func() bool { return len(b.called("hook")) == 1 })
-	want := "[carousel pick | page: 1/2 | value: pick | message: " + strconv.Itoa(mid3) + "] A"
-	if got := b.called("hook")[0].Body["text"]; got != want {
-		t.Fatalf("reconciled pick: got %q, want %q", got, want)
+	if edits := len(b.called("editMessageText")) - editsBefore; edits != 1 {
+		t.Fatalf("replay and Pick made %d edits, want only Pick's edit", edits)
 	}
 }

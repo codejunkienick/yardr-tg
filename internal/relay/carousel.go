@@ -114,6 +114,11 @@ func (r *Relay) carouselTap(ctx context.Context, q *tg.CallbackQuery) error {
 }
 
 func (r *Relay) carouselFlip(ctx context.Context, q *tg.CallbackQuery, c store.Carousel, forward bool) error {
+	// Polling may replay the callback if advancing the cursor failed after the page commit.
+	if c.LastCallbackID != "" && c.LastCallbackID == q.ID {
+		r.answer(ctx, q, "", false)
+		return nil
+	}
 	n := len(c.Pages)
 	target := (c.CurrentPage - 1 + n) % n
 	if forward {
@@ -170,7 +175,7 @@ func (r *Relay) carouselFlip(ctx context.Context, q *tg.CallbackQuery, c store.C
 	}
 	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if uerr := r.st.UpdateCarouselPage(save, c.ID, target, c.Pages, r.now()); uerr != nil {
+	if uerr := r.st.UpdateCarouselPage(save, c.ID, target, c.Pages, q.ID, r.now()); uerr != nil {
 		r.log.Warn("relay: carousel page state not saved", "carousel", c.ID, "err", uerr)
 		return uerr
 	}

@@ -109,7 +109,6 @@ func startWith(t *testing.T, reactions string, setup ...func(*fakes)) *bridge {
 	t.Helper()
 	f := &fakes{y: testutil.NewYard(t)}
 	f.tg, f.bot = testutil.NewTelegram(t)
-	bot := f.bot
 	const card = `{"id":"ask:yt-2:1","kind":"stage_ask","state":"open","turn":1,"bead":"yt-2","ask":1,
 		"since":"2026-12-01T09:00:00Z","title":"Ship it?","options":[{"label":"Yes"},{"label":"No"}],
 		"actions":[{"action":"pick","label":"Pick","options":[{"number":1,"label":"Yes"},{"number":2,"label":"No"}]}]}`
@@ -122,6 +121,12 @@ func startWith(t *testing.T, reactions string, setup ...func(*fakes)) *bridge {
 	for _, fn := range setup {
 		fn(f)
 	}
+	return startBridge(t, reactions, f)
+}
+
+func startBridge(t *testing.T, reactions string, f *fakes) *bridge {
+	t.Helper()
+	bot := f.bot
 	hook := httptest.NewServer(http.HandlerFunc(f.hook))
 	t.Cleanup(hook.Close)
 	home := filepath.Dir(f.y.Socket)

@@ -317,6 +317,12 @@ var migrations = []migration{{
 	stmts: []string{
 		`ALTER TABLE peer_mail_pending ADD COLUMN parts_json TEXT NOT NULL DEFAULT '[]'`,
 	},
+}, {
+	version: 13,
+	name:    "carousel callback replay",
+	stmts: []string{
+		`ALTER TABLE carousels ADD COLUMN last_callback_id TEXT NOT NULL DEFAULT ''`,
+	},
 }}
 
 // foldTopic is the key configured topic names match and conflict by.
