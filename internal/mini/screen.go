@@ -109,15 +109,10 @@ func (s *Server) handleInterrupt(w http.ResponseWriter, r *http.Request, id stri
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "session": best.ID})
 }
 
-// screenTail strips a styled session screen to plain text (screenPlain).
-// Any screen the secret matcher flags is suppressed before clipping;
-// otherwise the answer is clipScreen of it.
+// screenTail is crewScreenTail's text, or "" for a withheld screen.
 func screenTail(screen string, hasSecret func(string) bool) string {
-	plain := screenPlain(screen)
-	if secretMatcher(hasSecret)(plain) {
-		return ""
-	}
-	return clipScreen(plain)
+	lines, _ := crewScreenTail(screen, hasSecret)
+	return lines
 }
 
 // crewSecretRE adds crew-screen credential shapes beyond isSuspectText:

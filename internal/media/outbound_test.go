@@ -286,3 +286,28 @@ func TestOutboundNeverOpensAProtectedPath(t *testing.T) {
 		f.Close()
 	}
 }
+
+func TestOutboundRefusesLinkedAndDeletedDescriptors(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "shot-*.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	link := f.Name() + ".link"
+	if err := os.Link(f.Name(), link); err != nil {
+		t.Fatal(err)
+	}
+	// Snapshot descriptor metadata before each unlink, as in a post-open race.
+	for _, name := range []string{link, f.Name()} {
+		opened, err := f.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(name); err != nil {
+			t.Fatal(err)
+		}
+		if openedAllowed(policy{}, f, opened, f.Name()) {
+			t.Errorf("descriptor allowed after unlinking %s", filepath.Base(name))
+		}
+	}
+}

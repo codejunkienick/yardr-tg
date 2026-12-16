@@ -40,7 +40,7 @@ func StripANSI(s string) string {
 }
 
 // skipEscape consumes one escape sequence starting at s[i] == ESC:
-// CSI (ESC [ … final), OSC (ESC ] … BEL or ESC \), charset/line 2-byte
+// CSI (ESC [ … final), OSC (ESC ] … BEL, ESC \, or the row end), charset/line 2-byte
 // sequences, and single-character escapes.
 func skipEscape(s string, i int) int {
 	j := i + 1
@@ -60,6 +60,9 @@ func skipEscape(s string, i int) int {
 			if s[j] == 0x07 {
 				return j + 1
 			}
+			if s[j] == '\r' || s[j] == '\n' { // unterminated: stop at the row end
+				return j
+			}
 			if s[j] == 0x1b && j+1 < len(s) && s[j+1] == '\\' {
 				return j + 2
 			}
@@ -77,19 +80,20 @@ func skipEscape(s string, i int) int {
 
 var rowBreakReplacer = strings.NewReplacer("\r", "", "\n", "")
 
-// HasSecret reports whether text (after stripping ANSI escape sequences)
+// HasSecret reports whether text (raw and with ANSI escape sequences stripped)
 // carries a credential assignment, Authorization/Bearer header, Bot API token
 // path, or the active botToken (full token or its secret half after ':').
 // It checks both the original row layout and the text with row breaks removed
 // so wrapped keys, values, or tokens cannot slip past a terminal wrap.
 // Callers must invoke this on the entire normalized screen before clipping.
 func HasSecret(text, botToken string) bool {
-	plain := StripANSI(text)
-	if hasSecretText(plain, botToken) {
-		return true
-	}
-	if strings.ContainsAny(plain, "\r\n") {
-		return hasSecretText(rowBreakReplacer.Replace(plain), botToken)
+	for _, s := range []string{text, StripANSI(text)} {
+		if hasSecretText(s, botToken) {
+			return true
+		}
+		if strings.ContainsAny(s, "\r\n") && hasSecretText(rowBreakReplacer.Replace(s), botToken) {
+			return true
+		}
 	}
 	return false
 }

@@ -365,6 +365,9 @@ func TestMiniScreen(t *testing.T) {
 		{"secret_wrap_key", "OPENAI_API_\nKEY=sk-live-val\n", ""},
 		{"secret_wrap_val", "OPENAI_API_KEY=\nsk-live-val\n", ""},
 		{"secret_wrap_token", testToken[:len(testToken)-4] + "\n" + testToken[len(testToken)-4:], ""},
+		{"secret_pem", "ok\n-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n", ""},
+		{"secret_url_cred", "git clone https://u:p@host/r.git\n", ""},
+		{"secret_cf", "BOT_\u200bTOKEN=abc", ""},
 		{"secret_preclip", "API_KEY=leaked\n" + many, ""},
 	} {
 		t.Run("tail/"+tc.name, func(t *testing.T) {

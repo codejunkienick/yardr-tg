@@ -1,10 +1,12 @@
 package media
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 
@@ -169,7 +171,7 @@ func openOutbound(policy Protector, path string, limit int64) (*os.File, int64, 
 		f.Close()
 		return nil, 0, refuse("attachment_file_missing_or_not_regular")
 	}
-	if named, err := os.Stat(path); err != nil || !os.SameFile(opened, named) || policy.IsProtectedPath(path) {
+	if !openedAllowed(policy, f, opened, path) {
 		f.Close()
 		return nil, 0, refuse("attachment_path_is_a_bridge_credential")
 	}
@@ -178,4 +180,21 @@ func openOutbound(policy Protector, path string, limit int64) (*os.File, int64, 
 		return nil, 0, refuse("attachment_exceeds_size_limit")
 	}
 	return f, opened.Size(), nil
+}
+
+// openedAllowed judges the open descriptor, not the name, which may have been
+// swapped since the open: on Linux the kernel's path for the descriptor goes
+// through the policy, and a file with other hard links is refused (another
+// name could be a protected one). Without /proc it falls back to the name
+// still matching the descriptor.
+func openedAllowed(policy Protector, f *os.File, opened os.FileInfo, path string) bool {
+	if st, ok := opened.Sys().(*syscall.Stat_t); !ok || st.Nlink > 1 {
+		return false
+	}
+	if resolved, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", f.Fd())); err == nil {
+		// The procfs suffix can mask credential filenames from the path policy.
+		return !strings.HasSuffix(resolved, " (deleted)") && !policy.IsProtectedPath(resolved)
+	}
+	named, err := os.Stat(path)
+	return err == nil && os.SameFile(opened, named) && !policy.IsProtectedPath(path)
 }

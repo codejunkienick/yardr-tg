@@ -803,7 +803,9 @@ func TestSecrets(t *testing.T) {
 	if !HasSecret("BOT_\x1b[31mTOKEN\x1b[0m=abc", "") || !HasSecret("Bearer abcdefghij", "") ||
 		!HasSecret("https://api.telegram.org/bot123:abc_1/getMe", "") || !HasSecret("s3cr3t", "99:s3cr3t") ||
 		!HasSecret("OPENAI_API_\nKEY=sk-live-1", "") || !HasSecret("OPENAI_API_KEY=\nsk-live-1", "") ||
-		!HasSecret("99:s3c\nr3t", "99:s3cr3t") || HasSecret("clean output", "99:s3cr3t") {
+		!HasSecret("99:s3c\nr3t", "99:s3cr3t") || !HasSecret("\x1b]0;x\nBearer abcdefghij", "") ||
+		!HasSecret("\x1b]x\r\nBOT_TOKEN=abc", "") || !HasSecret("\x1b[ Bearer abcdefghij", "") ||
+		!HasSecret("\x1b]x\n99:s3cr3t", "99:s3cr3t") || HasSecret("clean output", "99:s3cr3t") {
 		t.Fatal("HasSecret mismatch")
 	}
 }
