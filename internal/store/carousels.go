@@ -118,11 +118,3 @@ func (s *Store) CloseCarousel(ctx context.Context, id, pickedValue string, now t
 	n, err := res.RowsAffected()
 	return n == 1, err
 }
-
-// RetireCarouselByMessageID closes any open carousel bound to mid when its
-// Telegram message is replaced by another send.
-func (s *Store) RetireCarouselByMessageID(ctx context.Context, mid int64, now time.Time) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE carousels SET closed = 1, updated_at = ? WHERE message_id = ? AND closed = 0`,
-		ms(now), mid)
-	return err
-}

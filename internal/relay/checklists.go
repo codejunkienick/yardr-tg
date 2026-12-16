@@ -58,11 +58,25 @@ func RenderChecklist(c store.Checklist) (body, visible string, keyboard *tg.Inli
 	return body, visible, keyboard
 }
 
+// liveChecklist is the checklist mid still shows; one a replacement took over,
+// or may have, is store.ErrNotFound. The caller holds mid's edit lock.
+func (r *Relay) liveChecklist(ctx context.Context, mid int64) (store.Checklist, error) {
+	c, err := r.st.Checklist(ctx, mid)
+	if err != nil {
+		return c, err
+	}
+	key, err := r.st.PendingReplacement(ctx, mid)
+	if err == nil && (key != "" || c.ButtonToken == "") {
+		err = store.ErrNotFound
+	}
+	return c, err
+}
+
 // EditChecklist applies an API update to a saved checklist.
 func (r *Relay) EditChecklist(ctx context.Context, mid int64, apply func(*store.Checklist) error) (store.Checklist, error) {
 	unlock := r.LockMessageEdit(mid)
 	defer unlock()
-	c, err := r.st.Checklist(ctx, mid)
+	c, err := r.liveChecklist(ctx, mid)
 	if err != nil {
 		return c, err
 	}
@@ -85,7 +99,7 @@ func (r *Relay) checklistTap(ctx context.Context, q *tg.CallbackQuery) error {
 	mid := q.Message.MessageID
 	unlock := r.LockMessageEdit(mid)
 	defer unlock()
-	c, err := r.st.Checklist(ctx, mid)
+	c, err := r.liveChecklist(ctx, mid)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
 	}

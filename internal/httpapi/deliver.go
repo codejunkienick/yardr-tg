@@ -177,6 +177,32 @@ func (s *Server) deliverThroughLedger(ctx context.Context, ld ledgerDelivery) (r
 	return receipt{Delivered: true, MessageID: firstID, Conversation: conv}, false, nil
 }
 
+// replaceThroughLedger is deliverThroughLedger for ld's edit of the existing
+// message mid, which takes over the message's controls. The message's edit
+// lock is held from before the edit until its outcome is stored. An edit
+// Telegram confirmed and the store did not is answered as ambiguous: its key
+// stays pending, so a retry never edits again and old taps stay fenced off.
+func (s *Server) replaceThroughLedger(ctx context.Context, ld ledgerDelivery, mid int64, asks []store.AgentAsk) (receipt, bool) {
+	ld.prepare = func(ctx context.Context) (func(), string) {
+		unlock := s.relay.LockMessageEdit(mid)
+		if err := s.st.BeginReplacement(ctx, ld.key, mid, asks, s.now()); err != nil {
+			s.log.Warn("httpapi: replacement not recorded", "msg", mid, "err", err)
+			return unlock, reasonNotSent
+		}
+		return unlock, ""
+	}
+	ld.commit = func(save context.Context, _ string) error {
+		return s.st.FinishReplacement(save, ld.key, mid, asks, s.now())
+	}
+	r, replayed, err := s.deliverThroughLedger(ctx, ld)
+	if err != nil {
+		s.log.Error("httpapi: replacement outcome not recorded", "msg", mid, "err", err)
+		return receipt{Conversation: ld.route.Conversation, Reason: reasonAmbiguous, FailureKind: permanent}, false
+	}
+	r.Replaced = r.Delivered
+	return r, replayed
+}
+
 // optionLineRE is one lettered option line of the visible text: a bullet,
 // one capital A-D, then ':', ')' or a spaced dash.
 var optionLineRE = regexp.MustCompile(`^\s*(?:[•\-*]\s*)?([A-D])(?::|\)|\s+[-—])`)
@@ -286,32 +312,23 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 		return fail("invalid_keyboard")
 	}
 	var fallback string
-	r, replayed, _ := s.deliverThroughLedger(ctx, ledgerDelivery{
+	mediaKind, fmtName := "text", "plain"
+	if len(o.files) == 1 {
+		mediaKind = o.files[0].Kind
+	}
+	if o.format != "plain" {
+		fmtName = "html"
+	}
+	for i := range o.asks {
+		a := &o.asks[i]
+		a.ConversationID, a.ThreadID, a.Question, a.Format, a.Media = conv, o.route.Thread, body, fmtName, mediaKind
+	}
+	ld := ledgerDelivery{
 		key:                o.key,
 		fp:                 fp,
 		route:              o.route,
 		method:             "send",
 		skipOutboundPosted: !o.notice && !o.mirror,
-		prepare: func(ctx context.Context) (func(), string) {
-			var unlock func()
-			if o.replaceMessageID > 0 {
-				unlock = s.relay.LockMessageEdit(o.replaceMessageID)
-			}
-			mediaKind, fmtName := "text", "plain"
-			if len(o.files) == 1 {
-				mediaKind = o.files[0].Kind
-			}
-			if o.format != "plain" {
-				fmtName = "html"
-			}
-			for _, a := range o.asks {
-				a.ConversationID, a.ThreadID, a.Question, a.Format, a.Media = conv, o.route.Thread, body, fmtName, mediaKind
-				if err := s.st.PutAgentAsk(ctx, a, s.now()); err != nil {
-					return unlock, reasonNotSent
-				}
-			}
-			return unlock, ""
-		},
 		send: func(ctx context.Context) (string, error) {
 			var ids []string
 			var err error
@@ -321,22 +338,6 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 			}
 			return strings.Join(ids, ","), nil
 		},
-		beforeCommit: func(save context.Context, receiptID string) {
-			firstID, _, _ := strings.Cut(receiptID, ",")
-			if o.replaceMessageID > 0 {
-				keep := make([]string, len(o.asks))
-				for i, a := range o.asks {
-					keep[i] = a.ID
-				}
-				_ = s.st.SupersedeAgentAsks(save, o.replaceMessageID, keep)
-				_ = s.st.RetireCarouselByMessageID(save, o.replaceMessageID, s.now())
-			}
-			for _, a := range o.asks {
-				if mid, _ := strconv.ParseInt(firstID, 10, 64); mid > 0 {
-					_ = s.st.BindAgentAsk(save, a.ID, mid, s.now())
-				}
-			}
-		},
 		afterSend: func(save context.Context, receiptID string) {
 			firstID, _, _ := strings.Cut(receiptID, ",")
 			if !o.notice && !o.mirror {
@@ -344,12 +345,33 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 			}
 			s.logSent(save, conv, firstID, visible, o.files, o.replaceMessageID > 0)
 		},
-	})
+	}
+	var r receipt
+	var replayed bool
+	if o.replaceMessageID > 0 {
+		r, replayed = s.replaceThroughLedger(ctx, ld, o.replaceMessageID, o.asks)
+	} else {
+		ld.prepare = func(ctx context.Context) (func(), string) {
+			for _, a := range o.asks {
+				if err := s.st.PutAgentAsk(ctx, a, s.now()); err != nil {
+					return nil, reasonNotSent
+				}
+			}
+			return nil, ""
+		}
+		// An ask this leaves unbound is bound by its first tap.
+		ld.beforeCommit = func(save context.Context, receiptID string) {
+			firstID, _, _ := strings.Cut(receiptID, ",")
+			for _, a := range o.asks {
+				if mid, _ := strconv.ParseInt(firstID, 10, 64); mid > 0 {
+					_ = s.st.BindAgentAsk(save, a.ID, mid, s.now())
+				}
+			}
+		}
+		r, replayed, _ = s.deliverThroughLedger(ctx, ld)
+	}
 	if !r.Delivered {
 		return r
-	}
-	if o.replaceMessageID > 0 {
-		r.Replaced = true
 	}
 	if !replayed {
 		switch {

@@ -59,27 +59,15 @@ func (r *Relay) agentTap(ctx context.Context, update int64, q *tg.CallbackQuery)
 		r.answer(ctx, q, "", false)
 		return nil
 	}
-	a, found, err := r.st.AgentAskByID(ctx, prefix+id)
-	if err != nil {
-		return fmt.Errorf("lookup agent ask: %w", err)
-	}
-	label := ""
-	for _, o := range a.Options {
-		if o.Data == q.Data {
-			label = o.Text
-		}
-	}
 	mid := q.Message.MessageID
-	if !found || label == "" || (a.MessageID != 0 && a.MessageID != mid) {
+	a, label, err := r.tappedAsk(ctx, prefix+id, q.Data, mid)
+	if err != nil {
+		return err
+	}
+	if label == "" {
 		r.log.Info("relay: agent tap dropped", "update", update)
 		r.answer(ctx, q, "", false)
 		return nil
-	}
-	if a.MessageID == 0 { // its send's receipt was unconfirmed: the first tap binds it
-		if err := r.st.BindAgentAsk(ctx, a.ID, mid, r.now()); err != nil {
-			return fmt.Errorf("bind agent ask: %w", err)
-		}
-		a.MessageID = mid
 	}
 	question := a.Question
 	if a.Format == "html" {
@@ -126,6 +114,49 @@ func (r *Relay) agentTap(ctx context.Context, update int64, q *tg.CallbackQuery)
 	return nil
 }
 
+// tappedAsk is the ask a tap of data on mid names and its button's label, ""
+// when the tap reaches nobody. A replacement of mid in flight settles first,
+// and none starts before an unbound ask is bound.
+func (r *Relay) tappedAsk(ctx context.Context, id, data string, mid int64) (store.AgentAsk, string, error) {
+	unlock := r.LockMessageEdit(mid)
+	defer unlock()
+	a, found, err := r.askOn(ctx, id, mid)
+	if err != nil {
+		return a, "", fmt.Errorf("lookup agent ask: %w", err)
+	}
+	if !found || (a.MessageID != 0 && a.MessageID != mid) || (a.Superseded && a.Answer == "") {
+		return a, "", nil
+	}
+	label := ""
+	for _, o := range a.Options {
+		if o.Data == data {
+			label = o.Text
+		}
+	}
+	if label != "" && a.MessageID == 0 { // its send's receipt was unconfirmed: the first tap binds it
+		if err := r.st.BindAgentAsk(ctx, a.ID, mid, r.now()); err != nil {
+			return a, "", fmt.Errorf("bind agent ask: %w", err)
+		}
+		a.MessageID = mid
+	}
+	return a, label, nil
+}
+
+// askOn is the ask of that id as mid shows it: superseded too while the
+// outcome of another send's replacement of mid is not recorded. The caller
+// holds mid's edit lock.
+func (r *Relay) askOn(ctx context.Context, id string, mid int64) (store.AgentAsk, bool, error) {
+	a, ok, err := r.st.AgentAskByID(ctx, id)
+	if err != nil || !ok {
+		return a, ok, err
+	}
+	key, err := r.st.PendingReplacement(ctx, mid)
+	if key != "" && !strings.HasSuffix(id, ":"+AskID(key)) {
+		a.Superseded = true
+	}
+	return a, ok, err
+}
+
 func (r *Relay) relayTap(ctx context.Context, a store.AgentAsk, provider, kind, text string) error {
 	route, err := r.topics.route(ctx, a.ThreadID)
 	if err != nil {
@@ -143,7 +174,7 @@ func (r *Relay) relayTap(ctx context.Context, a store.AgentAsk, provider, kind, 
 func (r *Relay) editAsk(ctx context.Context, a store.AgentAsk, mid int64) {
 	unlock := r.LockMessageEdit(mid)
 	defer unlock()
-	cur, ok, err := r.st.AgentAskByID(ctx, a.ID)
+	cur, ok, err := r.askOn(ctx, a.ID, mid)
 	if err != nil || !ok || cur.Superseded || (cur.MessageID != 0 && cur.MessageID != mid) {
 		return
 	}

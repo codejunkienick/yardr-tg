@@ -71,7 +71,7 @@ func (s *Server) apiRich(ctx context.Context, req request, keyHeader string) (an
 	}
 	var rt relay.Route
 	if replaceID > 0 {
-		rt, err = s.replaceRoute(ctx, req, "", replaceID)
+		rt, err = s.replaceRoute(ctx, req, key, replaceID)
 	} else {
 		rt, err = s.route(ctx, req)
 	}
@@ -94,23 +94,35 @@ func (s *Server) apiRich(ctx context.Context, req request, keyHeader string) (an
 		}
 		p.ReplyMarkup = o.keyboard
 	}
-	if replaceID > 0 {
-		unlock := s.relay.LockMessageEdit(replaceID)
-		defer unlock()
-		e, err := s.bot.EditMessageRichMessage(ctx, tg.EditMessageRichMessageParams{
-			ChatID: p.ChatID, MessageID: replaceID, RichMessage: raw, ReplyMarkup: p.ReplyMarkup})
-		r := telegramReceipt(err)
-		r.Conversation = conv
-		if err == nil {
-			changed := !e.NotModified
-			r.MessageID, r.Replaced, r.Changed = strconv.FormatInt(replaceID, 10), true, &changed
-		}
-		return r, nil
-	}
 	what := map[string]any{"conversation": conv, "rich": obj, "silent": p.DisableNotification,
 		"protect": p.ProtectContent, "keyboard": p.ReplyMarkup}
 	if p.MessageEffectID != "" {
 		what["effect"] = p.MessageEffectID
+	}
+	if replaceID > 0 {
+		what["replace_message_id"] = replaceID
+		var changed *bool // known only to the call that made the edit
+		r, _ := s.replaceThroughLedger(ctx, ledgerDelivery{
+			key:                key,
+			fp:                 fingerprint(what),
+			route:              rt,
+			method:             "editMessageText",
+			skipOutboundPosted: true,
+			send: func(ctx context.Context) (string, error) {
+				e, err := s.bot.EditMessageRichMessage(ctx, tg.EditMessageRichMessageParams{
+					ChatID: p.ChatID, MessageID: replaceID, RichMessage: raw, ReplyMarkup: p.ReplyMarkup})
+				if err != nil {
+					return "", err
+				}
+				edited := !e.NotModified
+				changed = &edited
+				return strconv.FormatInt(replaceID, 10), nil
+			},
+		}, replaceID, nil)
+		if r.Delivered {
+			r.Changed = changed
+		}
+		return r, nil
 	}
 	// Every path passes the /v1/send policy before the ledger is touched.
 	if len(atts) > 0 {

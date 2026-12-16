@@ -637,4 +637,65 @@ func TestSendReplaceMessageID(t *testing.T) {
 	if c1 != 200 || c2 != 200 || b.tg.Message(int64(midN)).Text != "race2" || ok1 || !ok2 {
 		t.Fatalf("serialized state mismatch: c=%d/%d tg=%q ok1=%v ok2=%v", c1, c2, b.tg.Message(int64(midN)).Text, ok1, ok2)
 	}
+	// A replaced checklist ignores queued taps and edits but keeps its owed batch.
+	_, ans = b.post(t, "/v1/checklist", secret, map[string]any{"title": "List", "interactive": true, "tasks": []map[string]any{{"id": "a", "text": "A"}}})
+	list, _ := strconv.Atoi(ans["message_id"].(string))
+	box := b.tg.Message(int64(list)).Keyboard[0][0].CallbackData
+	b.tg.Updates <- tap(52, list, box)
+	b.drained(t, 52)
+	_, ans = send(map[string]any{"text": "done", "key": "list-rep", "replace_message_id": list})
+	b.tg.Updates <- tap(53, list, box)
+	b.drained(t, 53)
+	cEdit, _ := b.post(t, "/v1/checklist-edit", secret, map[string]any{"message_id": list, "title": "Back"})
+	if batch, owed, err := b.st.NextChecklistBatch(t.Context()); ans["replaced"] != true || cEdit != 400 || err != nil || !owed || batch.ID != "q52" || b.tg.Message(int64(list)).Text != "done" {
+		t.Fatalf("replaced checklist: %v edit=%d batch=%+v %v msg=%+v", ans, cEdit, batch, err, b.tg.Message(int64(list)))
+	}
+	// A store failure after the edit is ambiguous, rolls back whole and fences the old ask off; the new one still answers.
+	oldID, newID, owedID, unbID := relay.AskID("old"), relay.AskID("new"), relay.AskID("owed"), relay.AskID("unb")
+	_, ans = send(map[string]any{"text": "old?", "key": "old", "keyboard": kb("ask:" + oldID + ":a")})
+	q, _ := strconv.Atoi(ans["message_id"].(string))
+	testutil.ExecSQL(t, dbPath, `CREATE TRIGGER keep_asks BEFORE DELETE ON agent_asks BEGIN SELECT RAISE(ABORT,'kept'); END`)
+	hooks, newReq := len(b.called("hook")), map[string]any{"text": "new?", "key": "new", "replace_message_id": q, "keyboard": kb("ask:" + newID + ":b")}
+	_, ans = send(newReq)
+	edits := len(b.called("editMessageText"))
+	_, again := send(newReq)
+	b.tg.Updates <- tap(54, q, "ask:"+oldID+":a")
+	b.drained(t, 54)
+	ask, _, _ = b.st.AgentAskByID(t.Context(), "ask:"+newID)
+	_, oldStill, _ := b.st.AgentAskByID(t.Context(), "ask:"+oldID)
+	if d, _, _ := b.st.Delivery(t.Context(), "new"); ans["delivered"] == true || ans["reason"] != "ambiguous_delivery_requires_manual_reconciliation" || again["reason"] != ans["reason"] ||
+		d.Status != store.DeliveryPending || !oldStill || ask.MessageID != int64(q) || len(b.called("hook")) != hooks || len(b.called("editMessageText")) != edits {
+		t.Fatalf("failed finish: %v / %v %+v old=%v %+v hooks=%d", ans, again, d, oldStill, ask, len(b.called("hook"))-hooks)
+	}
+	b.tg.Updates <- tap(55, q, "ask:"+newID+":b")
+	b.drained(t, 55)
+	if len(b.called("hook")) != hooks+1 || b.tg.Message(int64(q)).Text != "new?\n✓ Go" {
+		t.Fatalf("new ask after failed finish: %+v", b.tg.Message(int64(q)))
+	}
+	// Staged replacement asks (unanswered and answered-unrelayed) are retired by reconciliation B before late taps drain.
+	_, ans = send(map[string]any{"text": "owed?", "key": "owed", "replace_message_id": q, "keyboard": kb("ask:" + owedID + ":o")})
+	if won, err := b.st.AnswerAgentAsk(t.Context(), "ask:"+owedID, "Go", time.Now()); ans["reason"] != "ambiguous_delivery_requires_manual_reconciliation" || err != nil || !won {
+		t.Fatalf("owed staged ask: %v won=%v err=%v", ans, won, err)
+	}
+	_, ans = send(map[string]any{"text": "unb?", "key": "unb", "replace_message_id": q, "keyboard": kb("ask:" + unbID + ":u")})
+	if ans["reason"] != "ambiguous_delivery_requires_manual_reconciliation" {
+		t.Fatalf("unb staged ask: %v", ans)
+	}
+	// The next replacement settles the unresolved ones: late tap on unb is dropped, owed still relays without redraw, next works.
+	testutil.ExecSQL(t, dbPath, `DROP TRIGGER keep_asks`)
+	_, ans = send(map[string]any{"text": "go", "key": "next", "replace_message_id": q, "keyboard": kb("act:" + relay.AskID("next") + ":c")})
+	b.tg.Updates <- tap(56, q, "ask:"+unbID+":u")
+	b.drained(t, 56)
+	_, unbStill, _ := b.st.AgentAskByID(t.Context(), "ask:"+unbID)
+	if ans["replaced"] != true || unbStill || len(b.called("hook")) != hooks+1 || b.tg.Message(int64(q)).Text != "go" {
+		t.Fatalf("late staged tap: %v unbStill=%v hooks=%d msg=%+v", ans, unbStill, len(b.called("hook"))-hooks, b.tg.Message(int64(q)))
+	}
+	b.tg.Updates <- tap(57, q, "ask:"+owedID+":o")
+	b.drained(t, 57)
+	owedAsk, owedOK, _ := b.st.AgentAskByID(t.Context(), "ask:"+owedID)
+	b.tg.Updates <- tap(58, q, "act:"+relay.AskID("next")+":c")
+	b.drained(t, 58)
+	if _, stale, _ := b.st.AgentAskByID(t.Context(), "ask:"+oldID); stale || !owedOK || !owedAsk.Superseded || !owedAsk.Relayed || b.tg.Message(int64(q)).Text != "go" || len(b.called("hook")) != hooks+3 {
+		t.Fatalf("settled replacement: stale=%v owed=%v %+v msg=%+v hooks=%d", stale, owedOK, owedAsk, b.tg.Message(int64(q)), len(b.called("hook"))-hooks)
+	}
 }

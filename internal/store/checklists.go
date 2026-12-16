@@ -10,7 +10,8 @@ import (
 	"time"
 )
 
-// Checklist is the state of a bridge-owned Telegram message.
+// Checklist is the state of a bridge-owned Telegram message. An empty
+// ButtonToken marks one whose message a replacement edit took over.
 type Checklist struct {
 	MessageID      int64
 	ConversationID string

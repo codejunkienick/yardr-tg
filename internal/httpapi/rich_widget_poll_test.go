@@ -38,13 +38,24 @@ func TestRichReplace(t *testing.T) {
 			t.Fatalf("%s: %d", name, code)
 		}
 	}
+	// A keyed edit replays its receipt and never reverts a newer one.
+	keyed := func(path, key, text string) map[string]any {
+		_, ans := b.post(t, path, secret, map[string]any{"rich_message": map[string]any{"markdown": text}, "replace_message_id": id, "key": key})
+		return ans
+	}
+	a, newer, retry, other := keyed("/v1/rich", "A", "a"), keyed("/v1/send", "B", "b"), keyed("/v1/send", "A", "a"), keyed("/v1/rich", "A", "c")
+	if a["changed"] != true || newer["changed"] != true || retry["delivered"] != true || retry["replaced"] != true || retry["message_id"] != sent["message_id"] ||
+		retry["changed"] != nil || other["reason"] != "idempotency_key_conflict" || len(b.called("editMessageText")) != 4 {
+		t.Fatalf("keyed edits: %v / %v / %v / %v", a, newer, retry, other)
+	}
 	_ = b.relay.Topics().EnsureConfigured(t.Context())
-	for _, key := range []string{"", "p1"} {
-		if code, _ := b.post(t, "/v1/rich", secret, map[string]any{"rich_message": rich, "replace_message_id": id, "topic": "ops", "key": key}); code != 400 {
-			t.Fatalf("cross-conv replace (key=%q): %d", key, code)
+	for key, want := range map[string]int{"": 400, "p1": 200} { // a saved key conflicts, as on /v1/send
+		code, ans := b.post(t, "/v1/rich", secret, map[string]any{"rich_message": rich, "replace_message_id": id, "topic": "ops", "key": key})
+		if code != want || ans["delivered"] == true {
+			t.Fatalf("cross-conv replace (key=%q): %d %v", key, code, ans)
 		}
 	}
-	if n := len(b.called("editMessageText")); n != 2 {
+	if n := len(b.called("editMessageText")); n != 4 {
 		t.Fatalf("editMessageText calls = %d", n)
 	}
 }

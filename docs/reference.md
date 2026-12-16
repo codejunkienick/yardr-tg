@@ -112,7 +112,9 @@ The `yardr-tg init` connector template ships one `topic` call (`action`) under `
 - With no attachments, the bridge calls Telegram `editMessageText` (updating text and `keyboard`).
 - With one `photo`, `video`, or `document` attachment, the bridge calls Telegram `editMessageMedia` (updating media, caption, and `keyboard`).
 - Combining `replace_message_id` with `reply_to`, multi-file `attachments` albums, or `voice`/`video_note` attachments is refused with `400`.
-- Replacing a message supersedes any prior open `agent_asks` bound to that `message_id`, updates the outbound message log for `/v1/read`, and returns `{"delivered": true, "message_id": "<id>", "conversation": "...", "replaced": true}` (preserving idempotency key semantics).
+- Replacing a message retires the controls it carried (open asks, a carousel, a checklist), updates the outbound message log for `/v1/read`, and returns `{"delivered": true, "message_id": "<id>", "conversation": "...", "replaced": true}` (preserving idempotency key semantics). A checklist update still owed to the crew is delivered; `/v1/checklist-edit` then refuses the message.
+- If the edit reached Telegram but could not be recorded, the answer is `ambiguous_delivery_requires_manual_reconciliation`. Retrying that key never edits again and the old controls stay inactive; send the wanted content under a new key to settle it.
+- A `rich_message` edit (here or on `/v1/rich`) follows the same rules. Retrying its key replays the receipt, without `changed`, and never reverts a newer edit; the same key with other content is `idempotency_key_conflict`.
 
 ### Checklists
 

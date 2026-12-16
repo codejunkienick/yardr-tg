@@ -82,7 +82,11 @@ func (r *Relay) carouselTap(ctx context.Context, q *tg.CallbackQuery) error {
 	if err != nil {
 		return err
 	}
-	if !found || c.MessageID != mid || c.Closed || len(c.Pages) == 0 {
+	replacing, err := r.st.PendingReplacement(ctx, mid)
+	if err != nil {
+		return err
+	}
+	if !found || c.MessageID != mid || c.Closed || replacing != "" || len(c.Pages) == 0 {
 		r.answer(ctx, q, "", false)
 		return nil
 	}

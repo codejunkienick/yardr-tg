@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"strings"
 	"time"
 )
 
 // AgentAsk is one agent keyboard's ask:<id> or act:<id>: the message it went
-// out on (0 until confirmed), what it asked and the buttons it carries.
+// out on (0 until confirmed for a new send; the target message for a
+// replacement), what it asked and the buttons it carries.
 type AgentAsk struct {
 	ID             string
 	MessageID      int64
@@ -35,45 +35,29 @@ type AskOption struct {
 // PutAgentAsk records an ask before its message goes out; a replay of the
 // same send keeps the row (and its answer) as it stands.
 func (s *Store) PutAgentAsk(ctx context.Context, a AgentAsk, now time.Time) error {
+	return putAgentAsk(ctx, s.db, a, now)
+}
+
+func putAgentAsk(ctx context.Context, db execer, a AgentAsk, now time.Time) error {
 	opts, err := json.Marshal(a.Options)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO agent_asks (id, conversation_id, thread_id, question, format, media, options,
-		created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
-		a.ID, a.ConversationID, a.ThreadID, a.Question, a.Format, a.Media, string(opts), ms(now), ms(now))
+	_, err = db.ExecContext(ctx, `INSERT INTO agent_asks (id, message_id, conversation_id, thread_id, question, format, media, options,
+		created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET message_id = excluded.message_id WHERE agent_asks.message_id = 0 AND excluded.message_id > 0`,
+		a.ID, a.MessageID, a.ConversationID, a.ThreadID, a.Question, a.Format, a.Media, string(opts), ms(now), ms(now))
 	return err
 }
 
 // BindAgentAsk records the message an ask went out on.
 func (s *Store) BindAgentAsk(ctx context.Context, id string, messageID int64, now time.Time) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE agent_asks SET message_id = ?, updated_at = ? WHERE id = ?`, messageID, ms(now), id)
+	_, err := bindAgentAsk(ctx, s.db, id, messageID, now)
 	return err
 }
 
-// SupersedeAgentAsks removes prior open or already-relayed asks bound to
-// messageID other than keep, and marks answered-but-unrelayed asks superseded
-// so their owed relay still completes without redrawing the replaced message.
-func (s *Store) SupersedeAgentAsks(ctx context.Context, messageID int64, keep []string) error {
-	if messageID <= 0 {
-		return nil
-	}
-	return s.tx(ctx, func(tx *sql.Tx) error {
-		where := `message_id = ?`
-		args := []any{messageID}
-		if len(keep) > 0 {
-			for _, id := range keep {
-				args = append(args, id)
-			}
-			ph := strings.TrimSuffix(strings.Repeat("?,", len(keep)), ",")
-			where += ` AND id NOT IN (` + ph + `)`
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM agent_asks WHERE `+where+` AND (answer IS NULL OR relayed = 1)`, args...); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, `UPDATE agent_asks SET superseded = 1 WHERE `+where+` AND answer IS NOT NULL AND relayed = 0`, args...)
-		return err
-	})
+func bindAgentAsk(ctx context.Context, db execer, id string, messageID int64, now time.Time) (sql.Result, error) {
+	return db.ExecContext(ctx, `UPDATE agent_asks SET message_id = ?, updated_at = ? WHERE id = ?`, messageID, ms(now), id)
 }
 
 // AgentAskByID is the ask of that id.

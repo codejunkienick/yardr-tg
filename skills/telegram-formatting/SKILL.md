@@ -60,7 +60,7 @@ yardr call <source> send \
 
 - Media `type` is `photo`, `video`, `document` or `audio`; `attachments` maps 1–10 names to absolute paths. Reference uploads inline as `tg://photo|video|document|audio?id=<id>` inside `markdown` (`![shot](tg://photo?id=shot)`) or `html` (`<img src="tg://photo?id=shot"/>`).
 - Ideas (non-limiting): structured summaries and tables, visual reports with inline screenshots or PDFs, option comparisons with collapsible `<details>` sections, multi-image galleries.
-- `replace_message_id=<message_id>` edits a previously sent rich message in place (live dashboards, "Show more"); `keyboard` is allowed, `effect`, `silent`, `protect_content` and `attachments` are refused. An identical edit returns `changed: false`.
+- `replace_message_id=<message_id>` edits a previously sent rich message in place (live dashboards, "Show more"); `keyboard` is allowed, `effect`, `silent`, `protect_content` and `attachments` are refused. An identical edit returns `changed: false`; retrying the same `key` replays the receipt without editing again.
 - Routing (`topic`/`conversation`), `silent`, `key`, `keyboard` and `effect` work as on `send`.
 
 ## Message effects
