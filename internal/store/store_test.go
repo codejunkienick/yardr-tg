@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -85,6 +86,20 @@ func TestOpenWALPragmasAndSchema(t *testing.T) {
 	s2.Close()
 	if _, err := Open(ctx, path); err == nil || !strings.Contains(err.Error(), "v99 is newer") {
 		t.Fatalf("newer schema: %v", err)
+	}
+}
+
+func TestOpenTightensDatabaseModes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bridge.db")
+	sfx := []string{"", "-wal", "-shm"}
+	for _, x := range sfx {
+		os.WriteFile(path+x, nil, 0o644)
+	}
+	openAt(t, path)
+	for _, x := range sfx {
+		if fi, err := os.Stat(path + x); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("%q: %v %v", x, fi, err)
+		}
 	}
 }
 

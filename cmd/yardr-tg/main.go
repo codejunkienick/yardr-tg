@@ -198,6 +198,9 @@ func build(ctx context.Context, cfg *config.Config, token, secret, hookSecret, h
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
 		return nil, errors.New("state_dir is not writable")
 	}
+	if err := os.Chmod(cfg.StateDir, 0o700); err != nil {
+		return nil, errors.New("state_dir permissions cannot be tightened")
+	}
 	st, err := store.Open(ctx, filepath.Join(cfg.StateDir, DBName))
 	if err != nil {
 		return nil, err
@@ -279,17 +282,8 @@ func build(ctx context.Context, cfg *config.Config, token, secret, hookSecret, h
 func (d *daemon) run(ctx context.Context, ln net.Listener, log *slog.Logger) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var wg sync.WaitGroup
-	goRun := func(name string, fn func() error) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if err := fn(); err != nil && ctx.Err() == nil {
-				log.Error("yardr-tg: "+name+" stopped", "err", err)
-				cancel()
-			}
-		}()
-	}
+	g := &supervisor{ctx: ctx, cancel: cancel, log: log, failed: make(chan error, 1)}
+	goRun := g.run
 	goRun("http api", func() error { return d.api.Serve(ctx, ln) })
 	// Subscribed before the stream runs, so it misses nothing; a mirror that
 	// cannot start is paused, not the bridge.
@@ -320,8 +314,48 @@ func (d *daemon) run(ctx context.Context, ln net.Listener, log *slog.Logger) err
 	log.Info("yardr-tg: ready; private allowlist enforced", "listen", d.cfg.HTTP.Listen)
 	err := d.relay.Run(ctx)
 	cancel()
-	wg.Wait()
-	return err
+	return g.wait(err)
+}
+
+// supervisor runs the daemon's subsystems; the first one to fail with a
+// live context stops the rest and, unless the poll already failed, becomes
+// the daemon's error so the service manager restarts it.
+type supervisor struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	log    *slog.Logger
+	wg     sync.WaitGroup
+	failed chan error
+}
+
+func (g *supervisor) run(name string, fn func() error) {
+	g.wg.Add(1)
+	go func() {
+		defer g.wg.Done()
+		if err := fn(); err != nil && g.ctx.Err() == nil {
+			g.log.Error("yardr-tg: "+name+" stopped", "err", err)
+			select {
+			case g.failed <- fmt.Errorf("%s stopped: %w", name, err):
+			default:
+			}
+			g.cancel()
+		}
+	}()
+}
+
+// wait returns once every subsystem has stopped: the poll's error if any
+// (so a 409 Conflict keeps its exit code), else the first subsystem's.
+func (g *supervisor) wait(poll error) error {
+	g.wg.Wait()
+	if poll != nil {
+		return poll
+	}
+	select {
+	case err := <-g.failed:
+		return err
+	default:
+		return nil
+	}
 }
 
 // maxMenu is how many commands Telegram's "/" menu takes.

@@ -8,6 +8,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -50,6 +52,13 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	if err := migrate(ctx, db, time.Now()); err != nil {
 		db.Close()
 		return nil, err
+	}
+	// The database holds chat content: owner-only, WAL sidecars included.
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if err := os.Chmod(path+suffix, 0o600); err != nil && (suffix == "" || !errors.Is(err, fs.ErrNotExist)) {
+			db.Close()
+			return nil, errors.New("store: database permissions cannot be tightened")
+		}
 	}
 	return s, nil
 }

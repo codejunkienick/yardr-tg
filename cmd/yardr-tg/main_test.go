@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -21,6 +22,32 @@ import (
 	"yardr-tg/internal/tg"
 	"yardr-tg/internal/yard"
 )
+
+func TestSupervisorPropagatesSubsystemFailure(t *testing.T) {
+	boom, poll := errors.New("boom"), errors.New("poll")
+	for _, c := range []struct{ sub, poll, want error }{{boom, nil, boom}, {boom, poll, poll}, {nil, nil, nil}} {
+		ctx, cancel := context.WithCancel(context.Background())
+		g := &supervisor{ctx: ctx, cancel: cancel, log: slog.New(slog.DiscardHandler), failed: make(chan error, 1)}
+		g.run("x", func() error { return c.sub })
+		if err := g.wait(c.poll); !errors.Is(err, c.want) {
+			t.Fatalf("got %v want %v", err, c.want)
+		}
+		cancel()
+	}
+}
+
+func TestBuildTightensStateDir(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // getMe fails offline; the directory is tightened before it
+	_, _ = build(ctx, &config.Config{StateDir: dir}, "t", "s", "h", "", slog.New(slog.DiscardHandler))
+	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("state_dir %v %v", fi, err)
+	}
+}
 
 func TestExitCodes(t *testing.T) {
 	conflict := fmt.Errorf("relay: %w", &tg.APIError{Method: "getUpdates", Code: 409})
