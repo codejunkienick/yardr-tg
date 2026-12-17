@@ -134,6 +134,7 @@ func TestNudgeHeldPaneTail(t *testing.T) {
 		{"wrap key", "OPENAI_API_\nKEY=SYNTHETIC_VAL\n", "", ""},
 		{"wrap val", "OPENAI_API_KEY=\nSYNTHETIC_VAL\n", "", ""},
 		{"wrap token", "› draft\n123:sec\nret\n", "", ""},
+		{"unterminated escape", "\x1b[ Bearer abcdefghij\n› draft\n", "", ""},
 		{"token prose", "token expired\nask\n", "", "<pre>token expired\nask</pre>"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

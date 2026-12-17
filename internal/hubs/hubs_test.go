@@ -297,6 +297,7 @@ func TestNudgeConfirmationShowsPaneTail(t *testing.T) {
 		{"secret-wrap-val", "OPENAI_API_KEY=\nsk-live-val\n", "", false, nil, []string{"sk-live-val"}, 1},
 		{"secret-wrap-token", "12345:HubSec\nretHalf\n", "", false, nil, []string{"HubSec", "retHalf"}, 1},
 		{"secret-preclip", "API_KEY=topsecret\n" + strings.Join(many, "\n"), "", false, nil, []string{"topsecret", "line13"}, 1},
+		{"secret-unterminated-escape", "\x1b[ Bearer abcdefghij\n", "", false, nil, []string{"abcdefghij"}, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t, nil)

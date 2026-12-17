@@ -125,11 +125,13 @@ func (r *Relay) nudgeHeldTail(ctx context.Context, crew string) string {
 	if err != nil {
 		return ""
 	}
-	plain := config.StripANSI(screen)
+	// Scan the raw screen: stripping first can let an unterminated
+	// escape swallow a credential's first bytes and blind detection.
 	tok := botToken(r.bot)
-	if config.HasSecret(plain, tok) {
+	if config.HasSecret(screen, tok) {
 		return ""
 	}
+	plain := config.StripANSI(screen)
 	var lines []string
 	for _, ln := range strings.Split(plain, "\n") {
 		ln = strings.TrimRight(strings.Map(nudgeHeldRune, strings.TrimSuffix(ln, "\r")), " \t")

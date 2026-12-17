@@ -223,10 +223,12 @@ func permanent4xx(err error) bool {
 // URL scrubbing so neither rich drafts nor the plain-text fallback can leak
 // credentials or raw URLs.
 func draftLine(screen, tok string) string {
-	plain := config.StripANSI(screen)
-	if config.HasSecret(plain, tok) {
+	// Scan the raw screen: stripping first can let an unterminated
+	// escape swallow a credential's first bytes and blind detection.
+	if config.HasSecret(screen, tok) {
 		return ""
 	}
+	plain := config.StripANSI(screen)
 	return draftURL.ReplaceAllString(lastLine(plain), "…")
 }
 

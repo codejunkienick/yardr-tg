@@ -380,6 +380,7 @@ func TestDraftTrailAndPlainFallback(t *testing.T) {
 		"OPENAI_API_KEY=\nsk-live-val\n✢ Working…\n❯",
 		"123:MySec\nret\n✢ Working…\n❯",
 		"Authorization: Bearer abcdefghij\n" + strings.Repeat("ok\n", 5) + "✢ Working…\n❯",
+		"\x1b[ Bearer abcdefghij\n✢ Working…\n❯",
 	} {
 		if got := draftLine(secretScreen, "123:MySecret"); got != "" {
 			t.Fatalf("draftLine leaked %q for %q", got, secretScreen)

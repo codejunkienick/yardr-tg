@@ -280,13 +280,19 @@ func (s *Service) paneTail(ctx context.Context, session string) string {
 	if err != nil {
 		return ""
 	}
+	// Scan the raw screen too: stripping first can let an unterminated
+	// escape swallow a credential's first bytes and blind detection.
+	tok := s.botToken()
+	if config.HasSecret(screen, tok) {
+		return ""
+	}
 	var lines []string
 	for _, ln := range strings.Split(config.StripANSI(screen), "\n") {
 		if ln = strings.Map(keepPaneRune, strings.TrimSuffix(ln, "\r")); strings.TrimSpace(ln) != "" {
 			lines = append(lines, ln)
 		}
 	}
-	if len(lines) == 0 || config.HasSecret(strings.Join(lines, "\n"), s.botToken()) {
+	if len(lines) == 0 || config.HasSecret(strings.Join(lines, "\n"), tok) {
 		return ""
 	}
 	if len(lines) > maxPaneLines {
