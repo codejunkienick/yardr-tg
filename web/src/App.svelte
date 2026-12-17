@@ -300,7 +300,7 @@
     padding: 8px 16px;
     border-bottom: 1px solid var(--border);
   }
-  h1 { font-size: 1.5rem; margin: 0; }
+  h1 { font-size: 1.5rem; margin: 0; flex: none; }
   .freshness {
     min-width: 0;
     margin-left: auto;

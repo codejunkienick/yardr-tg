@@ -94,9 +94,10 @@
     const prev = shownSection;
     shownSection = next;
     if (prev === undefined || prev === next) return;
+    const returningToMember = next === "crew" && crewFocus;
     void tick().then(() => {
       if (!mainEl) return;
-      mainEl.scrollTop = next === "depots" ? depotsScroll : 0;
+      if (!returningToMember) mainEl.scrollTop = next === "depots" ? depotsScroll : 0;
       const a = document.activeElement;
       if (next === "depots" && (!a || a === document.body || mainEl.contains(a))) depotsBtn?.focus({ preventScroll: true });
       if (next === "timers" && (!a || a === document.body)) mainEl.querySelector<HTMLElement>("#timers-title")?.focus({ preventScroll: true });
@@ -131,35 +132,38 @@
     });
   });
 
+  function openParcel(id: string) {
+    if (mainEl) depotsScroll = mainEl.scrollTop;
+    openDetail(id);
+  }
+
   onMount(() => {
     if (!focusID) return;
     void tick().then(() => {
-      const row = [...(mainEl?.querySelectorAll<HTMLElement>("[data-row]") ?? [])].find((el) => el.dataset.id === focusID);
-      row?.focus({ preventScroll: true });
-      row?.scrollIntoView({ block: "nearest" });
+      if (!mainEl) return;
+      mainEl.scrollTop = depotsScroll;
+      const row = [...mainEl.querySelectorAll<HTMLElement>("[data-row]")].find((el) => el.dataset.id === focusID);
+      (row ?? depotsBtn)?.focus({ preventScroll: true });
+      (row ?? depotsBtn)?.scrollIntoView({ block: "nearest" });
       onFocusRestored?.();
     });
   });
   const lines = $derived(home?.lines ?? []);
 
-  // Landing rows can vanish between refreshes. If the focused one did, hand
-  // focus to the depot's fold (or the depot itself) instead of dropping to <body>.
-  let landedFocusDepot = "";
-  function trackLandedFocus() {
-    const el = document.activeElement as HTMLElement | null;
-    landedFocusDepot = el && mainEl?.contains(el) ? (el.closest<HTMLElement>("[data-landed]")?.dataset.landed ?? "") : "";
-  }
-  $effect(() => {
+  // A refresh can remove a row, its fold or the entire depot.
+  $effect.pre(() => {
     void lines;
-    const depot = landedFocusDepot;
-    if (!depot) return;
+    const active = document.activeElement;
+    const depot = active?.closest<HTMLElement>("[data-depot]");
+    if (!depot || !mainEl?.contains(depot)) return;
+    const fold = active?.closest("[data-landed]") ? ".landed-fold" : active?.closest(".backlog") ? ".backlog-fold" : undefined;
     void tick().then(() => {
-      const a = document.activeElement;
-      if (a && a !== document.body) return;
-      const sec = [...(mainEl?.querySelectorAll<HTMLElement>("section.depot") ?? [])].find((el) => el.dataset.depot === depot);
-      (sec?.querySelector<HTMLElement>(".landed-fold") ?? sec)?.focus({ preventScroll: true });
+      if (!mainEl || document.activeElement !== document.body) return;
+      const button = fold && depot.querySelector<HTMLElement>(fold);
+      (depot.isConnected ? button ?? depot : depotsBtn)?.focus();
     });
   });
+
   function newestLanding(items: { landed_at: string }[]): string {
     let best = Number.NaN;
     for (const l of items) {
@@ -209,28 +213,29 @@
 </script>
 
 {#snippet beadRow(id: string, title: string, state = "", age = "", depot = "")}
-  <button type="button" class="bead-row" data-row data-id={id} onclick={() => openDetail(id)}>
-    {#if state}<StatusDot tone={state === "run" ? "run" : state === "wait" ? "wait" : state === "fault" ? "fault" : "idle"} {tr} />{/if}
-    <span class="bead-id">{shortBeadID(id, depot)}</span>
+  <button type="button" class="bead-row" data-row data-id={id} onclick={() => openParcel(id)}>
+    <span class="bead-meta">
+      {#if state}<StatusDot tone={state} {tr} />{/if}
+      <span class="bead-id">{shortBeadID(id, depot)}</span>
+      {#if age}<span class="bead-age">{age}</span>{/if}
+    </span>
     <span class="bead-title">{title || id}</span>
-    {#if age}<span class="bead-age">{age}</span>{/if}
   </button>
 {/snippet}
 
-{#snippet badges(badges: (LineBadge | null)[] | null | undefined, small: boolean)}
+{#snippet badges(badges: (LineBadge | null)[] | null | undefined)}
   {#each badges ?? [] as badge (badge)}
     {#if badge}
       <span
         class="badge"
-        class:small
-        class:badge-wait={badge === "your_turn"}
-        class:badge-fault={badge === "held"}>{badgeText(badge)}</span>
+        class:badge-wait={badge === "your_turn" || badge === "waits"}
+        class:badge-fault={badge === "held" || badge === "paused"}>{badgeText(badge)}</span>
     {/if}
   {/each}
 {/snippet}
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<main class="content wide list-region" class:crew-reading={!!readerName} bind:this={mainEl} in:fade={{ duration: fadeDuration }} onkeydown={(e) => listKeys(e, onHelp)} onfocusin={trackLandedFocus}>
+<main class="content wide list-region" class:crew-reading={!!readerName} bind:this={mainEl} in:fade={{ duration: fadeDuration }} onkeydown={(e) => listKeys(e, onHelp)}>
   {#if selectSection}
     <nav class="sections" aria-label={tr("mini.lines_sections")}>
       <button type="button" class="section-btn" bind:this={depotsBtn} aria-current={section === "depots" ? "true" : undefined} onclick={() => pickSection("depots")}>
@@ -254,7 +259,7 @@
       <div class="empty-card" role="status">{tr("mini.loading")}</div>
     {/if}
   {:else}
-    <div class="lines-layout" class:has-quota={quota.length > 0}>
+    <div class="lines-layout">
     {#if quota.length > 0}
       <section class="quota-strip" aria-label={tr("mini.quota_title")}>
         <button
@@ -264,7 +269,8 @@
           onclick={() => { quotaManual = !quotaExpanded; }}>
           <span class="quota-title">{tr("mini.quota_title")}</span>
           <span class="quota-summary" class:quota-warn={quotaHot}>
-            {#if hotQuotaCount > 0}{hotQuotaCount}/{quota.length} · {/if}{hasMeasuredQuota ? `${maxQuotaPct}%` : "—"}
+            {#if quotaHot}<span>{tr("mini.quota_hot", { count: hotQuotaCount, total: quota.length })}</span>{/if}
+            <span>{hasMeasuredQuota ? tr("mini.quota_used", { pct: maxQuotaPct }) : tr("mini.quota_missing")}</span>
           </span>
           <span class="quota-chev" aria-hidden="true">{quotaExpanded ? "▾" : "▸"}</span>
         </button>
@@ -275,11 +281,14 @@
               {@const resetText = q.resets_at ? defaultCountdown(q.resets_at, now, lang) : ""}
               <div class="quota-row">
                 <div class="quota-meta">
-                  <span class="quota-name">{q.provider}{#if q.label} · {q.label}{/if}</span>
+                  <span class="quota-name">{[q.provider, q.label].filter(Boolean).join(" · ")}</span>
                   <span
                     class="quota-pct"
                     class:pct-wait={tone === "wait"}
-                    class:pct-fault={tone === "fault"}>{q.used_pct !== undefined ? `${Math.round(q.used_pct)}%` : "—"}</span>
+                    class:pct-fault={tone === "fault"}>
+                    {#if tone === "fault"}<span>{tr("mini.quota_exhausted")}</span>{/if}
+                    <span>{q.used_pct !== undefined ? tr("mini.quota_used", { pct: Math.round(q.used_pct) }) : tr("mini.quota_missing")}</span>
+                  </span>
                 </div>
                 {#if q.used_pct !== undefined}
                   <div class="quota-track" aria-hidden="true">
@@ -324,34 +333,37 @@
       <div class="empty-card" role="status">{tr("mini.lines_empty")}</div>
     {:else}
       {#each lines as line (line.depot)}
+        {@const extra = line.badges?.filter((badge) => !line.stages?.some((stage) => stage.badges?.includes(badge)))}
         <section class="depot" data-depot={line.depot} tabindex="-1">
           <header class="depot-head">
-            <span class="depot-name">{line.depot}</span>
-            {#if line.seats?.capped}
-              <span class="eta-pill seats-pill">
-                {#if line.seats.taken > 0}<i class="run-dot" aria-hidden="true"></i>{/if}
-                {tr("mini.lines_seats", { taken: line.seats.taken, limit: line.seats.limit })}
+            <h2>{line.depot}</h2>
+            {#if line.seats}
+              <span class="seats" class:full={line.seats.capped && line.seats.taken >= line.seats.limit}>
+                {line.seats.capped ? tr("mini.lines_seats", { taken: line.seats.taken, limit: line.seats.limit }) : tr("mini.lines_uncapped")}
               </span>
             {/if}
           </header>
-          {#if line.badges?.length}
-            <div class="badges">{@render badges(line.badges, false)}</div>
+          {#if extra?.length}
+            <div class="badges">{@render badges(extra)}</div>
           {/if}
 
           {#each line.stages ?? [] as stage, i (`${stage.stage}:${stage.flow ?? ""}:${stage.group ?? ""}:${i}`)}
             <div class="stage" class:manual={stage.human}>
               <div class="stage-head">
-                <span class="stage-name">{stage.stage}{#if stage.flow}<span class="stage-flow"> · {stage.flow}</span>{/if}</span>
-                <span class="stage-open">{stage.open}</span>
-                {#if stage.group || stage.limit !== undefined}
-                  <span
-                    class="stage-route"
-                    class:route-full={stage.limit !== undefined && (stage.limit === 0 || (stage.taken ?? 0) >= stage.limit)}>
-                    {stage.group ?? ""}{#if stage.group && stage.limit !== undefined} · {/if}{#if stage.limit !== undefined}{stage.taken ?? 0}/{stage.limit}{/if}
-                  </span>
-                {/if}
-                {@render badges(stage.badges, true)}
+                <h3>{stage.stage}</h3>
+                <span class="stage-open">{tr("mini.lines_open", { count: stage.open })}</span>
+                {@render badges(stage.badges)}
               </div>
+              {#if stage.flow || stage.group || stage.limit !== undefined}
+                <div class="stage-route">
+                  {[stage.flow, stage.group].filter(Boolean).join(" · ")}
+                  {#if stage.limit !== undefined}
+                    <span class:full={stage.limit === 0 || (stage.taken !== undefined && stage.taken >= stage.limit)}>
+                      {stage.taken ?? "—"}/{stage.limit}
+                    </span>
+                  {/if}
+                </div>
+              {/if}
               {#each stage.beads ?? [] as bead (bead.id)}
                 {@render beadRow(bead.id, bead.title, bead.state, "", line.depot)}
               {/each}
@@ -359,18 +371,20 @@
           {/each}
 
           {#if (line.backlog?.count ?? 0) > 0}
-            <button
-              type="button"
-              class="backlog-fold"
-              aria-expanded={expanded[line.depot] ?? false}
-              onclick={() => { expanded[line.depot] = !(expanded[line.depot] ?? false); }}>
-              {tr("mini.lines_backlog", { count: line.backlog.count })}<span aria-hidden="true">{expanded[line.depot] ? " ▾" : " ▸"}</span>
-            </button>
-            {#if expanded[line.depot]}
-              {#each line.backlog.beads ?? [] as bead (bead.id)}
-                {@render beadRow(bead.id, bead.title, bead.state, "", line.depot)}
-              {/each}
-            {/if}
+            <div class="backlog">
+              <button
+                type="button"
+                class="backlog-fold"
+                aria-expanded={expanded[line.depot] ?? false}
+                onclick={() => { expanded[line.depot] = !(expanded[line.depot] ?? false); }}>
+                {tr("mini.lines_backlog", { count: line.backlog.count })}<span aria-hidden="true">{expanded[line.depot] ? " ▾" : " ▸"}</span>
+              </button>
+              {#if expanded[line.depot]}
+                {#each line.backlog.beads ?? [] as bead (bead.id)}
+                  {@render beadRow(bead.id, bead.title, bead.state, "", line.depot)}
+                {/each}
+              {/if}
+            </div>
           {/if}
 
           {#if line.landings?.length}
@@ -403,428 +417,156 @@
 </main>
 
 <style>
+  main.content {
+    gap: 16px;
+    padding-block: 0 20px;
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+  }
+  .crew-reading { padding-top: 12px; }
   .sections {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(3, auto);
     gap: 4px;
-    padding: 4px;
-    border: 1px solid var(--border-dim);
-    border-radius: 11px;
-    background: var(--surface);
-    flex-shrink: 0;
+    border-bottom: 1px solid var(--border);
+    flex: none;
   }
-
+  button {
+    background: transparent;
+    border: 0;
+    color: var(--secondary);
+    font: 600 .9375rem/1.4 var(--sans);
+    cursor: pointer;
+    text-align: left;
+  }
   .section-btn {
-    min-height: 44px;
-    display: inline-flex;
+    display: flex;
     align-items: center;
     justify-content: center;
-    gap: 7px;
-    padding: 8px 12px;
-    border: 1px solid transparent;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--text-2);
-    font: 600 13.5px var(--sans);
-    cursor: pointer;
+    gap: 6px;
+    padding: 12px 4px;
+    border-bottom: 3px solid transparent;
+    text-align: center;
   }
-
   .section-btn svg {
-    width: 17px;
-    height: 17px;
+    width: 18px;
+    height: 18px;
     stroke: currentColor;
     stroke-width: 1.8;
     fill: none;
     stroke-linecap: round;
     stroke-linejoin: round;
-    flex-shrink: 0;
+    flex: none;
   }
-
-  .section-btn[aria-current="true"] {
-    background: var(--surface-active);
-    border-color: var(--border);
-    color: var(--text);
-  }
-
-  .section-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
-
-  /* A phone reader is full screen: its Back to Crew replaces the switch. */
+  .section-btn[aria-current] { color: var(--accent); border-color: currentColor; }
+  .section-btn:focus-visible { outline-offset: -3px; }
   .crew-reading .sections { display: none; }
-
+  @media (max-width: 23rem) {
+    .section-btn svg { display: none; }
+    .section-btn { padding-inline: 0; font-size: .875rem; }
+  }
   @media (min-width: 821px) {
-    .sections {
-      grid-template-columns: repeat(3, max-content);
-      align-self: flex-start;
-    }
+    .sections { grid-template-columns: repeat(3, minmax(9rem, max-content)); }
     .crew-reading .sections { display: grid; }
   }
 
-  .quota-strip {
-    background: var(--surface);
-    border: 1px solid var(--border-dim);
-    border-radius: 11px;
-    padding: 4px 12px;
-    display: flex;
-    flex-direction: column;
+  .lines-layout, .depots, .quota-list {
+    display: grid;
+    gap: 16px;
     min-width: 0;
-    overflow-wrap: anywhere;
+    grid-template-columns: minmax(0, 1fr);
   }
-
-  .quota-head {
+  .quota-strip, .depot {
+    background: var(--paper);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 4px 16px;
+    min-width: 0;
+  }
+  .quota-head, .backlog-fold, .landed-fold {
     width: 100%;
-    min-height: 44px;
     display: flex;
     align-items: center;
-    gap: 8px;
-    border: 0;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    padding: 4px 0;
-    cursor: pointer;
-    text-align: left;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    padding: 10px 0;
   }
-
-  .quota-title {
-    font-size: 12.5px;
-    font-weight: 620;
-  }
-
-  .quota-summary {
-    margin-left: auto;
-    font-family: var(--mono);
-    font-size: 12px;
-    color: var(--text-2);
-  }
-
-  .quota-summary.quota-warn {
-    color: var(--wait-text);
-  }
-
-  .quota-chev {
-    font-size: 11px;
-    color: var(--muted);
-  }
-
+  .quota-title { flex: none; font-size: 1.0625rem; color: var(--main); }
+  .quota-head { flex-wrap: nowrap; }
+  .quota-pct, .quota-summary { display: flex; flex-wrap: wrap; gap: 2px 12px; }
+  .quota-summary { text-align: right; margin-left: auto; justify-content: flex-end; font-size: .875rem; }
   .quota-list {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 4px 0 8px;
-    border-top: 1px solid var(--border-dim);
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+    gap: 12px 24px;
+    border-top: 1px solid var(--border);
+    padding: 12px 0;
+    font-size: .875rem;
   }
-
-  .quota-row {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .quota-meta {
+  .quota-meta, .quota-sub, .depot-head, .stage-head, .badges, .bead-meta {
     display: flex;
     align-items: baseline;
-    justify-content: space-between;
-    gap: 8px;
-  }
-
-  .quota-name {
-    font-size: 12px;
-    color: var(--text-2);
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .quota-pct {
-    font-family: var(--mono);
-    font-size: 11px;
-    color: var(--text-2);
-    flex-shrink: 0;
-  }
-
-  .quota-pct.pct-wait { color: var(--wait-text); }
-  .quota-pct.pct-fault { color: var(--fault-text); }
-
-  .quota-track {
-    position: relative;
-    height: 5px;
-    border-radius: 99px;
-    background: var(--surface-2);
-    overflow: hidden;
-  }
-
-  .quota-fill {
-    height: 100%;
-    border-radius: 99px;
-    background: var(--dot-now-idle);
-  }
-
-  .quota-fill.fill-wait { background: var(--wait); }
-  .quota-fill.fill-fault { background: var(--fault); }
-
-  .quota-target {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    width: 1.5px;
-    background: var(--text);
-    opacity: 0.45;
-  }
-
-  .quota-sub {
-    display: flex;
     flex-wrap: wrap;
     gap: 4px 10px;
-    min-width: 0;
-    overflow-wrap: anywhere;
-    font-family: var(--mono);
-    font-size: 12px;
-    font-variant-numeric: tabular-nums;
-    color: var(--muted);
   }
-
-  .quota-burned {
-    color: var(--fault-text);
-  }
-
-  .depot {
-    background: var(--surface);
-    border: 1px solid var(--border-dim);
-    border-radius: 11px;
-    padding: 10px 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .depot-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-
-  .depot-name {
-    font-size: 13.5px;
-    font-weight: 620;
-    overflow-wrap: anywhere;
-  }
-
-  .seats-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .run-dot {
-    width: 7px;
+  .quota-meta, .depot-head { justify-content: space-between; font-weight: 650; }
+  .quota-sub { margin-top: 4px; color: var(--secondary); }
+  .quota-track {
+    position: relative;
     height: 7px;
-    border-radius: 50%;
-    background: var(--run);
-    box-shadow: 0 0 0 3px rgba(76, 195, 138, 0.18);
-    flex-shrink: 0;
+    margin: 8px 0;
+    border-radius: 6px;
+    background: var(--border);
+    overflow: hidden;
+  }
+  .quota-fill { height: 100%; background: var(--accent); }
+  .fill-wait { background: var(--wait); }
+  .fill-fault { background: var(--fault); }
+  .quota-target {
+    position: absolute;
+    inset-block: 0;
+    width: 2px;
+    background: var(--main);
+    box-shadow: 0 0 0 1px var(--paper);
   }
 
-  .badges {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
+  /* At most two columns. Reserve a readable measure for each depot. */
+  .depots {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, max(26rem, 45%)), 1fr));
+    align-items: start;
   }
-
-  .badge {
-    font-family: var(--mono);
-    font-size: 10.5px;
-    color: var(--text-2);
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    padding: 2px 7px;
-    border-radius: 5px;
-    white-space: nowrap;
-  }
-
-  .badge.small {
-    font-size: 10px;
-    padding: 1px 6px;
-  }
-
-  .badge-wait {
-    color: var(--wait-text);
-    border-color: rgba(211, 96, 47, 0.55);
-    background: rgba(211, 96, 47, 0.14);
-  }
-
-  .badge-fault {
-    color: var(--fault-text);
-    border-color: rgba(229, 103, 90, 0.55);
-    background: rgba(229, 103, 90, 0.14);
-  }
-
-  .stage {
-    border-left: 2px solid var(--border-strong);
-    padding-left: 9px;
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-    min-width: 0;
-  }
-
-  .stage.manual { border-left-style: dashed; }
-
-  .stage-head {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-  }
-
-  .stage-name {
-    font-size: 12.5px;
-    font-weight: 560;
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-
-  .stage-flow {
-    color: var(--muted);
+  .depot-head { padding-block: 10px; }
+  h2, h3 { margin: 0; line-height: 1.35; }
+  h2 { font-size: 1.25rem; }
+  h3 { font-size: 1.0625rem; }
+  .seats, .stage-open, .stage-route, .bead-meta, .landed-newest {
+    color: var(--secondary);
+    font-size: .875rem;
     font-weight: 500;
   }
-
-  .stage-open {
-    font-family: var(--mono);
-    font-size: 11px;
-    color: var(--muted);
+  .badges { padding-bottom: 12px; }
+  .badge {
+    font-size: .875rem;
+    font-weight: 650;
+    color: var(--secondary);
   }
-
-  .stage-route {
-    font-family: var(--mono);
-    font-size: 10.5px;
-    color: var(--text-2);
-    background: var(--surface-inset);
-    border: 1px solid var(--border-dim);
-    border-radius: 5px;
-    padding: 1px 6px;
-    max-width: 100%;
-    overflow-wrap: anywhere;
-  }
-
-  .stage-route.route-full {
-    color: var(--wait-text);
-    border-color: rgba(211, 96, 47, 0.45);
-  }
-
+  .quota-warn, .pct-wait, .badge-wait, .full { color: var(--wait-text); }
+  .pct-fault, .quota-burned, .badge-fault { color: var(--fault-text); }
+  .stage, .backlog, .landed { border-top: 1px solid var(--border); }
+  .stage { padding: 12px 0 4px; }
+  .stage-head { border-left: 3px solid var(--accent); padding-left: 8px; }
+  .manual .stage-head { border-left-style: dashed; }
+  .stage-route { margin-top: 4px; }
+  .stage-route span { margin-left: 4px; }
   .bead-row {
+    display: block;
     width: 100%;
-    min-height: 44px;
-    display: flex;
-    align-items: flex-start;
-    gap: 7px;
-    text-align: left;
-    background: var(--surface-inset);
-    border: 1px solid var(--border-dim);
-    border-radius: 8px;
-    padding: 10px 10px;
-    color: inherit;
-    font: inherit;
-    cursor: pointer;
+    padding: 10px 0;
+    border-radius: 6px;
+    color: var(--main);
+    font-size: 1rem;
   }
-
-  .bead-row:active { background: var(--surface-press); }
-
-  .bead-id {
-    font-family: var(--mono);
-    font-size: 12px;
-    color: var(--muted);
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-
-  .bead-title {
-    font-size: 12.5px;
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-
-  .bead-age {
-    font-family: var(--mono);
-    font-size: 10.5px;
-    color: var(--muted);
-    margin-left: auto;
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-
-  .backlog-fold {
-    width: 100%;
-    min-height: 44px;
-    font-family: var(--mono);
-    font-size: 12px;
-    color: var(--text-2);
-    background: var(--surface-2);
-    border: 1px dashed var(--border-strong);
-    border-radius: 8px;
-    padding: 9px 10px;
-    cursor: pointer;
-  }
-
-  .landed {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .landed-fold {
-    width: 100%;
-    min-height: 44px;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 2px 8px;
-    text-align: left;
-    font-family: var(--mono);
-    font-size: 12px;
-    color: var(--text-2);
-    background: transparent;
-    border: 1px solid var(--border-dim);
-    border-radius: 8px;
-    padding: 6px 10px;
-    cursor: pointer;
-  }
-
-  .landed-count { color: var(--text); }
-  .landed-newest { color: var(--muted); }
-  .landed-chev { margin-left: auto; font-size: 11px; color: var(--muted); }
-
-  .lines-layout,
-  .depots {
-    display: flex;
-    flex-direction: column;
-    gap: 7px;
-    min-width: 0;
-  }
-
-  .depot { min-width: 0; align-self: stretch; }
-  .depot:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-
-  @media (min-width: 821px) {
-    .depots {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      align-items: start;
-      gap: 10px;
-    }
-    .depots > .empty-card { grid-column: 1 / -1; }
-  }
-
-  @media (min-width: 1190px) {
-    .lines-layout.has-quota {
-      display: grid;
-      grid-template-columns: minmax(260px, 320px) minmax(0, 1fr);
-      align-items: start;
-      gap: 12px;
-    }
-    .quota-strip { position: sticky; top: 0; }
-    .lines-layout.has-quota > .depots { grid-column: 2; }
-    .lines-layout.has-quota > .quota-strip { grid-column: 1; grid-row: 1; }
-  }
+  .bead-row:active, .bead-row:focus-visible { background: var(--selected); }
+  .bead-meta { margin-bottom: 2px; }
+  .bead-id { font-family: var(--mono); }
+  .bead-age, .backlog-fold span, .landed-chev { margin-left: auto; }
 </style>

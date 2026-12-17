@@ -1,4 +1,5 @@
 import { inboxData } from "./inbox.mjs";
+import { linesData } from "./lines.mjs";
 import { readerData } from "./reader.mjs";
 // Shared synthetic data. Nothing under demo/ is imported by Vite.
 export const now = Date.UTC(2026, 10, 2, 12);
@@ -114,7 +115,8 @@ export function fixtures(lang) {
     your_turn: 3,
     blocking_asks: 1,
   };
-  const home = { yard: "Music", counts, parcels };
+  const { lines, quota, crew, timers, output } = linesData(ru, ago, parcels);
+  const home = { yard: "Music", counts, parcels, lines, quota };
   const empty = {
     yard: home.yard,
     counts: Object.fromEntries(Object.keys(counts).map((k) => [k, 0])),
@@ -174,6 +176,9 @@ export function fixtures(lang) {
   };
   return {
     home,
+    crew,
+    timers,
+    output,
     empty,
     detail,
     inbox: inboxData(ru, ago),
@@ -214,6 +219,7 @@ export function install({
   const demo = { reads: [], writes: [], blocked: 0, mode };
   window.demo = demo;
   demo.readerData = data.reader;
+  demo.data = data;
   window.Telegram = {
     WebApp: {
       themeParams,
@@ -237,6 +243,16 @@ export function install({
   const routes = {
     "/bootstrap": { ok: true, lang, strings, yard: "Music", bot_username: "" },
     "/home": data.home,
+    "/crew": data.crew,
+    "/timers": data.timers,
+    "/beads/mx-302": {
+      ...data.home.lines[0].landings[0],
+      id: "mx-302",
+      stage: "Done",
+      status: "closed",
+      asks: [],
+      stops: [],
+    },
     "/inbox?scope=mine": { items: [], limited: [], unavailable: [] },
     "/beads/mx-101": data.detail,
     ...Object.fromEntries(
@@ -255,6 +271,20 @@ export function install({
     ) {
       if ((init.method ?? "GET") === "GET") {
         demo.reads.push(path);
+        if (path === "/home" && mode === "loading")
+          return new Promise(() => {});
+        if (demo.offline && ["/crew", "/timers"].includes(path))
+          return Response.json({}, { status: 503 });
+        if (path === "/crew/take1/screen" || path === "/crew/take2/screen") {
+          if (demo.screen === "error")
+            return Response.json({}, { status: 503 });
+          const hidden = demo.screen === "hidden";
+          return Response.json({
+            line_key: path.split("/")[2],
+            hidden,
+            lines: hidden || demo.screen === "blank" ? "" : data.output,
+          });
+        }
         if (demo.mail && path.startsWith("/inbox?scope=")) {
           if (demo.mail === "offline" || demo.mail === "expired")
             return Response.json(

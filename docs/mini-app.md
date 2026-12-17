@@ -288,46 +288,48 @@ returning to a visible page refreshes it again.
 
 ### Lines
 
-`Lines` has a three-way selector: `Depots`, `Crew` and `Timers`. Each section
-reads only while it is shown. Switching away aborts its read and leaves nothing
-polling. Crew and Timers also revalidate once after 30 s with no fresh read.
+`Lines` opens on `Depots`. Use the switch for `Crew` and `Timers`. Crew reads
+both the roster and timers for its counts. Only the roster rechecks after
+30 seconds without a fresh read. Timers refresh on entry, events, manual
+refresh and resume. A due time triggers one check per timer and due date.
+Hiding the page suspends reads.
 
-- **Depots.** Per depot: seats used, stages with their open parcels and the
-  group and slot counts, and badges such as `paused`, `unrouted`, `waits for a
-  seat`, `your turn` and `held`. `backlog · <n>` and `Landed · 24h` are two
-  independent folds, both collapsed by default; expanding one never touches
-  the other, and both survive a detour into another section or a parcel. A
-  landing row opens the parcel as usual and Back returns to the same fold and
-  row. The quota strip expands itself when a provider runs hot.
-- **Crew.** The roster as the yard knows it: a state (`Running`, `Waiting at a
-  prompt`, `Idle`, `Running · activity unknown`, `Stopped`, `Disabled`,
-  `Failed`, `State unknown`), the live or `Configured ·` model, optional
-  context percentage with its sample age (`Context unknown` when absent or
-  older than the current start) and uptime. This is line state. It is not mail:
-  messages to crew members live under `Inbox` → `Crew mail`. `Timers: <n>` on a row
-  filters `Timers` to what that member set; Back returns to that row's count.
-  `Timers: <n>+`, `Timers unknown` and `<n> · stale` mean the list was cut,
-  unreadable or old: an incomplete count never reads as zero.
-- **Timers.** Each row shows the due time in the viewer's own time zone (the
-  header names the date and zone abbreviation; other days carry a date), a
-  `in <age>` countdown, the reason (or `Reason withheld`), `owner → target`
-  (`Self` for a timer aimed at its owner; `· Crew` or `· User` in the detail)
-  and `Once` or `Every <span>`. The detail adds the exact next-due time with
-  seconds and zone, `Ends` or `No end`, and the `Unless` condition: the timer
-  is dropped when `<bead>` closes, or when it reaches the stated stage, passes
-  it or closes. Countdowns tick from the last read and the phone's clock, so
-  they can be wrong; after a failed read the section is marked `Stale`, past
-  due rows read `Due now`, and nothing is removed until the next good read.
-  There is no way to create, edit or cancel a timer here.
-- **Crew terminal.** A running member whose line the reader may open shows
-  `Terminal peek`. Opening it reads one snapshot, labelled `Paused` with its
-  capture time; `Live` re-reads every 3 s while the page is visible and `Pause`
-  stops it. The reader is read-only (`Read only`): no input, no `Interrupt`, no
-  link and no write of any kind. Stopped, failed, disabled or duplicate-named
-  members offer no peek. If the session ends or restarts the output is cleared
-  and the reader offers `Read the current session` only on a tap; `Screen
-  withheld: it may show credentials` replaces output the server flagged. Close
-  or leave `Crew` and the output is dropped.
+- **Depots.** Read seats used against the cap, then the stage, open count
+  and exceptions. Route and group sit below the stage. A dash in a group
+  count means the measurement is missing. Depots share a row only when
+  each has at least 26 rem. Open `Backlog` and `Landed · 24h` independently.
+  Both folds survive switching sections and reading a parcel. Back restores
+  scroll and row focus. If a focused landing disappears, focus moves to
+  its fold, the depot or the section switch.
+- **Quota.** Expand to see each window's usage, target marker, reset and
+  consumers. `No reading` means usage is unknown. A warning can appear near
+  a target. `Exhausted` means reported exhaustion or at least 100% usage.
+  Warnings, exhaustion or named consumers expand the strip automatically.
+  Tapping the heading overrides that choice for the session.
+- **Crew.** Each member shows a phase, live or configured model, uptime
+  and context with sample age when available. A measured 0% and
+  `Context unknown` are distinct. Messages live in `Inbox` → `Crew mail`.
+  Tap a timer count to filter by who set it. Back returns to that member.
+  A plus means a lower bound. An incomplete list without a match shows
+  `Timers unknown`. A failed refresh marks old counts stale. On wide
+  screens choose a next timer to open its detail or `View all` for the list.
+- **Timers.** Read the local date and zone in the header. Rows include the
+  time, any change of day or zone, countdown, reason or `Reason withheld`,
+  sender, target and recurrence. Expand a row for seconds, target type,
+  end time and any `Unless` condition. The latter drops the timer on
+  closure or on reaching or passing the stated stage. The countdown uses
+  the device clock. `Due now` stays visible through a failed refresh until
+  a fresh answer removes or reschedules the timer. Use × on the filter or
+  `Show all timers` in a filtered empty list to clear it.
+- **Crew terminal.** Choose `Terminal peek` on an eligible running line.
+  A single snapshot opens paused with its capture time. `Refresh` reads
+  once. `Live` reads every three seconds while visible, one request at a
+  time. `Pause` stops polling. Wrapped text is selectable. There are no
+  links, input or Interrupt controls. Blank and withheld screens have
+  separate messages. On failure, check the old capture time and use
+  `Retry`. A restart or ended session clears output and stops Live.
+  Choose `Read the current session` to open a replacement explicitly.
+  Closing the reader or leaving Crew also clears the screen.
 
 ### Inbox
 
@@ -382,13 +384,14 @@ card stays disabled until the mailbox revalidates.
   detail, then returns to `Parcels` with focus on the Inbox button, even
   when opened from `Lines`. A direct tab change goes to that destination.
   In `Lines`, Back closes a crew terminal first. `Timers` returns to `Crew`
-  when opened from a member, otherwise to `Depots`. `Crew` returns to
+  when opened from a member or preview, otherwise to `Depots`. `Crew` returns to
   `Depots`, then Back goes to `Parcels`.
 - **Phone and desktop.** Below `821 px` a parcel, an inbox item and a crew
   terminal each replace their list and Back returns to it with scroll and
   focus restored. From `821 px` the parcel reader, the inbox detail and the
   crew terminal sit beside their list, and the reader's `×` closes without
-  leaving the queue. Resizing across `821 px` keeps the open item.
+  leaving the queue. A parcel opened from Depots replaces Lines at every
+  width. Resizing across `821 px` keeps the open item.
 - **Theme and motion.** The app follows Telegram's light or dark scheme and
   theme colours, checking text on the page, panels and selected rows.
   Weak hints and button pairs fall back to legible scheme colours. Without
@@ -628,39 +631,25 @@ in-app reply, approve, mark-read or retry-delivery controls.
   subscriptions, declared webhook sources/receivers and accepted deliveries
   (plus any refused/blocked timestamps recorded on those receivers).
 
-### Synthetic verification
+## Synthetic verification
 
-Verify the shipped Inbox locally without touching a live service, token or
-host config:
+Run the handler, state and rendering contracts from the repository root
+with the frontend dependencies available.
 
-1. Start an isolated fake `yard.sock` unix listener returning synthetic
-   `UserInbox`, `UserNotifications`, `Cards`, `Hooks` and `EventsOfHook`
-   payloads (covering an untrusted peer, a mapped peer with `as`, an older
-   reply without `answered_preview`, a two-way mail topic with a reply, a
-   Forgejo review thread, an unmatched hook, a refused receiver and an
-   unavailable section), plus synthetic `Crew`, `Timers` and screen answers
-   for `Lines` (a running member, a stopped member and a withheld screen).
-2. Construct `mini.New` against that socket with a synthetic bot token and
-   operator user ID; serve it on `127.0.0.1:0`.
-3. Fetch `GET /mini/` to confirm the embedded `internal/mini/assets/index.html`
-   shell is served, then request `GET /mini/api/inbox` with synthetic signed
-   `X-Telegram-Init-Data` (and verify `403` without it and `304` on matching
-   `ETag`).
-4. Inspect the JSON response and rendered UI (or run
-   `go test -race ./internal/mini ./internal/i18n` and `(cd web && npm test)`)
-   to confirm untrusted vs mapped peer labeling, refused receiver status in
-   `sources` and the `Source delivery` dialog, partial-section degradation
-   with working sections still readable, and zero writes or `POST` requests
-   during reads.
-5. To drive the embedded page itself, load the served shell in a headless
-   browser with a stubbed `window.Telegram.WebApp` and answer
-   `<base_path>/api/*` from synthetic fixtures, counting each request. Walk
-   launch → queue → parcel → Back → `Lines` and `Inbox` → `Crew mail` → `Mine` →
-   an external thread → `Source delivery` → Back at 320 and 390 px (phone) and
-   821 and 1440 px (desktop), in both themes and both languages. Expect no
-   `POST`, no navigation away from the page, no request for collapsed
-   history, an inactive section or a hidden `Live`, and `Session expired`
-   when the API answers `403`.
+```sh
+go test -race ./internal/mini -run 'TestMini(Lines|Quota|Timers|CrewRoster|CrewScreen)$'
+go test -race ./internal/mini ./internal/i18n
+(cd web && node --test test/{state,events,api,quota,theme,safearea}.test.mjs)
+```
+
+The Go tests exercise the embedded shell and authenticated projections
+with synthetic requests. The web tests cover active-view events, paused
+and Live screens, partial and failed reads, timer expiry and hidden tabs.
+Use the [offline gallery](#offline-preview-gallery) for rendered checks.
+Follow a landing into a parcel and back, then a Crew count into Timers
+and back. Check that a restarted line clears its old text and a failed
+timer refresh keeps the due row. Inspect both Inbox scopes, peer trust,
+topics and Source delivery. Browsing should produce zero writes.
 
 ## UX scope & guardrails
 
@@ -707,15 +696,19 @@ After building, run from the depot root. Keep the original main commit as
 the comparison base for all four slices.
 
 ```sh
-node web/demo/capture.mjs --base ba29705166ed2512433e0e5fddfa74d577c169b1 --suite parcels
+node web/demo/capture.mjs --base ba29705166ed2512433e0e5fddfa74d577c169b1 --suite all
 ```
 
-Use `--suite all` for every registered suite. The runner reads the original
+For a focused run replace `all` with `parcels`, `reader`, `inbox` or `lines`.
+The runner reads the original
 embed and catalogs with `git show` and the current files from the worktree.
-It starts isolated headless Chromium on a DevTools pipe with synthetic
+It starts isolated headless `/usr/sbin/chromium` on a DevTools pipe with synthetic
 Telegram and API responses. Only a deliberate test tap can resurface a
 simulated card. Unexpected requests fail the run. No server or live
-account is needed. PNGs and the absolute path index go under
-`~/.cache/yardr-tg-miniapp-demo/<HEAD>/`. English pairs cover phone and
-desktop in Light and Dark. Russian checks include synthetic safe insets,
-125% type at 320 px and the 820/821 px transition.
+account is needed. PNGs and the absolute path index `all.txt` go under
+`~/.cache/yardr-tg-miniapp-demo/<HEAD>/`. Compare `before` and `after`
+files with matching suite, size, theme, language and scene. Both bundles
+use the same examples and UTC clock at 390×844 and 1280×900 in Light
+and Dark. Russian checks include synthetic safe insets, 125% type at
+320 px and the 820/821 px transition. Missing scenes or pairs, incorrect
+dimensions and unexpected requests fail the run.

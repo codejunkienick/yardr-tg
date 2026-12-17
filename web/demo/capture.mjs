@@ -21,7 +21,7 @@ const {
     suite: { type: "string", default: "all" },
   },
 });
-const suites = { parcels, reader, inbox };
+const suites = { parcels, reader, inbox, lines };
 assert.match(base, /^[0-9a-f]{40}$/);
 assert(suite === "all" || Object.hasOwn(suites, suite));
 const git = (...args) =>
@@ -150,7 +150,7 @@ async function launch(mode = "queue") {
   sdk = `(${install})(${JSON.stringify({ scheme, colors: themes[scheme], now, lang, strings, mode, data: fixtures(lang), insets })})`;
   await send("Page.navigate", { url: origin });
   await wait(
-    `window.demo?.mode==='${mode}' && q('${mode === "queue" ? ".parcel" : ".status p"}')`,
+    `window.demo?.mode==='${mode}' && q('${mode === "queue" ? ".parcel" : mode === "loading" ? ".rows .empty-card" : ".status p"}')`,
   );
 }
 async function shot(name, selector) {
@@ -169,15 +169,13 @@ async function shot(name, selector) {
     return r.width && (el.scrollWidth>el.clientWidth+1 || (el.matches('button, .reader a, .reader textarea') && (r.width<44 || r.height<44 || r.left<0 || r.right>innerWidth+1)));
    }).map(el=>el.className)`);
     assert.deepEqual(issues, [], `${prefix} ${name} ${issues}`);
-    if (prefix.startsWith("reader-") || prefix.startsWith("inbox-")) {
-      const [text, focus] = await dom(`return (${readerContrast})()`);
-      textContrast = Math.min(textContrast, text);
-      focusContrast = Math.min(focusContrast, focus);
-      assert(
-        text >= 4.5 && focus >= 3,
-        `${prefix} ${name} contrast ${text} / ${focus}`,
-      );
-    }
+    const [text, focus, ...info] = await dom(`return (${viewContrast})()`);
+    textContrast = Math.min(textContrast, text);
+    focusContrast = Math.min(focusContrast, focus);
+    assert(
+      text >= 4.5 && focus >= 3,
+      `${prefix} ${name} contrast ${text} / ${focus} ${info}`,
+    );
   }
   const path = `${out}/${prefix}-${name}.png`;
   const png = Buffer.from(
@@ -201,11 +199,11 @@ const turn = () =>
     `[...document.querySelectorAll('.fbtn')].find(b=>b.textContent.includes(${JSON.stringify(scenario.strings["mini.chip.your_turn"])})).click()`,
   );
 async function parcels() {
-  const spot = scenario.lang === "ru";
+  const spot = ![390, 1280].includes(width);
   if (!spot)
-    for (const mode of ["launch", "unavailable"]) {
+    for (const mode of ["launch", "unavailable", "loading"]) {
       await launch(mode);
-      await shot(mode, ".status p");
+      await shot(mode, mode === "loading" ? ".rows .empty-card" : ".status p");
     }
   await launch();
   if (width === 320)
@@ -243,7 +241,7 @@ async function parcels() {
   if (!spot) await shot("your-turn", ".k-parked");
   await click(".parcel");
   await shot("decision", ".ask-opt-consequence");
-  if (spot) await wait("q('.ask-weighty')");
+  if (scenario.lang === "ru") await wait("q('.ask-weighty')");
   if (!before && width === 820) {
     await dom("demo.reader=q('.ask-question')");
     await size(821, height);
@@ -318,7 +316,7 @@ async function parcels() {
 }
 // Measure computed ink on opaque chrome. Photo overlays and the two-tone
 // handle need visual inspection against the actual images.
-function readerContrast() {
+function viewContrast() {
   const luminance = (rgb) => {
     const [r, g, b] = rgb.match(/\d+/g).map((n) => {
       const x = Number(n) / 255;
@@ -339,7 +337,7 @@ function readerContrast() {
   }
   let text = 21,
     focus = 21;
-  for (const el of document.querySelectorAll(".reader *, .inbox-shell *")) {
+  for (const el of document.querySelectorAll("#app *")) {
     if (!el.getClientRects().length) continue;
     const css = getComputedStyle(el);
     if (
@@ -347,8 +345,10 @@ function readerContrast() {
       [...el.childNodes].some(
         (node) => node.nodeType === 3 && node.textContent.trim(),
       )
-    )
+    ) {
       text = Math.min(text, ratio(css.color, el));
+      if (text < 4.5) return [text, focus, el.tagName, el.className];
+    }
     if (el.matches(":focus-visible") && css.outlineStyle !== "none")
       focus = Math.min(focus, ratio(css.outlineColor, el.parentElement));
   }
@@ -648,6 +648,117 @@ async function inbox() {
   console.log(prefix, "Inbox, 0 POST");
 }
 
+async function lines() {
+  await launch();
+  if (width === 320)
+    await dom("document.documentElement.style.fontSize='125%'");
+  const refresh = () => click(".topbar .icon-btn, .tabbar .icon-btn");
+  await click(before ? ".tab:nth-child(2)" : ".tab:nth-child(3)");
+  await shot("quota", ".quota-head[aria-expanded=true]");
+  await click(".quota-head");
+  await shot("depots", ".quota-head[aria-expanded=false]");
+  await click(".backlog-fold");
+  await click(".landed-fold");
+  const landing = "[data-id=mx-302]";
+  await dom(
+    `const b=q('${landing}');b.scrollIntoView({block:'center'});b.focus({preventScroll:true});demo.offset=q('main').scrollTop`,
+  );
+  await shot("folds", landing);
+  if (!before) {
+    await click(landing);
+    await wait("q('.detail-head')");
+    await dom("demo.back()");
+    await wait(
+      `q('${landing}:focus') && q('.backlog-fold[aria-expanded=true]') && q('.quota-head[aria-expanded=false]') && q('main').scrollTop===demo.offset`,
+    );
+    await dom("demo.data.home.lines[0].landings.shift()");
+    await refresh();
+    await wait("q('.landed-fold:focus')");
+    await dom("demo.data.home.lines[0].landings=[]");
+    await refresh();
+    await wait("q('.depot:focus')");
+  }
+  await click(".section-btn:nth-child(2)");
+  await shot("crew", ".crew-timers");
+  await click(".crew-timers");
+  await shot("filtered", ".chip-x");
+  await click(".timer-row");
+  await shot("recurring", ".timer-detail");
+  await click("[data-timer=art] button");
+  await dom("q('.timer-detail').scrollIntoView({block:'nearest'})");
+  await shot("withheld-reason", ".timer-detail");
+  await click(".chip-x");
+  await wait("!q('.chip') && q('[data-timer=sync]')");
+  if (!before) await wait("q('#timers-title:focus')");
+  await click("[data-timer=art] button");
+  await dom("q('main').scrollTop=0");
+  await shot("timers", ".t-left.due");
+  await dom("demo.back()");
+  await wait("q('.crew-timers:focus')");
+  await click(".crew-peek");
+  await shot("paused", "#crew-reader .term-screen");
+  await wait(
+    "!q('#crew-reader a, #crew-reader input, #crew-reader textarea, #crew-reader [contenteditable], .peek-danger, .interrupt-arm')",
+  );
+  const reads = () =>
+    dom("return demo.reads.filter(x=>x.endsWith('/screen')).length");
+  assert.equal(await reads(), 1);
+  await click(".live-btn");
+  await shot("live", ".screen-mode.on");
+  await click(".live-btn");
+  assert.equal(await reads(), 2);
+  const screen = async (mode) => {
+    await dom(`demo.screen='${mode}'`);
+    await click(".reader-actions .reader-btn");
+  };
+  await screen("error");
+  await shot("stale-screen", ".screen-note.warn");
+  await dom("demo.screen='hidden'");
+  await click(".screen-note .reader-btn");
+  await shot("withheld", ".withheld");
+  await wait("!q('.term-screen')");
+  await screen("blank");
+  await wait("!q('.withheld') && q('.screen-note')");
+  await shot("blank", ".screen-note");
+  await screen("ready");
+  await wait("q('.term-screen')");
+  const previous = await reads();
+  await dom("demo.data.crew.members[0].line_key='take2'");
+  await refresh();
+  await shot("ended", ".screen-body .reader-btn");
+  await wait(
+    "!q('.term-screen, #crew-reader a, #crew-reader input, #crew-reader textarea, .peek-danger, .interrupt-arm')",
+  );
+  assert.equal(await reads(), previous);
+  await click(".screen-body .reader-btn");
+  await wait("q('.term-screen') && !q('.screen-mode.on')");
+  assert.equal(await reads(), previous + 1);
+  await dom("demo.back()");
+  await wait("q('.crew-peek:focus') && !q('#crew-reader')");
+  await dom(
+    "demo.data.crew.partial=true;demo.data.timers.limited=true;demo.data.timers.partial=true",
+  );
+  await refresh();
+  await shot("partial", ".crew-note");
+  await dom("demo.offline=true");
+  await refresh();
+  await shot("stale-crew", ".crew-stale");
+  await dom("demo.offline=false");
+  await refresh();
+  await wait("!q('.crew-stale')");
+  await click(".section-btn:last-child");
+  await shot("limited", ".timers-note");
+  await dom("demo.offline=true;q('.timer-row').focus()");
+  await refresh();
+  await shot("stale", ".timers-stale");
+  await wait("q('.t-left.due')");
+  await dom("demo.offline=false;demo.data.timers.items.shift()");
+  await refresh();
+  await wait("!q('[data-timer=mix]') && q('.timers-rows:focus')");
+  assert.equal(await dom("return demo.writes.length + demo.blocked"), 0);
+  console.log(prefix, "Lines, 0 POST");
+}
+
 let scenario;
 try {
   const { targetInfos } = await send("Target.getTargets");
@@ -688,13 +799,23 @@ try {
           };
           prefix = `${name}-${before ? "before" : "after"}-${w}x${h}-${scheme}-${lang}`;
           await size(w, h);
+          const start = files.length;
           await run();
+          const expected = {
+            parcels: [390, 1280].includes(w) ? 14 : 2,
+            reader: 21,
+            inbox: 17,
+            lines: 18,
+          };
+          assert.equal(files.length - start, expected[name], prefix);
         }
     }
   }
   assert.equal(blocked, 0);
   const paths = new Set(files);
+  assert.equal(paths.size, files.length);
   for (const file of files) {
+    assert(readFileSync(file).length > 0);
     assert(paths.has(file.replace("-after-", "-before-")));
     assert(paths.has(file.replace("-before-", "-after-")));
   }

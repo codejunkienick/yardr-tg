@@ -1465,6 +1465,7 @@ describe("mini back stack and toasts", () => {
         run("ym", "working", "k1"),
         run("sec", "blocked", "k2"),
         run("nokey", "idle"),
+        { ...run("off", "idle", "old"), enabled: false },
         { name: "arch", enabled: true, state: "stopped" },
       ],
       limited: false,
@@ -1530,7 +1531,16 @@ describe("mini back stack and toasts", () => {
       const body = open(o);
       assert.match(body, want);
       assert.match(body, /class="crew-row[^"]* selected" data-crew="sec"/);
-      assert.match(body, /who-sub[^>]*>opus · mini\.crew_context\{"pct":64\}/);
+      if (o.issue === "ended")
+        assert.doesNotMatch(
+          body,
+          /who-sub|crew_peek_paused|live-btn|term-screen/,
+        );
+      else
+        assert.match(
+          body,
+          /who-sub[^>]*>mini\.crew_model_live\{"model":"opus"\} · mini\.crew_context\{"pct":64\}/,
+        );
       for (const forbidden of [
         /interrupt/i,
         /<a\b/,

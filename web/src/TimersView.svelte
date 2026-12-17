@@ -28,6 +28,11 @@
     timers.open = timers.open === id ? "" : id;
   }
 
+  function clearFilter() {
+    timers.by = "";
+    titleEl?.focus();
+  }
+
   function trackFocus() {
     const a = document.activeElement as HTMLElement | null;
     focusedID = a && listEl?.contains(a) ? (a.closest<HTMLElement>("[data-timer]")?.dataset.timer ?? "") : "";
@@ -61,7 +66,7 @@
       <div class="timers-filter">
         <span class="chip">
           <span>{tr("mini.timers_filter", { name: timers.by })}</span>
-          <button type="button" class="chip-x" aria-label={tr("mini.timers_filter_remove", { name: timers.by })} onclick={() => (timers.by = "")}>
+          <button type="button" class="chip-x" aria-label={tr("mini.timers_filter_remove", { name: timers.by })} onclick={clearFilter}>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
           </button>
         </span>
@@ -84,11 +89,11 @@
         {#if incomplete}
           {tr(list.partial ? "mini.timers_partial" : "mini.timers_limited", { count: list.items.length })}
           {#if timers.by}
-            <button type="button" class="link-btn" onclick={() => (timers.by = "")}>{tr("mini.timers_show_all")}</button>
+            <button type="button" class="link-btn" onclick={clearFilter}>{tr("mini.timers_show_all")}</button>
           {/if}
         {:else if timers.by}
           {tr("mini.timers_filtered_empty", { name: timers.by })}
-          <button type="button" class="link-btn" onclick={() => (timers.by = "")}>{tr("mini.timers_show_all")}</button>
+          <button type="button" class="link-btn" onclick={clearFilter}>{tr("mini.timers_show_all")}</button>
         {:else}
           {tr("mini.timers_empty")}
         {/if}
@@ -144,50 +149,50 @@
 
 <style>
   .timers-layout { display: flex; flex-direction: column; gap: 7px; min-width: 0; width: 100%; max-width: 900px; }
-  .timers-card { background: var(--surface); border: 1px solid var(--border-dim); border-radius: 11px; min-width: 0; overflow-wrap: anywhere; }
-  .timers-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 12px 14px; border-bottom: 1px solid var(--border-dim); }
-  .timers-head h2 { margin: 0; font-size: 15px; font-weight: 650; }
-  .timers-head h2:focus { outline: none; }
-  .timers-count { font-family: var(--mono); font-size: 11.5px; color: var(--text-2); background: var(--surface-2); border: 1px solid var(--border); border-radius: 5px; padding: 1px 6px; }
-  .timers-stale { font-size: 11.5px; color: var(--wait-text); border: 1px solid var(--wait-border); border-radius: 5px; padding: 1px 6px; }
-  .timers-date { margin-left: auto; font-size: 12px; color: var(--muted); }
+  .timers-card { background: var(--surface); border: 1px solid var(--border-dim); border-radius: 16px; min-width: 0; overflow-wrap: anywhere; }
+  .timers-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 12px 16px; border-bottom: 1px solid var(--border-dim); }
+  .timers-head h2 { margin: 0; font-size: 1.25rem; font-weight: 650; }
+  .timers-count { font-family: var(--mono); font-size: .875rem; color: var(--text-2); background: var(--surface-2); border: 1px solid var(--border); border-radius: 5px; padding: 1px 6px; }
+  .timers-stale { font-size: .875rem; color: var(--wait-text); border: 1px solid var(--wait-border); border-radius: 5px; padding: 1px 6px; }
+  .timers-date { margin-left: auto; font-size: .875rem; color: var(--muted); }
   .timers-filter { padding: 10px 14px; border-bottom: 1px solid var(--border-dim); }
-  .chip { display: inline-flex; align-items: center; gap: 2px; min-height: 44px; padding: 0 4px 0 12px; border-radius: 9px; background: var(--selected); color: var(--accent); font-size: 13px; font-weight: 600; max-width: 100%; }
+  .chip { display: inline-flex; align-items: center; gap: 2px; min-height: 44px; padding: 0 4px 0 12px; border-radius: 9px; background: var(--selected); color: var(--accent); font-size: .9375rem; font-weight: 600; max-width: 100%; }
   .chip-x { display: grid; place-items: center; width: 44px; height: 44px; background: transparent; border: 0; color: inherit; cursor: pointer; }
   .chip-x svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
-  .timers-note { padding: 8px 14px; border-bottom: 1px solid var(--border-dim); font-size: 12.5px; color: var(--wait-text); }
+  .timers-note { padding: 8px 14px; border-bottom: 1px solid var(--border-dim); font-size: .875rem; color: var(--wait-text); }
   .timers-note p, .timers-empty { margin: 0; }
-  .timers-empty { padding: 14px; color: var(--muted); font-size: 13px; }
+  .timers-empty { padding: 14px; color: var(--muted); font-size: .9375rem; }
   .link-btn { min-height: 44px; padding: 0 4px; background: transparent; border: 0; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; }
-  .timers-rows { list-style: none; margin: 0; padding: 0; outline: none; }
+  .timers-rows { list-style: none; margin: 0; padding: 0; }
   .timer { position: relative; }
   .timer + .timer { border-top: 1px solid var(--border-dim); }
   .timer.open { box-shadow: inset 3px 0 0 var(--accent); background: var(--surface-2); }
   .timer-row {
-    display: grid; width: 100%; min-height: 44px; padding: 12px 14px; gap: 4px 12px; text-align: left;
-    grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "time left" "summary summary" "addr sched";
+    display: grid; width: 100%; min-height: 44px; padding: 12px 16px; gap: 4px 12px; text-align: left;
+    grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "time left" "summary summary" "addr addr" "sched sched";
     background: transparent; border: 0; color: inherit; font: inherit; cursor: pointer;
   }
-  .t-time { grid-area: time; font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
-  .t-left { grid-area: left; display: inline-flex; align-items: center; gap: 6px; justify-self: end; font-size: 13px; font-weight: 650; color: var(--text-2); font-variant-numeric: tabular-nums; }
+  .t-time { grid-area: time; font-size: 1.0625rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .t-left { grid-area: left; display: inline-flex; align-items: center; gap: 6px; justify-self: end; font-size: .9375rem; font-weight: 650; color: var(--text-2); font-variant-numeric: tabular-nums; }
   .t-left.due { color: var(--wait-text); }
   .chev { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform 0.15s; }
   .open .chev { transform: rotate(180deg); }
-  .t-summary { grid-area: summary; font-size: 14px; font-weight: 650; min-width: 0; }
-  .t-addr { grid-area: addr; font-size: 12.5px; color: var(--text-2); font-weight: 600; min-width: 0; }
-  .t-sched { grid-area: sched; justify-self: end; font-size: 12.5px; color: var(--text-2); font-weight: 600; }
+  .t-summary { grid-area: summary; font-size: 1.0625rem; font-weight: 650; min-width: 0; }
+  .t-addr { grid-area: addr; font-size: .875rem; color: var(--text-2); font-weight: 600; min-width: 0; }
+  .t-sched { grid-area: sched; font-size: .875rem; color: var(--text-2); font-weight: 600; }
   .timer-detail { padding: 0 14px 14px; border-top: 1px solid var(--border-dim); }
-  .detail-label { margin-top: 10px; font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
-  .detail-reason { margin: 6px 0 10px; font-size: 14px; color: var(--text-2); white-space: pre-wrap; }
-  dl { max-width: 560px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 16px; margin: 0; font-size: 13px; }
+  .detail-label { margin-top: 10px; font-size: .875rem; font-weight: 700; color: var(--muted); }
+  .detail-reason { margin: 6px 0 10px; font-size: 1rem; color: var(--text); white-space: pre-wrap; }
+  dl { max-width: 560px; display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 6px 16px; margin: 0; font-size: .9375rem; }
   dt { color: var(--muted); }
   dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  @media (min-width: 821px) {
+  @media (min-width: 42rem) {
     .timer-row {
-      grid-template-columns: 7.5rem minmax(0, 1fr) 13rem 7rem 7.5rem; grid-template-areas: "time summary addr sched left"; align-items: center; gap: 12px;
+      grid-template-columns: 8rem minmax(0, 1fr) auto; grid-template-areas: "time summary left" "time addr sched"; align-items: baseline; gap: 4px 16px;
     }
-    .t-left { justify-self: end; }
+    .t-sched { justify-self: end; }
   }
   @media (prefers-reduced-motion: reduce) { .chev { transition: none; } }
+  .timer-row:focus-visible, .timers-rows:focus-visible { outline-offset: -3px; }
 </style>

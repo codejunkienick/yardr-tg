@@ -23,7 +23,7 @@
   const clock = $derived(new Intl.DateTimeFormat(lang, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }));
   const at = (t: number | undefined) => (t === undefined ? "" : clock.format(t));
   // A newer session of the same member, offered only on an explicit tap.
-  const reopen = $derived(reader.issue === "ended" && member?.line_key && member.line_key !== reader.endedKey ? member.line_key : "");
+  const reopen = $derived(reader.issue === "ended" && member?.enabled && member.state === "running" && member.line_key && member.line_key !== reader.endedKey ? member.line_key : "");
 
   /** Moves focus into the reader when it opens. */
   export function focus() {
@@ -45,22 +45,24 @@
   <div class="reader-who">
     <div class="who-line">
       <strong class="who-name">{reader.name}</strong>
-      {#if phase}
+      {#if phase && reader.issue !== "ended"}
         <span class="who-phase {phase.tone}"><i aria-hidden="true">{phase.glyph}</i>{tr(phase.key)}</span>
-      {:else}
+      {:else if !member}
         <span class="who-phase off">{tr("mini.crew_no_session")}</span>
       {/if}
     </div>
-    {#if member && detail}<div class="who-sub">{detail}</div>{/if}
+    {#if member && detail && reader.issue !== "ended"}<div class="who-sub">{detail}</div>{/if}
   </div>
 
   <div class="screen-box">
-    <div class="screen-bar">
-      <span class="screen-mode" class:on={reader.live}>
-        {#if reader.live}<i class="live-dot" aria-hidden="true"></i>{tr("mini.crew_peek_live_on")}{:else}{tr("mini.crew_peek_paused")}{/if}
-      </span>
-      {#if reader.capturedAt}<span class="screen-at">{tr("mini.crew_peek_captured", { time: at(reader.capturedAt) })}</span>{/if}
-    </div>
+    {#if reader.key}
+      <div class="screen-bar">
+        <span class="screen-mode" class:on={reader.live}>
+          {#if reader.live}<i class="live-dot" aria-hidden="true"></i>{tr("mini.crew_peek_live_on")}{:else}{tr("mini.crew_peek_paused")}{/if}
+        </span>
+        {#if reader.capturedAt}<span class="screen-at">{tr("mini.crew_peek_captured", { time: at(reader.capturedAt) })}</span>{/if}
+      </div>
+    {/if}
     {#if reader.failedAt && reader.screen}
       <div class="screen-note warn" role="status">
         <span>{tr("mini.crew_peek_stale", { time: at(reader.failedAt), captured: at(reader.capturedAt) })}</span>
@@ -94,12 +96,14 @@
 
   <footer class="reader-foot">
     <span class="read-only">{tr("mini.crew_peek_read_only")}</span>
-    <div class="reader-actions">
-      <button type="button" class="reader-btn" disabled={!reader.key || reader.loading} onclick={reader.refresh}>{tr("mini.refresh")}</button>
-      <button type="button" class="reader-btn live-btn" class:on={reader.live} disabled={!reader.key} onclick={() => reader.setLive(!reader.live)}>
-        {tr(reader.live ? "mini.crew_peek_pause" : "mini.peek_live")}
-      </button>
-    </div>
+    {#if reader.key}
+      <div class="reader-actions">
+        <button type="button" class="reader-btn" disabled={reader.loading} onclick={reader.refresh}>{tr("mini.refresh")}</button>
+        <button type="button" class="reader-btn live-btn" class:on={reader.live} onclick={() => reader.setLive(!reader.live)}>
+          {tr(reader.live ? "mini.crew_peek_pause" : "mini.peek_live")}
+        </button>
+      </div>
+    {/if}
   </footer>
 </section>
 
@@ -107,7 +111,7 @@
   .reader-card {
     background: var(--surface);
     border: 1px solid var(--border-dim);
-    border-radius: 11px;
+    border-radius: 16px;
     min-width: 0;
     display: flex;
     flex-direction: column;
@@ -126,7 +130,7 @@
     border-radius: 8px;
     background: transparent;
     color: var(--accent);
-    font: 600 13.5px var(--sans);
+    font: 600 .9375rem var(--sans);
     cursor: pointer;
   }
 
@@ -146,7 +150,7 @@
     display: inline-flex;
     align-items: center;
     gap: 9px;
-    font-size: 15px;
+    font-size: 1.25rem;
     font-weight: 650;
   }
 
@@ -155,7 +159,7 @@
 
   .reader-glyph {
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: .875rem;
     color: var(--text-2);
   }
 
@@ -172,13 +176,14 @@
   }
 
   @media (min-width: 821px) {
+    .reader-card { position: sticky; top: 0; }
     .reader-back { display: none; }
     .reader-head { padding-top: 8px; padding-bottom: 8px; }
     .reader-close { display: inline-flex; align-items: center; justify-content: center; }
   }
 
   .reader-who {
-    padding: 12px 14px 4px;
+    padding: 12px 16px 4px;
     display: flex;
     flex-direction: column;
     gap: 4px;
@@ -192,25 +197,25 @@
     gap: 4px 12px;
   }
 
-  .who-name { font-size: 14px; font-weight: 650; min-width: 0; }
+  .who-name { font-size: 1.0625rem; font-weight: 650; min-width: 0; }
 
   .who-phase {
     display: inline-flex;
     align-items: center;
     gap: 5px;
     margin-left: auto;
-    font-size: 12.5px;
+    font-size: .875rem;
     font-weight: 600;
     color: var(--idle-text);
   }
 
-  .who-phase i { font-style: normal; font-size: 11px; line-height: 1; }
+  .who-phase i { font-style: normal; font-size: .875rem; line-height: 1; }
   .who-phase.run { color: var(--run-text); }
   .who-phase.wait { color: var(--wait-text); }
   .who-phase.fault { color: var(--fault-text); }
   .who-phase.idle { color: var(--text-2); }
 
-  .who-sub { font-size: 12.5px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+  .who-sub { font-size: .875rem; color: var(--text-2); font-variant-numeric: tabular-nums; }
 
   .screen-box {
     margin: 10px 14px 0;
@@ -218,7 +223,7 @@
     border: 1px solid var(--border);
     border-radius: 8px;
     min-width: 0;
-    --term-max-height: min(52vh, 420px);
+    --term-max-height: min(36vh, 360px);
   }
 
   .screen-bar {
@@ -229,13 +234,12 @@
     gap: 4px 10px;
     padding: 8px 10px;
     border-bottom: 1px solid var(--border-dim);
-    font-family: var(--mono);
-    font-size: 11px;
+    font-size: .875rem;
     color: var(--muted);
   }
 
-  .screen-mode { display: inline-flex; align-items: center; gap: 6px; }
-  .screen-mode.on { color: var(--text-2); }
+  .screen-mode { font-weight: 700; color: var(--main); display: inline-flex; align-items: center; gap: 6px; }
+  .screen-mode.on { color: var(--run-text); }
   .screen-at { font-variant-numeric: tabular-nums; }
 
   .live-dot {
@@ -256,7 +260,7 @@
 
   .screen-note {
     margin: 0;
-    font-size: 12.5px;
+    font-size: .875rem;
     color: var(--text-2);
   }
 
@@ -285,7 +289,7 @@
     padding: 10px 14px 14px;
   }
 
-  .read-only { font-size: 12px; color: var(--muted); }
+  .read-only { font-size: .875rem; color: var(--muted); }
 
   .reader-actions {
     display: flex;
@@ -302,12 +306,12 @@
     border-radius: 8px;
     background: var(--surface-2);
     color: var(--text);
-    font: 600 12.5px var(--sans);
+    font: 600 .875rem var(--sans);
     cursor: pointer;
     align-self: flex-start;
   }
 
-  .reader-btn:disabled { opacity: 0.55; cursor: default; }
+  .reader-btn:disabled { color: var(--secondary); cursor: default; }
 
   .reader-back:focus-visible, .reader-close:focus-visible, .reader-btn:focus-visible {
     outline: 2px solid var(--focus-ring);

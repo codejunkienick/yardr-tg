@@ -3,7 +3,7 @@
   import { type CrewMember, type CrewRoster, crewPhase, formatDuration, type Translate } from "./api";
   import CrewTerminal from "./CrewTerminal.svelte";
   import type { LineReader, TimersActivity } from "./linesActivity.svelte";
-  import { countFor, countText, remainingText, timerSummary, timerTarget } from "./timerFormat";
+  import { countFor, countText, remainingText, timerSummary, timerTarget, whenLocal } from "./timerFormat";
 
   interface Props {
     roster?: CrewRoster;
@@ -37,7 +37,9 @@
     if (!name) return;
     void tick().then(() => {
       const row = [...(layoutEl?.querySelectorAll<HTMLElement>("[data-crew]") ?? [])].find((el) => el.dataset.crew === name);
-      (row?.querySelector<HTMLElement>("button.crew-timers") ?? row)?.focus({ preventScroll: true });
+      const target = row?.querySelector<HTMLElement>("button.crew-timers") ?? row ?? layoutEl?.querySelector<HTMLElement>("#crew-title");
+      target?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: "nearest" });
       onFocusRestored?.();
     });
   });
@@ -54,14 +56,18 @@
 
   function modelText(m: CrewMember): string {
     if (!m.model) return tr("mini.crew_model_unknown");
-    return m.model_source === "live" ? m.model : tr("mini.crew_model_configured", { model: m.model });
+    return tr(m.model_source === "live" ? "mini.crew_model_live" : "mini.crew_model_configured", { model: m.model });
   }
 
   function readerDetail(m: CrewMember | undefined): string {
     if (!m) return "";
     const parts = [modelText(m)];
     if (m.state === "running") {
-      if (m.context_pct !== undefined) parts.push(tr("mini.crew_context", { pct: Math.round(m.context_pct) }));
+      if (m.context_pct === undefined) parts.push(tr("mini.crew_context_unknown"));
+      else {
+        parts.push(tr("mini.crew_context", { pct: Math.round(m.context_pct) }));
+        if (m.context_at) parts.push(sampled(m.context_at));
+      }
       const up = formatDuration(since(m.started_at), tr);
       if (up) parts.push(tr("mini.crew_uptime", { age: up }));
     }
@@ -89,6 +95,9 @@
         {#if stale}<span class="crew-stale">{tr("mini.crew_stale")}</span>{/if}
         <span class="crew-live">{tr("mini.crew_live", { count: live })}</span>
       </header>
+      {#if timersStale && timerList}
+        <div class="crew-note" role="status">{tr("mini.timers")} · {tr("mini.timers_stale")}</div>
+      {/if}
       {#if roster.partial || roster.limited}
         <div class="crew-note" role="note">
           {#if roster.partial}<p>{tr("mini.crew_partial")}</p>{/if}
@@ -110,6 +119,8 @@
               </div>
               <div class="crew-line crew-sub">
                 <span class="crew-model">{modelText(m)}{#if uptime}<span class="crew-uptime">{` · ${tr("mini.crew_uptime", { age: uptime })}`}</span>{/if}</span>
+              </div>
+              <div class="crew-line crew-sub">
                 {#if m.state !== "running"}
                   <span class="crew-muted">{tr("mini.crew_no_session")}</span>
                 {:else if m.context_pct !== undefined}
@@ -118,12 +129,13 @@
                       ><span class="crew-fill" class:hot={m.context_pct >= 80} style={`width:${Math.min(100, Math.max(0, m.context_pct))}%`}></span></span
                     >{tr("mini.crew_context", { pct: Math.round(m.context_pct) })}
                   </span>
+                  {#if m.context_at}<span class="crew-sample">{sampled(m.context_at)}</span>{/if}
                 {:else}
                   <span class="crew-muted">{tr("mini.crew_context_unknown")}</span>
                 {/if}
               </div>
-              {#if timers}
-                <div class="crew-line crew-sub">
+              <div class="crew-line crew-sub">
+                {#if timers}
                   {#if count.n > 0}
                     <button type="button" class="crew-timers" aria-label={tr("mini.timers_by_member_count", { name: m.name, count: countText(count, tr) })} onclick={() => showTimers?.({ by: m.name, member: m.name })}>
                       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8" /><path d="M12 9v4l2 2M9 2h6" /></svg>{countText(count, tr)}<svg class="go" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
@@ -131,19 +143,16 @@
                   {:else}
                     <span class="crew-muted crew-timers-none">{countText(count, tr)}</span>
                   {/if}
-                </div>
-              {/if}
-              {#if m.state === "running" && m.context_pct !== undefined && m.context_at}
-                <div class="crew-sample">{sampled(m.context_at)}</div>
-              {/if}
-              {#if reader && m.state === "running" && m.line_key}
-                {@const key = m.line_key}
-                <button type="button" class="crew-peek" data-crew-peek={m.name} aria-controls={reading === m.name ? "crew-reader" : undefined}
-                  aria-current={reading === m.name ? "true" : undefined} aria-label={tr("mini.crew_peek_open", { name: m.name })}
-                  onclick={() => reader.open(m.name, key)}>
-                  <span aria-hidden="true">&gt;_</span>{tr("mini.peek_terminal")}
-                </button>
-              {/if}
+                {/if}
+                {#if reader && m.enabled && m.state === "running" && m.line_key}
+                  {@const key = m.line_key}
+                  <button type="button" class="crew-peek" data-crew-peek={m.name} aria-controls={reading === m.name ? "crew-reader" : undefined}
+                    aria-current={reading === m.name ? "true" : undefined} aria-label={tr("mini.crew_peek_open", { name: m.name })}
+                    onclick={() => reader.open(m.name, key)}>
+                    <span aria-hidden="true">&gt;_</span>{tr("mini.peek_terminal")}
+                  </button>
+                {/if}
+              </div>
             </li>
           {/each}
         </ul>
@@ -163,14 +172,16 @@
       {#if !timerList}
         <p class="crew-empty" role="status">{timers.issue ? tr("mini.timers_unavailable") : tr("mini.loading")}</p>
       {:else if !next.length}
-        <p class="crew-empty" role="status">{timerList.partial ? tr("mini.timers_partial") : tr("mini.timers_empty")}</p>
+        <p class="crew-empty" role="status">{timerList.partial || timerList.limited ? tr("mini.timers_partial") : tr("mini.timers_empty")}</p>
       {:else}
         <ul class="crew-rows">
           {#each next as t (t.id)}
+            {@const at = whenLocal(Date.parse(t.due), now, lang)}
             <li>
               <button type="button" class="next-row" onclick={() => showTimers?.({ open: t.id, member: "" })}>
+                <span class="n-time">{at.today ? at.time : `${at.day} · ${at.time}`} {at.zone}</span>
+                <span class="n-left" class:due={Date.parse(t.due) <= now}>{remainingText(t.due, now, tr)}</span>
                 <span class="n-summary">{timerSummary(t, tr)}</span>
-                <span class="n-left" aria-hidden="true">{remainingText(t.due, now, tr)}</span>
                 <span class="n-addr">{t.by} → {timerTarget(t, tr)}</span>
               </button>
             </li>
@@ -201,13 +212,14 @@
     padding: 0;
     background: transparent;
     border: 0;
-    color: var(--text-2);
+    color: var(--accent);
     font: inherit;
+    font-weight: 600;
     cursor: pointer;
   }
 
   .crew-timers svg, .view-all svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-  .crew-muted.crew-timers-none { margin-left: 0; }
+
 
   .view-all {
     display: inline-flex;
@@ -230,7 +242,7 @@
     gap: 4px 12px;
     width: 100%;
     min-height: 44px;
-    padding: 12px 14px;
+    padding: 12px 16px;
     text-align: left;
     background: transparent;
     border: 0;
@@ -239,9 +251,11 @@
     cursor: pointer;
   }
 
-  .n-summary { font-size: 14px; font-weight: 650; min-width: 0; }
-  .n-left { font-size: 13px; font-weight: 650; color: var(--text-2); font-variant-numeric: tabular-nums; }
-  .n-addr { grid-column: 1 / -1; font-size: 12.5px; color: var(--text-2); }
+  .n-time { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .n-left.due { color: var(--wait-text); }
+  .n-summary { grid-column: 1 / -1; font-size: 1.0625rem; font-weight: 650; min-width: 0; }
+  .n-left { font-size: .9375rem; font-weight: 650; color: var(--text-2); font-variant-numeric: tabular-nums; }
+  .n-addr { grid-column: 1 / -1; font-size: .875rem; color: var(--text-2); }
   .next-timers li + li { border-top: 1px solid var(--border-dim); }
 
   /* Narrow screens reach timers through the member counts and the Timers tab. */
@@ -250,7 +264,7 @@
   @media (min-width: 821px) {
     .crew-layout {
       display: grid;
-      grid-template-columns: minmax(0, 720px) minmax(0, 520px);
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
       align-items: start;
       gap: 16px;
       max-width: none;
@@ -261,7 +275,7 @@
   .crew-card {
     background: var(--surface);
     border: 1px solid var(--border-dim);
-    border-radius: 11px;
+    border-radius: 16px;
     min-width: 0;
     overflow-wrap: anywhere;
   }
@@ -278,21 +292,20 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 4px 8px;
-    padding: 12px 14px;
+    padding: 12px 16px;
     border-bottom: 1px solid var(--border-dim);
   }
 
   .crew-head h2 {
     margin: 0;
-    font-size: 15px;
+    font-size: 1.25rem;
     font-weight: 650;
   }
 
-  .crew-head h2:focus { outline: none; }
 
   .crew-count {
     font-family: var(--mono);
-    font-size: 11.5px;
+    font-size: .875rem;
     color: var(--text-2);
     background: var(--surface-2);
     border: 1px solid var(--border);
@@ -301,7 +314,7 @@
   }
 
   .crew-stale {
-    font-size: 11.5px;
+    font-size: .875rem;
     color: var(--wait-text);
     border: 1px solid var(--wait-border);
     border-radius: 5px;
@@ -310,19 +323,19 @@
 
   .crew-live {
     margin-left: auto;
-    font-size: 12px;
+    font-size: .875rem;
     color: var(--muted);
   }
 
   .crew-note {
     padding: 8px 14px;
     border-bottom: 1px solid var(--border-dim);
-    font-size: 12.5px;
+    font-size: .875rem;
     color: var(--wait-text);
   }
 
   .crew-note p, .crew-empty { margin: 0; }
-  .crew-empty { padding: 14px; color: var(--muted); font-size: 13px; }
+  .crew-empty { padding: 14px; color: var(--muted); font-size: .9375rem; }
 
   .crew-rows {
     list-style: none;
@@ -333,8 +346,8 @@
   .crew-row {
     display: flex;
     flex-direction: column;
-    gap: 5px;
-    padding: 12px 14px;
+    gap: 8px;
+    padding: 16px;
     min-height: 44px;
   }
 
@@ -342,22 +355,21 @@
   .crew-row.selected { background: var(--selected); box-shadow: inset 3px 0 0 var(--accent); }
 
   .crew-peek {
-    align-self: flex-end;
+    background: var(--surface-2);
     display: inline-flex;
     align-items: center;
     gap: 7px;
     min-height: 44px;
-    margin: -6px -8px -8px 0;
+    margin-left: auto;
     padding: 0 8px;
     border: 0;
     border-radius: 8px;
-    background: transparent;
     color: var(--accent);
-    font: 600 12.5px var(--sans);
+    font: 600 .875rem var(--sans);
     cursor: pointer;
   }
 
-  .crew-peek span { font-family: var(--mono); font-size: 11.5px; }
+  .crew-peek span { font-family: var(--mono); font-size: .875rem; }
   .crew-peek[aria-current="true"] { background: var(--surface-active); }
   .crew-peek:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 
@@ -371,7 +383,7 @@
   }
 
   .crew-name {
-    font-size: 14px;
+    font-size: 1.0625rem;
     font-weight: 650;
     min-width: 0;
   }
@@ -380,21 +392,21 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    font-size: 12.5px;
+    font-size: .875rem;
     font-weight: 600;
     color: var(--idle-text);
     margin-left: auto;
     text-align: right;
   }
 
-  .crew-phase i { font-style: normal; font-size: 11px; line-height: 1; }
+  .crew-phase i { font-style: normal; font-size: .875rem; line-height: 1; }
   .crew-phase.run { color: var(--run-text); }
   .crew-phase.wait { color: var(--wait-text); }
   .crew-phase.fault { color: var(--fault-text); }
   .crew-phase.idle { color: var(--text-2); }
 
   .crew-sub {
-    font-size: 12.5px;
+    font-size: .875rem;
     color: var(--text-2);
   }
 
@@ -405,7 +417,6 @@
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    margin-left: auto;
     font-variant-numeric: tabular-nums;
   }
 
@@ -429,14 +440,13 @@
   .crew-fill.hot { background: var(--wait); }
 
   .crew-muted {
-    margin-left: auto;
     color: var(--muted);
   }
 
   .crew-sample {
-    text-align: right;
-    font-family: var(--mono);
-    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    font-size: .875rem;
     color: var(--muted);
   }
+  .crew-row:focus-visible, .next-row:focus-visible { outline-offset: -3px; }
 </style>
