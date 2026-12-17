@@ -221,7 +221,10 @@ func (r *Relay) nudgeHeldTap(ctx context.Context, q *tg.CallbackQuery) {
 			result = "bridge.nudge_held_failed"
 		}
 	}
-	if err := r.st.FinishDelivery(ctx, claim, store.DeliverySent, "", r.now()); err != nil {
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	err = r.st.FinishDelivery(save, claim, store.DeliverySent, "", r.now())
+	cancel()
+	if err != nil {
 		r.log.Warn("relay: nudge_held resolution not recorded", "msg", q.Message.MessageID)
 	}
 	text := r.cat.T(result, nil)

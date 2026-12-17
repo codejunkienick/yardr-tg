@@ -393,17 +393,21 @@ func (t *Topics) EnsureConfigured(ctx context.Context) error {
 			continue
 		}
 		ft, err := t.bot.CreateForumTopic(ctx, tg.CreateForumTopicParams{ChatID: t.cfg.Bot.ChatID, Name: c.Name})
+		save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		if err != nil {
 			status := store.DeliveryFailed
 			if tg.IsUnconfirmed(err) {
 				status = store.DeliveryAmbiguous
 			}
-			_ = t.st.FinishDelivery(ctx, key, status, "", t.now())
+			_ = t.st.FinishDelivery(save, key, status, "", t.now())
+			cancel()
 			t.log.Warn("relay: topic not created", "topic", c.Name, "err", err)
 			continue
 		}
 		id := strconv.FormatInt(ft.MessageThreadID, 10)
-		if err := t.st.FinishDelivery(ctx, key, store.DeliverySent, id, t.now()); err != nil {
+		err = t.st.FinishDelivery(save, key, store.DeliverySent, id, t.now())
+		cancel()
+		if err != nil {
 			return err
 		}
 		if err := t.st.RecordTopic(ctx, c.Name, ft.MessageThreadID, c.Crew, t.now()); err != nil {

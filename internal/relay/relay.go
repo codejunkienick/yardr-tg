@@ -379,7 +379,7 @@ func (r *Relay) callback(ctx context.Context, update int64, q *tg.CallbackQuery)
 		err = r.bot.AnswerCallbackQuery(ctx, tg.AnswerCallbackQueryParams{CallbackQueryID: q.ID})
 	case cards.IsCallback(q.Data) && r.cards != nil:
 		err = r.cards.HandleCallback(ctx, q)
-	case hubs.IsCallback(q.Data) && r.hubs != nil:
+	case strings.HasPrefix(q.Data, hubs.Prefix) && r.hubs != nil:
 		err = r.hubs.HandleCallback(ctx, q)
 	case isOffer(q.Data):
 		err = r.reads.tap(ctx, q)
@@ -407,6 +407,9 @@ func (r *Relay) callback(ctx context.Context, update int64, q *tg.CallbackQuery)
 		mid, data := q.Message.MessageID, q.Data
 		r.runCommand(ctx, command, commands.Payload{Kind: "callback", UpdateID: update,
 			CallbackData: &data, CallbackMessageID: &mid}, q, topicThread(q.Message))
+	// Legacy hub prefixes can also belong to a configured command.
+	case hubs.IsCallback(q.Data) && r.hubs != nil:
+		err = r.hubs.HandleCallback(ctx, q)
 	default:
 		r.log.Info("relay: callback dropped: no registered prefix", "update", update)
 		err = r.bot.AnswerCallbackQuery(ctx, tg.AnswerCallbackQueryParams{CallbackQueryID: q.ID})

@@ -87,7 +87,9 @@ func (r *Relay) once(ctx context.Context, key string, what any, call func() (str
 		return err
 	}
 	id, err := call()
-	if ferr := r.st.FinishDelivery(ctx, key, Outcome(err), id, r.now()); ferr != nil && err == nil {
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if ferr := r.st.FinishDelivery(save, key, Outcome(err), id, r.now()); ferr != nil && err == nil {
 		err = ferr
 	}
 	return err

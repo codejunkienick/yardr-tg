@@ -24,13 +24,13 @@ func newTestMedia(t *testing.T, api Telegram) *Media {
 	return m
 }
 
-func TestFetchSavesOwnerOnlyUnderDateDirectory(t *testing.T) {
+func TestFetchSavesOwnerOnlyOutsidePendingNamespace(t *testing.T) {
 	api, client := testutil.NewTelegram(t)
 	api.Files["F1"] = []byte("PDFDATA")
 	m := newTestMedia(t, client)
-	a := Attachment{Kind: "document", FileID: "F1", Name: "../../etc/Quarterly report (final).pdf", Duration: -1}
+	a := Attachment{Kind: "document", FileID: "F1", Name: "../../etc/transcript.pending", Duration: -1}
 	s := m.Fetch(context.Background(), a, 42)
-	want := filepath.Join(m.stateDir, "telegram-inbound", "20261202", "42-Quarterly_report_final_.pdf")
+	want := filepath.Join(m.stateDir, "telegram-inbound", "20261202", "42-transcript.pending.bin")
 	if s.Failure != "" || s.Path != want || s.Size != 7 {
 		t.Fatalf("Fetch = %+v, want path %s size 7", s, want)
 	}
@@ -105,14 +105,10 @@ func TestFetchRefusesSymlinkedInboundDirectories(t *testing.T) {
 			outside := t.TempDir()
 			link := filepath.Join(m.stateDir, "telegram-inbound")
 			if which == "day" {
-				if err := os.MkdirAll(link, 0o700); err != nil {
-					t.Fatal(err)
-				}
+				mustSetup(t, os.MkdirAll(link, 0o700))
 				link = filepath.Join(link, "20261202")
 			}
-			if err := os.Symlink(outside, link); err != nil {
-				t.Fatal(err)
-			}
+			mustSetup(t, os.Symlink(outside, link))
 			s := m.Fetch(context.Background(), Attachment{Kind: "document", FileID: "F", Name: "a.txt", Duration: -1}, 1)
 			if s.Failure != FailFetchFailed {
 				t.Fatalf("Fetch through a symlinked %s = %+v", which, s)
@@ -129,17 +125,11 @@ func TestFetchReplacesSymlinkAtDestinationWithoutFollowingIt(t *testing.T) {
 	api.Files["F"] = []byte("new")
 	m := newTestMedia(t, client)
 	day := filepath.Join(m.stateDir, "telegram-inbound", "20261202")
-	if err := os.MkdirAll(day, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mustSetup(t, os.MkdirAll(day, 0o700))
 	victim := filepath.Join(t.TempDir(), "victim")
-	if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustSetup(t, os.WriteFile(victim, []byte("keep"), 0o600))
 	dest := filepath.Join(day, "5-a.txt")
-	if err := os.Symlink(victim, dest); err != nil {
-		t.Fatal(err)
-	}
+	mustSetup(t, os.Symlink(victim, dest))
 	s := m.Fetch(context.Background(), Attachment{Kind: "document", FileID: "F", Name: "a.txt", Duration: -1}, 5)
 	if s.Failure != "" {
 		t.Fatalf("Fetch = %+v", s)

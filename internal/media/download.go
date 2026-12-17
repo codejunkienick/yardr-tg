@@ -144,7 +144,12 @@ func destName(kind string, mid int64, original string) string {
 	if fallback == "" {
 		fallback = "file.bin"
 	}
-	return strconv.FormatInt(mid, 10) + "-" + SanitizeFilename(original, fallback)
+	name := SanitizeFilename(original, fallback)
+	// Pending transcription records share this directory with attachments.
+	if strings.HasSuffix(name, ".pending") {
+		name += ".bin"
+	}
+	return strconv.FormatInt(mid, 10) + "-" + name
 }
 
 // Fetch downloads one attachment, at most DownloadAttempts tries so a

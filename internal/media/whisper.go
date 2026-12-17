@@ -28,6 +28,9 @@ const (
 	childStderrCap    = 16 * 1024
 	wavHeaderBytes    = 44
 	wavBytesPerSecond = 32000
+	maxAudioSeconds   = 3600
+	maxWAVBytes       = maxAudioSeconds*wavBytesPerSecond + 64*1024 // room for WAV headers
+	maxRunSeconds     = 3600
 )
 
 var (
@@ -121,9 +124,10 @@ func childEnv(cpuOnly bool) []string {
 }
 
 // runLimit is the seconds a run may take once its turn started: the base
-// plus the allowance per minute of audio.
+// plus the allowance per minute of audio, capped at one hour.
 func (m *Media) runLimit(audioSeconds float64) int {
-	return m.cfg.Timeout + int(math.Ceil(float64(m.cfg.TimeoutPerMinute)*audioSeconds/60))
+	budget := float64(m.cfg.Timeout) + math.Ceil(float64(m.cfg.TimeoutPerMinute)*audioSeconds/60)
+	return int(min(budget, maxRunSeconds))
 }
 
 // gpuRunLimit is the seconds a GPU pass may take before the CPU takes over.
@@ -210,12 +214,13 @@ func (m *Media) transcribe(ctx context.Context, audio string) (string, string, e
 	return text, dev.label(), err
 }
 
-// decode converts audio to 16 kHz mono 16-bit WAV within the base timeout.
+// decode converts up to an hour of audio to 16 kHz mono 16-bit WAV within the base timeout.
 func (m *Media) decode(ctx context.Context, ffmpeg, audio, wav string, cpus []int) error {
 	dctx, cancel := context.WithTimeout(ctx, time.Duration(m.cfg.Timeout)*time.Second)
 	defer cancel()
 	res, err := runProc(dctx, procSpec{
 		argv: []string{ffmpeg, "-nostdin", "-loglevel", "error", "-y", "-i", audio,
+			"-t", strconv.Itoa(maxAudioSeconds), "-fs", strconv.Itoa(maxWAVBytes),
 			"-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", wav},
 		env: childEnv(true), cpus: cpus, fence: true, stdoutCap: childStderrCap, stderrCap: childStderrCap,
 	})

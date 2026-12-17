@@ -46,6 +46,18 @@ func newTestRelay(t *testing.T, withYard bool) *testRelay {
 	return tr
 }
 
+func TestOnceRecordsSentAfterCancellation(t *testing.T) {
+	tr := newTestRelay(t, false)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := tr.r.once(ctx, "command:1:0", "send", func() (string, error) { cancel(); return "42", nil }); err != nil {
+		t.Fatal(err)
+	}
+	if d, ok, err := tr.st.Delivery(t.Context(), "command:1:0"); err != nil || !ok || d.Status != store.DeliverySent || d.Receipt != "42" {
+		t.Fatalf("cancelled command delivery: %+v, %t, %v", d, ok, err)
+	}
+}
+
 // A step that moved a message on after offer listed it stops the offer.
 func TestSendOfferRereadsStateUnderLock(t *testing.T) {
 	tr, ctx := newTestRelay(t, false), t.Context()

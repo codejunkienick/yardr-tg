@@ -134,31 +134,31 @@ func TestSendCopyTextButtons(t *testing.T) {
 }
 
 // A [[command]] runs its handler, never the yard; the handler's environment
-// holds none of the bridge's own.
+// holds none of the bridge's own. Its callback takes precedence over the legacy hub.
 func TestCommandHandler(t *testing.T) {
 	dir := t.TempDir()
-	script := filepath.Join(dir, "deploy")
+	script := filepath.Join(dir, "quota")
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nread -r payload\nnames=$(env | cut -d= -f1 | sort | tr '\\n' ' ')\n"+
-		`printf '{"actions":[{"type":"send","text":"%s","keyboard":[[{"text":"Again","callback_data":"deploy:again"}]]}]}' "$names"`+"\n"), 0o700); err != nil {
+		`printf '{"actions":[{"type":"send","text":"%s","keyboard":[[{"text":"Again","callback_data":"quota:again"}]]}]}' "$names"`+"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("YTG_LEAK_CHECK", "token")
-	b := startWith(t, "[[command]]\nname = \"deploy\"\ndescription = \"Deploy\"\nhandler = \""+script+"\"")
-	b.tg.Updates <- []map[string]any{message(30, 9, "/deploy now", nil)}
+	b := startWith(t, "[[command]]\nname = \"quota\"\ndescription = \"Quota\"\nhandler = \""+script+"\"")
+	b.tg.Updates <- []map[string]any{message(30, 9, "/quota now", nil)}
 	testutil.Wait(t, "handler answer", func() bool { return len(b.called("sendMessage")) == 1 })
 	if text := lastText(b, "sendMessage"); strings.Contains(text, "YTG_LEAK_CHECK") || !strings.Contains(text, "TELEGRAM_BRIDGE_COMMAND") ||
 		len(b.called("hook")) != 0 {
 		t.Fatalf("handler env %q, hook %v", text, b.called("hook"))
 	}
-	b.tg.Updates <- tap(31, 1, "deploy:again")
+	b.tg.Updates <- tap(31, 1, "quota:again")
 	testutil.Wait(t, "callback run", func() bool { return len(b.called("sendMessage")) == 2 && len(b.called("answerCallbackQuery")) == 1 })
 	// A failed handler gets the bridge's own notice, prefixed.
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 3\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	b.tg.Updates <- []map[string]any{message(32, 10, "/deploy", nil)}
+	b.tg.Updates <- []map[string]any{message(32, 10, "/quota", nil)}
 	testutil.Wait(t, "failure notice", func() bool { return len(b.called("sendMessage")) == 3 })
-	if text := lastText(b, "sendMessage"); text != "⚙️ Yard: command deploy failed" {
+	if text := lastText(b, "sendMessage"); text != "⚙️ Yard: command quota failed" {
 		t.Fatalf("failure notice %q", text)
 	}
 }

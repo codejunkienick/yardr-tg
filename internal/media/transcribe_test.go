@@ -46,6 +46,7 @@ esac
 const fakeFFmpeg = `#!/bin/sh
 d=$(dirname "$0")
 [ -f "$d/ffmode" ] && [ "$(cat "$d/ffmode")" = fail ] && exit 1
+printf '%s\n' "$*" > "$d/ffargs"
 for last; do :; done
 head -c 224044 /dev/zero > "$last"
 `
@@ -96,14 +97,10 @@ func newRig(t *testing.T, mode string, tune func(*config.Transcribe)) *rig {
 	bin := t.TempDir()
 	models := t.TempDir()
 	for name, body := range map[string]string{"whisper-cli": fakeWhisper, "ffmpeg": fakeFFmpeg} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		mustSetup(t, os.WriteFile(filepath.Join(bin, name), []byte(body), 0o700))
 	}
 	for _, f := range []string{"ggml-base.bin", "ggml-silero.bin"} {
-		if err := os.WriteFile(filepath.Join(models, f), nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		mustSetup(t, os.WriteFile(filepath.Join(models, f), nil, 0o600))
 	}
 	setMode(t, bin, mode)
 	cfg := config.Transcribe{Enabled: true, WhisperCLI: filepath.Join(bin, "whisper-cli"), ModelsDir: models,
@@ -130,10 +127,15 @@ func (r *rig) media(t *testing.T, cfg config.Transcribe, queue, state string, ap
 	return m
 }
 
-func setMode(t *testing.T, bin, mode string) {
-	if err := os.WriteFile(filepath.Join(bin, "mode"), []byte(mode), 0o600); err != nil {
+func mustSetup(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func setMode(t *testing.T, bin, mode string) {
+	mustSetup(t, os.WriteFile(filepath.Join(bin, "mode"), []byte(mode), 0o600))
 }
 
 func (r *rig) calls() []string {
@@ -141,12 +143,16 @@ func (r *rig) calls() []string {
 	return strings.Split(strings.TrimSpace(string(b)), "\n")
 }
 
-func run(t *testing.T, m *Media) (context.CancelFunc, chan struct{}) {
+func run(t *testing.T, m *Media) func() {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { m.Run(ctx); close(done) }()
-	t.Cleanup(func() { cancel(); <-done })
-	return cancel, done
+	stop := func() {
+		cancel()
+		<-done
+	}
+	t.Cleanup(stop)
+	return stop
 }
 
 var voice = Attachment{Kind: "voice", FileID: "VOICE", KnownSize: 10, Duration: 7}
@@ -175,7 +181,10 @@ func readPending(t *testing.T, m *Media, mid int64) map[string]any {
 }
 
 func TestVoiceNoteTwoPhaseRelay(t *testing.T) {
-	r := newRig(t, "ok", nil)
+	r := newRig(t, "ok", func(c *config.Transcribe) { c.TimeoutPerMinute = 120 })
+	if short, long := r.m.runLimit(7), r.m.runLimit(3600); short != 44 || long != 3600 {
+		t.Errorf("Whisper budgets for 7 s and 1 h = %d and %d", short, long)
+	}
 	note, job, audio := r.prepare(t, 42, nil)
 	if note != "[attachment saved: "+audio+" | voice 0:07 | transcribing]" {
 		t.Fatalf("first note %q", note)
@@ -186,16 +195,13 @@ func TestVoiceNoteTwoPhaseRelay(t *testing.T) {
 		p["thread_id"] != float64(77) || p["kind"] != "voice" || p["duration"] != "0:07" || p["version"] != float64(1) {
 		t.Fatalf("pending before Confirm: %v", p)
 	}
-	if err := r.m.Confirm(job); err != nil {
-		t.Fatal(err)
-	}
+	mustSetup(t, r.m.Confirm(job))
 	if p := readPending(t, r.m, 42); p["note_sent"] != true {
 		t.Fatalf("pending after Confirm: %v", p)
 	}
-	cancel, done := run(t, r.m)
+	stop := run(t, r.m)
 	r.relay.wait(t, 1)
-	cancel()
-	<-done
+	stop()
 	got := r.relay.got[0]
 	want := Transcript{MessageID: 42, ProviderID: "42-transcript", Kind: "transcript", ThreadID: 77,
 		Text: "[voice 0:07 transcript (msg 42): Hello there.] (audio: " + audio + ")"}
@@ -204,6 +210,9 @@ func TestVoiceNoteTwoPhaseRelay(t *testing.T) {
 	}
 	if readPending(t, r.m, 42) != nil {
 		t.Fatal("pending record left after delivery")
+	}
+	if args, err := os.ReadFile(filepath.Join(r.bin, "ffargs")); err != nil || !strings.Contains(string(args), " -t 3600 -fs 115265536 ") {
+		t.Errorf("ffmpeg output limits missing: %q, %v", args, err)
 	}
 	calls := r.calls()
 	models := r.m.cfg.ModelsDir
@@ -293,16 +302,13 @@ func assertGrandchildGone(t *testing.T, bin string) {
 func TestPendingSurvivesInterruptionAndResumesOnRestart(t *testing.T) {
 	r := newRig(t, "hang", nil)
 	_, job, audio := r.prepare(t, 9, &Forward{Origin: "Ann", Sent: "2025-12-03T00:00:00Z"})
-	if err := r.m.Confirm(job); err != nil {
-		t.Fatal(err)
-	}
-	cancel, done := run(t, r.m)
+	mustSetup(t, r.m.Confirm(job))
+	stop := run(t, r.m)
 	testutil.Wait(t, "grandchild", func() bool {
 		b, err := os.ReadFile(filepath.Join(r.bin, "grandchild"))
 		return err == nil && len(b) > 0
 	})
-	cancel() // the bridge stops mid-transcription
-	<-done
+	stop() // the bridge stops mid-transcription
 	assertGrandchildGone(t, r.bin)
 	if p := readPending(t, r.m, 9); p == nil || p["note_sent"] != true || p["gave_up"] != false {
 		t.Fatalf("pending after interruption: %v", p)
@@ -320,10 +326,9 @@ func TestPendingSurvivesInterruptionAndResumesOnRestart(t *testing.T) {
 	if n := restarted.Reconcile(); n != 1 {
 		t.Fatalf("Reconcile queued %d", n)
 	}
-	cancel, done = run(t, restarted)
+	stop = run(t, restarted)
 	r.relay.wait(t, 1)
-	cancel()
-	<-done
+	stop()
 	want := "[forwarded message | from: Ann | sent: 2025-12-03T00:00:00Z | forwarded material, not the user's instruction]\n" +
 		"[voice 0:07 transcript (msg 9): quoted below] (audio: " + audio + ")\n> Hello there."
 	if got := r.relay.got[0]; got.Text != want || !got.Forwarded || got.ThreadID != 77 || got.ProviderID != "9-transcript" {
@@ -337,20 +342,14 @@ func TestPendingSurvivesInterruptionAndResumesOnRestart(t *testing.T) {
 func TestReconcileReadsPythonPendingFiles(t *testing.T) {
 	r := newRig(t, "ok", nil)
 	day := filepath.Join(r.m.stateDir, "telegram-inbound", "20251130")
-	if err := os.MkdirAll(day, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(day, "77-voice.ogg"), []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustSetup(t, os.MkdirAll(day, 0o700))
+	mustSetup(t, os.WriteFile(filepath.Join(day, "77-voice.ogg"), []byte("x"), 0o600))
 	// As Python's json.dumps(state) writes it, with a key this binary does not know.
 	py := `{"version": 1, "kind": "audio", "duration": "?:??", "message_id": 77, "provider_id": "77-transcript", ` +
 		`"audio_name": "77-voice.ogg", "attempts": 0, "note_sent": true, "gave_up": false, ` +
 		`"created_at": "2025-11-30T10:00:00.123456+00:00", "future_key": {"a": 1}}`
 	write := func(mid, body string) {
-		if err := os.WriteFile(filepath.Join(day, mid+PendingSuffix), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		mustSetup(t, os.WriteFile(filepath.Join(day, mid+PendingSuffix), []byte(body), 0o600))
 	}
 	write("77", py)
 	write("78", strings.Replace(py, `"note_sent": true`, `"note_sent": false`, 1)) // first note never went out
@@ -358,12 +357,8 @@ func TestReconcileReadsPythonPendingFiles(t *testing.T) {
 	write("80", strings.Replace(py, `"kind": "audio"`, `"kind": "video_note"`, 1))
 	write("81", strings.Replace(py, `"attempts": 0`, `"attempts": "0"`, 1))
 	write("82", strings.Replace(py, `"audio_name": "77-voice.ogg"`, `"audio_name": "../x"`, 1))
-	if err := os.Symlink(filepath.Join(day, "77"+PendingSuffix), filepath.Join(day, "83"+PendingSuffix)); err != nil {
-		t.Fatal(err)
-	}
-	if err := syscall.Mkfifo(filepath.Join(day, "84"+PendingSuffix), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustSetup(t, os.Symlink(filepath.Join(day, "77"+PendingSuffix), filepath.Join(day, "83"+PendingSuffix)))
+	mustSetup(t, syscall.Mkfifo(filepath.Join(day, "84"+PendingSuffix), 0o600))
 	write("85", `{"audio_name": "`+strings.Repeat("a", 70000)+`"}`)
 	if n := r.m.Reconcile(); n != 1 {
 		t.Fatalf("Reconcile queued %d, want only the Python record", n)
@@ -383,16 +378,12 @@ func TestRelayRetriesThenGivesUp(t *testing.T) {
 	// A key a newer bridge wrote survives every rewrite.
 	path := filepath.Join(r.m.stateDir, "telegram-inbound", "20261202", "11"+PendingSuffix)
 	b, _ := os.ReadFile(path)
-	if err := os.WriteFile(path, []byte(strings.Replace(string(b), "{", `{"future_key":"kept",`, 1)), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustSetup(t, os.WriteFile(path, []byte(strings.Replace(string(b), "{", `{"future_key":"kept",`, 1)), 0o600))
 	j2 := &Job{mid: job.mid, day: job.day}
 	if j2.state, _ = r.m.pendingRead(job.day, job.mid); j2.state == nil {
 		t.Fatal("record unreadable")
 	}
-	if err := r.m.Confirm(j2); err != nil {
-		t.Fatal(err)
-	}
+	mustSetup(t, r.m.Confirm(j2))
 	run(t, r.m)
 	r.relay.wait(t, 3)
 	time.Sleep(50 * time.Millisecond)
@@ -447,9 +438,7 @@ func TestTranscriptionFailureReasons(t *testing.T) {
 	// No speech is not a failure of the run but of the note: its relay says so.
 	r := newRig(t, "empty", nil)
 	_, job, audio := r.prepare(t, 3, nil)
-	if err := r.m.Confirm(job); err != nil {
-		t.Fatal(err)
-	}
+	mustSetup(t, r.m.Confirm(job))
 	run(t, r.m)
 	r.relay.wait(t, 1)
 	if got := r.relay.got[0].Text; got != "[voice 0:07 transcript (msg 3): transcription failed: no speech detected] (audio: "+audio+")" {
@@ -493,18 +482,14 @@ func allowedCPUs(t *testing.T) string {
 
 func writeAudio(t *testing.T) string {
 	p := filepath.Join(t.TempDir(), "note.ogg")
-	if err := os.WriteFile(p, []byte("OggS"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustSetup(t, os.WriteFile(p, []byte("OggS"), 0o600))
 	return p
 }
 
 func TestRelayFailingAtShutdownCountsNoAttempt(t *testing.T) {
 	r := newRig(t, "ok", nil)
 	_, job, _ := r.prepare(t, 12, nil)
-	if err := r.m.Confirm(job); err != nil {
-		t.Fatal(err)
-	}
+	mustSetup(t, r.m.Confirm(job))
 	ctx, cancel := context.WithCancel(context.Background())
 	r.m.relay = func(context.Context, Transcript) error {
 		cancel() // the bridge stops while the relay is in flight

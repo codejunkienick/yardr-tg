@@ -1,6 +1,7 @@
 package hubs
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"slices"
@@ -9,10 +10,24 @@ import (
 	"time"
 
 	"yardr-tg/internal/config"
+	"yardr-tg/internal/store"
 	"yardr-tg/internal/testutil"
 	"yardr-tg/internal/tg"
 	"yardr-tg/internal/yard"
 )
+
+func TestSidingCardRecordsFailureAfterCancellation(t *testing.T) {
+	h := newHarness(t, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	h.y.Handle("Flows", func(w http.ResponseWriter, _ *http.Request) { cancel(); w.WriteHeader(http.StatusBadGateway) })
+	if _, _, err := h.s.SidingCard(ctx, SidingRequest{Key: "siding:1"}); err == nil {
+		t.Fatal("siding unexpectedly sent")
+	}
+	if d, ok, err := h.st.Delivery(t.Context(), "siding:1"); err != nil || !ok || d.Status != store.DeliveryFailed {
+		t.Fatalf("cancelled siding delivery: %+v, %t, %v", d, ok, err)
+	}
+}
 
 func TestTapIsTheOperatorsOnTheMessageDrawn(t *testing.T) {
 	h := newHarness(t, nil)

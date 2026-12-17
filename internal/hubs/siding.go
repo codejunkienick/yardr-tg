@@ -195,7 +195,9 @@ func (s *Service) SidingCard(ctx context.Context, req SidingRequest) (mid int64,
 	}
 	sds, err := s.sidings(ctx, req)
 	if err != nil {
-		_ = s.st.FinishDelivery(ctx, req.Key, store.DeliveryFailed, "", s.now())
+		save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = s.st.FinishDelivery(save, req.Key, store.DeliveryFailed, "", s.now())
 		return 0, false, err
 	}
 	v := s.sidingView(req, sds, s.now().Add(sidingExpiry))
@@ -212,7 +214,9 @@ func (s *Service) SidingCard(ctx context.Context, req SidingRequest) (mid int64,
 	if m != nil {
 		receipt = strconv.FormatInt(m.MessageID, 10)
 	}
-	if ferr := s.st.FinishDelivery(ctx, req.Key, status, receipt, s.now()); ferr != nil && err == nil {
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if ferr := s.st.FinishDelivery(save, req.Key, status, receipt, s.now()); ferr != nil && err == nil {
 		err = ferr
 	}
 	if m != nil {
