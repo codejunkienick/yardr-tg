@@ -156,14 +156,14 @@
     justify-content: space-between;
     align-items: center;
     gap: 8px;
-    font-size: 12.5px;
+    font-size: 0.875rem;
     color: var(--text-2);
   }
 
   .stop-line strong {
     color: var(--text);
     font-weight: 560;
-    font-size: 12.5px;
+    font-size: 0.875rem;
     overflow-wrap: anywhere;
   }
 
@@ -175,10 +175,9 @@
 
   .stop-mono {
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: 0.8125rem;
     color: var(--muted);
-    white-space: nowrap;
-    flex-shrink: 0;
+    overflow-wrap: anywhere;
   }
 
   .stop-card {
@@ -187,7 +186,7 @@
     border: 1px solid var(--border);
     border-radius: 8px;
     padding: 8px 9px;
-    font-size: 11.5px;
+    font-size: 1rem;
     color: var(--text-2);
     display: flex;
     flex-direction: column;
@@ -202,7 +201,7 @@
 
   .stop-note-author {
     font-family: var(--mono);
-    font-size: 10.5px;
+    font-size: 0.8125rem;
     color: var(--muted);
     margin-right: 5px;
   }
@@ -210,9 +209,9 @@
   .stop-err-rail { margin-bottom: 4px; }
 
   .stop-err {
-    color: var(--fault);
+    color: var(--fault-text);
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: 0.8125rem;
     line-height: 1.38;
     white-space: pre-wrap;
     overflow-wrap: anywhere;

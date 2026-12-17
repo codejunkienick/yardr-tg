@@ -1,48 +1,46 @@
 :root {
   color-scheme: dark;
-  --bg: var(--tg-theme-bg-color, #161718);
-  --surface: var(--tg-theme-secondary-bg-color, #1d1f21);
-  --surface-2: var(--tg-theme-section-bg-color, #24272a);
-  --surface-inset: #17191b;
-  --surface-active: #282b2f;
-  --surface-press: #212427;
-  --bar-bg: var(
-    --tg-theme-bottom-bar-bg-color,
-    var(--tg-theme-secondary-bg-color, #181a1b)
-  );
-  --border: var(--tg-theme-section-separator-color, #2c3034);
-  --border-dim: #222528;
-  --border-strong: #3d4248;
-  --text: var(--tg-theme-text-color, #f1f3f5);
-  --text-2: var(
-    --tg-theme-subtitle-text-color,
-    var(--tg-theme-hint-color, #9ba1a8)
-  );
-  --muted: var(--tg-theme-hint-color, #8b9199);
-  --run: #4cc38a; /* running dot/bar ONLY; words use --run-text */
-  --run-text: #4cc38a; /* running words, >= 4.5:1 on --surface/--bg */
-  --idle-text: #8b9199; /* idle/closed words, >= 4.5:1 on --surface/--bg */
-  --wait: #d3602f; /* waiting-on-you ONLY */
-  --wait-text: #f4b39a;
-  --wait-tint: #32231e;
-  --wait-surface: #503022;
-  --wait-border: #68422e;
-  --fault: #e5675a; /* fault / held ONLY */
-  --fault-text: #f6b8b1;
-  --dot-idle: #30343a;
-  --dot-past: #6d737b;
-  --dot-now-idle: #aeb4bc;
-  --rail: #35393e;
-  --accent: var(--tg-theme-accent-text-color, #6fb0ff);
-  --btn: var(--tg-theme-button-color, var(--accent));
-  --accent-ink: var(--tg-theme-button-text-color, #0b1626);
-  --selected: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  /* telegram.ts checks themeParams against the actual inks and fills. */
+  --page: #161718;
+  --paper: #192532;
+  --inset: #223141;
+  --main: #f1f6fc;
+  --secondary: #b7c9dd;
+  --bar-bg: #192532;
+  --border: #384959;
+  --border-strong: #53677c;
+  --selected: #213d58;
+  --accent: #8ec9ff;
+  --btn: #80bfff;
+  --accent-ink: #102132;
+  --run-text: #61e6c2;
+  --wait-text: #ffc572;
+  --fault-text: #ff9ba4;
+  --wait-tint: #322b22;
+  --wait-border: #695133;
+  --bg: var(--page);
+  --surface: var(--paper);
+  --surface-2: var(--inset);
+  --surface-inset: var(--page);
+  --surface-active: var(--selected);
+  --surface-press: var(--inset);
+  --border-dim: var(--border);
+  --text: var(--main);
+  --text-2: var(--secondary);
+  --muted: var(--secondary);
+  --idle-text: var(--secondary);
+  --wait-surface: var(--wait-tint);
   --focus-ring: var(--accent);
+  --run: #4cc38a;
+  --wait: #d3602f;
+  --fault: #e5675a;
+  --dot-idle: #445365;
+  --dot-past: #8696ab;
+  --dot-now-idle: var(--secondary);
+  --rail: var(--border-strong);
   --ctl: 44px; /* minimum touch target */
   --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
-  --sans:
-    -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, system-ui,
-    sans-serif;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   /* Fullscreen clearance: browser notch vs Telegram overlay chrome. */
   --sa-t: calc(
     max(env(safe-area-inset-top, 0px), var(--tg-safe-area-inset-top, 0px)) +
@@ -67,39 +65,25 @@
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg: var(--tg-theme-bg-color, #ffffff);
-  --surface: var(--tg-theme-secondary-bg-color, #f4f5f7);
-  --surface-2: var(--tg-theme-section-bg-color, #eaedf0);
-  --surface-inset: #eff1f4;
-  --surface-active: #e2e6eb;
-  --surface-press: #dfe4ea;
-  --bar-bg: var(
-    --tg-theme-bottom-bar-bg-color,
-    var(--tg-theme-secondary-bg-color, #f4f5f7)
-  );
-  --border: var(--tg-theme-section-separator-color, #d5dae0);
-  --border-dim: #e2e6ec;
-  --border-strong: #bcc3cc;
-  --text: var(--tg-theme-text-color, #161718);
-  --text-2: var(
-    --tg-theme-subtitle-text-color,
-    var(--tg-theme-hint-color, #525962)
-  );
-  --muted: var(--tg-theme-hint-color, #6f7782);
-  --run-text: #1e7a4c; /* running words, >= 4.5:1 on --surface/--bg */
-  --idle-text: #565d66; /* idle/closed words, >= 4.5:1 on --surface/--bg */
-  --wait-text: #a2431a;
-  --wait-tint: #fff4ed;
-  --wait-surface: #ffe2d0;
-  --wait-border: #f6cfb5;
-  --fault-text: #b83b2f;
-  --dot-idle: #cfd5dc;
-  --dot-past: #8c95a0;
-  --dot-now-idle: #5c646e;
-  --rail: #cbd1d8;
-  --accent: var(--tg-theme-accent-text-color, #1d6fe2);
-  --accent-ink: var(--tg-theme-button-text-color, #ffffff);
-  --selected: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  --page: #eff3f7;
+  --paper: #ffffff;
+  --inset: #f1f5fa;
+  --main: #15263d;
+  --secondary: #475970;
+  --bar-bg: #ffffff;
+  --border: #d6e0eb;
+  --border-strong: #a7b8ca;
+  --selected: #dfedff;
+  --accent: #0759bd;
+  --btn: #075ec7;
+  --accent-ink: #ffffff;
+  --run-text: #006548;
+  --wait-text: #914300;
+  --fault-text: #b41836;
+  --wait-tint: #fff6e9;
+  --wait-border: #e7c99f;
+  --dot-idle: #d0dbe8;
+  --dot-past: #8494a8;
 }
 
 * {
@@ -132,8 +116,20 @@ body {
   background: var(--bg);
   color: var(--text);
   font-family: var(--sans);
-  font-size: 15px;
+  font-size: 100%;
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+}
+
+button {
+  overflow-wrap: anywhere;
+  min-width: var(--ctl);
+  min-height: var(--ctl);
+}
+
+body :is(textarea, input, select) {
+  font-size: 1rem;
+  line-height: 1.5;
 }
 
 /* Shared surfaces and controls. */
@@ -155,7 +151,7 @@ body {
   border-radius: 8px;
   background: var(--surface-2);
   color: var(--text);
-  font: 600 13px var(--sans);
+  font: 600 0.875rem var(--sans);
   cursor: pointer;
 }
 
@@ -173,7 +169,7 @@ body {
 
 .mono {
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-size: 0.875rem;
   font-variant-numeric: tabular-nums;
 }
 
@@ -230,12 +226,12 @@ body {
   padding: 20px 14px;
   text-align: center;
   color: var(--text-2);
-  font-size: 13px;
+  font-size: 1rem;
 }
 
 .eta-pill {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 0.8125rem;
   font-variant-numeric: tabular-nums;
   color: var(--text-2);
   background: var(--surface-2);
@@ -252,14 +248,15 @@ body {
   place-content: center;
   justify-items: center;
   gap: 14px;
-  padding: 24px;
+  padding: calc(24px + var(--sa-t)) calc(24px + var(--sa-r))
+    calc(24px + var(--sa-b)) calc(24px + var(--sa-l));
   color: var(--text-2);
   text-align: center;
 }
 
 .status p {
   margin: 0;
-  font-size: 14px;
+  font-size: 1rem;
 }
 
 .status-mark {
@@ -272,9 +269,7 @@ body {
   background: var(--surface);
 }
 
-/* Tab marks */
-.parcel-mark,
-.lines-mark {
+.parcel-mark {
   display: inline-block;
   position: relative;
   width: 15px;
@@ -294,25 +289,4 @@ body {
   height: 6px;
   border-left: 1.5px solid currentColor;
   content: "";
-}
-
-.lines-mark::before,
-.lines-mark::after {
-  position: absolute;
-  top: 3px;
-  left: 0;
-  width: 11px;
-  height: 1.8px;
-  border-radius: 1px;
-  background: currentColor;
-  box-shadow:
-    0 4px currentColor,
-    0 8px currentColor;
-  content: "";
-}
-
-.lines-mark::after {
-  right: 0;
-  left: auto;
-  width: 2px;
 }

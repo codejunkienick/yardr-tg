@@ -239,6 +239,9 @@
 </script>
 
 {#snippet askPreview(item: BeadAsk)}
+  {#if item.why}
+    <div class="ask-why">{tr("mini.ask_why", { why: item.why })}</div>
+  {/if}
   {#if item.weighty}
     <div class="ask-weighty">
       <div class="ask-weighty-title">⚠ {tr("mini.ask_weighty_notice")}</div>
@@ -252,12 +255,11 @@
     </div>
   {/if}
   {#if item.options?.length}
-    <div class="ask-options-head">{tr("mini.ask_options")}</div>
-    <ol class="ask-options">
+    <ol class="ask-options" aria-label={tr("mini.ask_options")}>
       {#each item.options as opt (opt.number)}
-        <li class:recommended={opt.recommended}>
+        <li>
+          <span class="ask-opt-num">{opt.number}</span>
           <div class="ask-opt-row">
-            <span class="ask-opt-num">{opt.number}.</span>
             <span class="ask-opt-label">{opt.label}</span>
             {#if opt.recommended}
               <span class="ask-rec-pill">{tr("mini.ask_recommended")}</span>
@@ -270,31 +272,33 @@
       {/each}
     </ol>
   {/if}
-  {#if item.why}
-    <div class="ask-why">{tr("mini.ask_why", { why: item.why })}</div>
-  {/if}
 {/snippet}
 
-<div class="detail-head" class:attention-wait={detail.state === "wait"} class:attention-fault={detail.state === "fault"}>
-  <div class="detail-meta"><StatusDot tone={detail.state} {tr} />{meta}</div>
+<div class="detail-head">
+  <div class="detail-meta">
+    {#if !openAsks.length || detail.state !== "wait"}<StatusDot tone={detail.state} {tr} />{/if}
+    <span class="mono">{meta}</span>
+    {#if detail.stage}<span class="detail-stage">{detail.stage}</span>{/if}
+  </div>
   <h2>{detail.title || detail.id}</h2>
-  {#if detail.stage}<div class="detail-stage">{detail.stage}</div>{/if}
 </div>
 
 {#each openAsks as item (item.card_id)}
-    {@const rich = !!(item.options?.length || item.why || item.weighty)}
-    <div class="ask-banner" class:ask-banner-rich={rich} class:ask-banner-weighty={item.weighty}>
-      <div class="ask-banner-body">
-        <div class="ask-banner-meta">{[tr("mini.ask_label", { n: item.ask }), item.asker].filter(Boolean).join(" · ")}</div>
-        {#if item.question}<div class="ask-question">{item.question}</div>{/if}
-        {@render askPreview(item)}
+  <div class="ask-banner" class:ask-banner-weighty={item.weighty}>
+    <div class="ask-banner-body">
+      <div class="ask-banner-meta">
+        <StatusDot reason="ask" />
+        <span>{[tr("mini.needs_answer"), tr("mini.ask_label", { n: item.ask }), item.asker].filter(Boolean).join(" · ")}</span>
       </div>
-      {#if openAsks.length > 1}
-        <button type="button" class="ask-open-btn" disabled={openingAsk} onclick={() => openAsk(item.card_id)}>
-          {tr(openingCardID === item.card_id ? "mini.opening_ask" : "mini.open_ask_num", { n: item.ask })}
-        </button>
-      {/if}
+      {#if item.question}<h3 class="ask-question">{item.question}</h3>{/if}
+      {@render askPreview(item)}
     </div>
+    {#if openAsks.length > 1}
+      <button type="button" class="ask-open-btn" disabled={openingAsk} onclick={() => openAsk(item.card_id)}>
+        {tr(openingCardID === item.card_id ? "mini.opening_ask" : "mini.open_ask_num", { n: item.ask })}
+      </button>
+    {/if}
+  </div>
 {/each}
 
 {#if showActions}
@@ -468,188 +472,94 @@
 {/if}
 
 <style>
-  .detail-head {
-    background: var(--surface);
-    border: 1px solid var(--border-dim);
-    border-radius: 11px;
-    padding: 10px 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .detail-head.attention-wait { border-left: 2px solid var(--wait); }
-  .detail-head.attention-fault { border-left: 2px solid var(--fault); }
-
-  .detail-head h2 {
-    margin: 0;
-    font-size: 14.5px;
-    font-weight: 620;
-    line-height: 1.32;
-    color: var(--text);
-  }
-
-  .detail-meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    align-items: center;
-    font-family: var(--mono);
-    font-size: 11px;
-    color: var(--text-2);
-  }
-
-  .ask-banner {
-    background: rgba(211, 96, 47, 0.1);
-    border: 1px solid rgba(211, 96, 47, 0.35);
-    border-radius: 8px;
-    padding: 8px 9px;
-    font-size: 12px;
-    color: var(--text);
-    line-height: 1.35;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
+  .detail-head, .ask-banner {
+    display: grid;
     gap: 8px;
-  }
-
-  .ask-banner-rich {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .ask-banner-weighty {
-    border-color: rgba(229, 103, 90, 0.5);
-  }
-
-  .ask-banner-body {
-    min-width: 0;
     overflow-wrap: anywhere;
   }
-
-  .ask-question {
-    font-weight: 550;
+  .detail-head h2 {
+    margin: 0;
+    font-size: 1.5rem;
+    line-height: 1.22;
+    letter-spacing: -.025em;
   }
-
-  .ask-weighty {
-    margin-top: 7px;
-    padding: 7px 8px;
-    border-radius: 7px;
-    border: 1px solid rgba(229, 103, 90, 0.45);
-    background: rgba(229, 103, 90, 0.12);
-    color: var(--fault-text);
+  @media (min-width: 821px) {
+    .detail-head h2 { font-size: 1.75rem; }
   }
-
-  .ask-weighty-title {
-    font-weight: 600;
-    font-size: 11.5px;
-  }
-
-  .ask-weight-lines {
-    margin: 4px 0 0;
-    padding-left: 16px;
-    font-size: 11.5px;
-    color: var(--text);
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .ask-options-head {
-    margin-top: 8px;
-    font-family: var(--mono);
-    font-size: 10.5px;
-    color: var(--text-2);
-    text-transform: uppercase;
-    letter-spacing: 0.03em;
-  }
-
-  .ask-options {
-    list-style: none;
-    margin: 4px 0 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-  }
-
-  .ask-options li {
-    padding: 6px 8px;
-    border-radius: 7px;
-    border: 1px solid var(--border);
-    background: var(--surface);
-  }
-
-  .ask-options li.recommended {
-    border-color: rgba(211, 96, 47, 0.45);
-    background: var(--surface-2);
-  }
-
-  .ask-opt-row {
+  .detail-meta, .ask-banner-meta, .ask-opt-row {
     display: flex;
     flex-wrap: wrap;
-    align-items: baseline;
-    gap: 5px;
-  }
-
-  .ask-opt-num {
-    font-family: var(--mono);
-    font-size: 11px;
-    color: var(--text-2);
-    flex-shrink: 0;
-  }
-
-  .ask-opt-label {
-    font-weight: 580;
-    color: var(--text);
-  }
-
-  .ask-rec-pill {
-    font-family: var(--mono);
-    font-size: 10px;
-    font-weight: 600;
-    padding: 1px 6px;
-    border-radius: 999px;
-    border: 1px solid rgba(211, 96, 47, 0.5);
-    background: rgba(211, 96, 47, 0.16);
-    color: var(--wait-text);
-  }
-
-  .ask-opt-consequence {
-    margin-top: 2px;
-    font-size: 11.5px;
-    color: var(--text-2);
-  }
-
-  .ask-why {
-    margin-top: 6px;
-    font-size: 11.5px;
-    color: var(--text-2);
-  }
-
-  .ask-open-btn {
-    display: inline-flex;
     align-items: center;
-    justify-content: center;
-    min-height: 44px;
-    padding: 8px 11px;
-    border: 1px solid rgba(211, 96, 47, 0.55);
-    border-radius: 8px;
-    background: rgba(211, 96, 47, 0.18);
-    color: var(--wait-text);
-    font: 600 12px var(--sans);
-    cursor: pointer;
-    flex-shrink: 0;
+    gap: 4px 8px;
   }
-
-  .ask-open-btn:disabled { opacity: 0.6; cursor: default; }
-
+  .detail-meta {
+    color: var(--secondary);
+    font-size: .875rem;
+  }
+  .detail-stage { font-weight: 600; }
+  .ask-banner {
+    padding: 16px;
+    background: var(--wait-tint);
+    border: 1px solid var(--wait-border);
+    border-radius: 16px;
+  }
   .ask-banner-meta {
-    font-family: var(--mono);
-    font-size: 10.5px;
-    color: var(--wait);
-    margin-bottom: 3px;
+    flex-wrap: nowrap;
+    align-items: baseline;
+    font-size: .875rem;
+    font-weight: 650;
+    color: var(--wait-text);
   }
+  .ask-question {
+    margin: 8px 0 0;
+    font-size: 1.25rem;
+    line-height: 1.3;
+    letter-spacing: -.015em;
+  }
+  .ask-why { margin-top: 8px; color: var(--secondary); }
+  .ask-banner-body { min-width: 0; }
+  .ask-why, .ask-opt-consequence { max-width: 65ch; }
+  .ask-banner.ask-banner-weighty, .quiet-ask.ask-banner-weighty { border-color: var(--fault); }
+  .ask-weighty {
+    margin-top: 12px;
+    border-left: 3px solid var(--fault);
+    padding-left: 12px;
+  }
+  .ask-weighty-title { color: var(--fault-text); font-weight: 650; }
+  .ask-weight-lines { padding-left: 16px; margin: 4px 0 0; }
+  .ask-options {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .ask-options li {
+    border-top: 1px solid var(--wait-border);
+    padding-top: 12px;
+    margin-top: 12px;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 4px 12px;
+  }
+  .ask-opt-num {
+    color: var(--wait-text);
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .ask-opt-row { align-items: baseline; }
+  .ask-opt-label { font-weight: 650; font-size: 1.0625rem; }
+  .ask-rec-pill { color: var(--wait-text); font-size: .8125rem; font-weight: 650; }
+  .ask-opt-consequence { grid-column: 2; }
+  .ask-open-btn {
+    min-height: 44px;
+    border: 0;
+    border-radius: 8px;
+    padding: 8px 12px;
+    background: var(--btn);
+    color: var(--accent-ink);
+    font: 600 1rem var(--sans);
+    cursor: pointer;
+  }
+  .ask-open-btn:disabled { cursor: default; }
 
   .quiet-ask, .change-card, .children-card {
     min-width: 0;
@@ -661,6 +571,7 @@
 
   .quiet-ask {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
@@ -677,8 +588,8 @@
     overflow-wrap: anywhere;
   }
 
-  .quiet-tag { color: var(--text-2); font: 500 11px var(--mono); }
-  .quiet-question { margin-top: 4px; font-size: 12px; }
+  .quiet-tag { color: var(--text-2); font: 600 .875rem var(--sans); }
+  .quiet-question { margin-top: 4px; font-size: 1rem; }
 
   .outline-action {
     display: inline-flex;
@@ -689,7 +600,8 @@
     border-radius: 8px;
     background: transparent;
     color: var(--text);
-    font: 550 12px var(--sans);
+    font: 550 .875rem var(--sans);
+    max-width: 100%;
     text-decoration: none;
     cursor: pointer;
     flex-shrink: 0;
@@ -724,7 +636,7 @@
     border-radius: 8px;
     background: var(--surface-2);
     color: var(--text);
-    font: 500 13px var(--sans);
+    font: 500 1rem/1.5 var(--sans);
     resize: vertical;
   }
 
@@ -983,7 +895,6 @@
     font: 11px/1.5 var(--mono);
   }
 
-  .detail-stage { font: 500 11px var(--mono); color: var(--text-2); }
 
   .flow, .evidence-region { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
 
@@ -995,7 +906,7 @@
   }
 
   .timeline-region { min-width: 0; }
-  .region-head { margin: 4px 2px 6px; font-size: 13px; font-weight: 600; }
+  .region-head { margin: 4px 0 8px; font-size: 1.25rem; font-weight: 600; }
 
   .timeline {
     list-style: none;

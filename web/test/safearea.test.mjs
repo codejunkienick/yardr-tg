@@ -30,16 +30,23 @@ describe("telegram fullscreen safe-area tokens", () => {
   });
 
   test("chrome clears the telegram overlay through the tokens", () => {
+    // Outer chrome now owns the side insets and the bottom navigation.
+    const shell = read("App.svelte");
+    assert.match(
+      shell,
+      /\.app\s*{[^}]*padding-inline: var\(--sa-l\) var\(--sa-r\)/,
+    );
+    assert.match(shell, /\.phoneShell[^}]*padding-top: var\(--sa-t\)/);
+    assert.match(shell, /\.tabbar[^}]*var\(--sa-b\)/);
     for (const [file, tokens] of [
       [
         "App.svelte",
         ["var(--sa-t)", "var(--sa-b)", "var(--sa-l)", "var(--sa-r)"],
       ],
-      ["InboxView.svelte", ["var(--sa-t)", "var(--sa-b)"]],
+      ["InboxView.svelte", ["var(--sa-t)"]],
       ["InboxDetail.svelte", ["var(--sa-t)", "var(--sa-b)"]],
       ["MediaViewer.svelte", ["var(--sa-t)", "var(--sa-b)"]],
       ["MediaCompare.svelte", ["var(--sa-t)", "var(--sa-b)"]],
-      ["ParcelList.svelte", ["var(--sa-l)", "var(--sa-r)"]],
     ]) {
       const body = read(file);
       for (const token of tokens) {

@@ -24,14 +24,15 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    margin: 8px 12px 0;
+    flex-wrap: wrap;
+    margin: 8px 16px 0;
     padding: 8px 12px;
     border: 1px solid var(--border);
     border-left: 3px solid var(--fault);
     border-radius: 8px;
     background: var(--surface);
     color: var(--text-2);
-    font-size: 13px;
+    font-size: 1rem;
     flex-shrink: 0;
   }
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount, type Snippet, tick } from "svelte";
   import { fade } from "svelte/transition";
   import { type Filter, formatDuration, type Home, type Parcel, parcelStatus, type SortMode, type Translate, visibleParcels } from "./api";
   import { captureRowAnchor, listKeys, type RowAnchor, restoreRowAnchor } from "./listKeys";
@@ -14,8 +14,8 @@
     error: boolean;
     fadeDuration: number;
     tr: Translate;
-    /** Phone layout; follows the 820 px breakpoint when omitted. */
-    compact?: boolean;
+    refresh?: Snippet;
+    yardMeta: string;
     /** Parcel last opened; bindable so a later split view can drive it. */
     selectedID?: string;
     sortOpen?: boolean;
@@ -34,16 +34,13 @@
   }
 
   let {
-    home, now, lang, filter, sort, error, fadeDuration, tr, compact,
+    home, now, lang, filter, sort, error, fadeDuration, tr, refresh, yardMeta,
     selectedID = $bindable(""), sortOpen = $bindable(false),
     focusID = "", scrollTop = 0, queueLabel = "", pending = false,
     selectFilter, selectSort, openDetail, onHelp, onFocusRestored, onScrollChange,
   }: Props = $props();
-  const filters: Filter[] = ["in_transit", "moving", "your_turn", "held"];
+  const filters: Filter[] = ["in_transit", "your_turn", "moving", "held"];
   const sorts: SortMode[] = ["attention", "eta"];
-  const narrow = window.matchMedia("(max-width: 820px)");
-  let phone = $state(narrow.matches);
-  const isCompact = $derived(compact ?? phone);
   const items = $derived(visibleParcels(home?.parcels, filter, sort));
   const blocking = $derived(home?.counts?.blocking_asks ?? 0);
   let listEl = $state<HTMLElement>();
@@ -52,13 +49,10 @@
   let wasOpen = false;
 
   onMount(() => {
-    const onChange = (e: MediaQueryListEvent) => { phone = e.matches; };
-    narrow.addEventListener("change", onChange);
     void tick().then(() => {
       if (listEl && scrollTop > 0) listEl.scrollTop = scrollTop;
     });
     return () => {
-      narrow.removeEventListener("change", onChange);
       sortOpen = false;
     };
   });
@@ -122,13 +116,6 @@
     toTop();
   }
 
-  function onEsc(e: KeyboardEvent) {
-    if (e.key !== "Escape" || !sortOpen) return;
-    e.preventDefault();
-    e.stopPropagation();
-    sortOpen = false;
-  }
-
   function outside(e: PointerEvent) {
     if (sortOpen && e.target instanceof Node && !sortMenu?.contains(e.target)) {
       wasOpen = false;
@@ -148,38 +135,41 @@
   }
 </script>
 
-<svelte:window onpointerdown={outside} onkeydown={onEsc} />
+<svelte:window onpointerdown={outside} />
 
-<section class="content wide list-region parcels" class:compact={isCompact} in:fade={{ duration: fadeDuration }}>
+<section class="list-region parcels" in:fade={{ duration: fadeDuration }}>
   <div class="toolbar">
-    <fieldset class="filters" aria-label={tr("mini.filter_parcels")}>
-      {#each filters as id (id)}
-        {@const count = home?.counts?.[id] ?? 0}
-        <button type="button" class="fbtn" aria-pressed={filter === id} onclick={() => pickFilter(id)}>
-          <span class="fcount" class:loud-wait={id === "your_turn" && blocking > 0} class:loud-fault={id === "held" && count > 0}>{count}</span>
-          <span class="flabel">{tr(`mini.chip.${id}`)}</span>
+    <div class="heading">
+      <h1>{tr("mini.parcels")}</h1>
+      {#if queueLabel || yardMeta}<span class="snapshot">{queueLabel || yardMeta}</span>{/if}
+    </div>
+    <div class="tools">
+      <div class="sortmenu" bind:this={sortMenu}>
+        <button type="button" class="ctl sort-chooser" bind:this={sortBtn} aria-expanded={sortOpen}
+          aria-label={`${tr("mini.sort_by")} · ${tr(`mini.sort_${sort}`)}`} onclick={() => { sortOpen = !sortOpen; }}>
+          {tr(`mini.sort_${sort}`)}
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
         </button>
-      {/each}
-    </fieldset>
-    <div class="sortmenu" bind:this={sortMenu}>
-      {#if queueLabel}<span class="snapshot">{queueLabel}</span>{/if}
-      {#if isCompact}
-        <button type="button" class="ctl sort-chooser" bind:this={sortBtn} aria-haspopup="true" aria-expanded={sortOpen} onclick={() => { sortOpen = !sortOpen; }}>
-          <span class="muted">{tr("mini.sort_by")}</span> {tr(`mini.sort_${sort}`)} <span aria-hidden="true">{sortOpen ? "▴" : "▾"}</span>
-        </button>
-      {:else}
-        <span class="muted" id="sort-label">{tr("mini.sort_by")}</span>
-      {/if}
-      {#if !isCompact || sortOpen}
-        <fieldset class={["sortopts", isCompact && "pop"]} aria-label={tr("mini.sort_by")}>
-          {#each sorts as id (id)}
-            <button type="button" class="ctl" aria-pressed={sort === id} onclick={() => pickSort(id)}>{tr(`mini.sort_${id}`)}</button>
-          {/each}
-        </fieldset>
-      {/if}
+        {#if sortOpen}
+          <fieldset class="sortopts" aria-label={tr("mini.sort_by")}>
+            {#each sorts as id (id)}
+              <button type="button" class="ctl" aria-pressed={sort === id} onclick={() => pickSort(id)}>{tr(`mini.sort_${id}`)}</button>
+            {/each}
+          </fieldset>
+        {/if}
+      </div>
+      {@render refresh?.()}
     </div>
   </div>
-
+  <fieldset class="filters" aria-label={tr("mini.filter_parcels")}>
+    {#each filters as id (id)}
+      {@const count = home?.counts?.[id] ?? 0}
+      <button type="button" class="fbtn" aria-pressed={filter === id} onclick={() => pickFilter(id)}>
+        <span class="fcount" class:loud-wait={id === "your_turn" && blocking > 0} class:loud-fault={id === "held" && count > 0}>{count}</span>
+        <span class="flabel">{tr(`mini.chip.${id}`)}</span>
+      </button>
+    {/each}
+  </fieldset>
   {#if home?.moves_unavailable}
     <div class="partial-banner" role="status">{tr("mini.moves_unavailable")}</div>
   {/if}
@@ -202,15 +192,13 @@
         </div>
       {/if}
     {:else}
-      {#if !isCompact}
-        <div class="head" aria-hidden="true">
-          <span class="c-parcel">{tr("mini.col_parcel")}</span>
-          <span class="c-stage">{tr("mini.col_stage")}</span>
-          <span class="c-status">{tr("mini.col_status")}</span>
-          <span class="c-age">{tr("mini.col_age")}</span>
-          <span class="c-eta">{tr("mini.col_eta")}</span>
-        </div>
-      {/if}
+      <div class="head" aria-hidden="true">
+        <span class="c-parcel">{tr("mini.col_parcel")}</span>
+        <span class="c-stage">{tr("mini.col_stage")}</span>
+        <span class="c-status">{tr("mini.col_status")}</span>
+        <span class="c-age">{tr("mini.col_age")}</span>
+        <span class="c-eta">{tr("mini.col_eta")}</span>
+      </div>
       {#each items as parcel (parcel.id)}
         {@const st = parcelStatus(parcel, now, lang, tr)}
         {@const d = dots(parcel)}
@@ -225,11 +213,12 @@
           aria-current={selectedID === parcel.id ? "true" : undefined}
           onclick={() => { selectedID = parcel.id; onScrollChange?.(listEl?.scrollTop ?? 0); openDetail(parcel.id); }}
         >
+          <span class="state"><StatusDot reason={st.kind} /><span>{st.reason}</span></span>
+          <span class="age">{age}</span>
           <span class="title">{parcel.title || parcel.id}</span>
-          <span class="meta mono">
-            <span class="ident">{[parcel.id, depot].filter(Boolean).join(" · ")}</span>
+          <span class="context">
+            <span class="meta">{#if depot}{depot}{" · "}{/if}<span class="mono">{parcel.id}</span></span>
             <span class="stage">{parcel.stage}</span>
-            {#if age}<span class="age">{age}</span>{/if}
           </span>
           <span class="track" style:--n={d.total} aria-hidden="true">
             {#each { length: d.total } as _, index (index)}
@@ -237,9 +226,8 @@
             {/each}
           </span>
           <span class="sr">{tr("mini.stage_of", { n: d.current + 1, total: d.total })}</span>
-          <span class="state"><StatusDot tone={parcel.state} /><span class="reason">{st.reason}</span></span>
-          <span class="eta mono">
-            {#if parcel.expected}{isCompact ? tr("mini.eta", { value: parcel.expected }) : parcel.expected}{:else if !isCompact}<span aria-hidden="true">—</span>{/if}
+          <span class="eta">
+            {#if parcel.expected}<span class="label">{tr("mini.col_eta")}{" "}</span>{parcel.expected}{:else}<span class="dash" aria-hidden="true">—</span>{/if}
           </span>
         </button>
       {/each}
@@ -249,231 +237,125 @@
 
 <style>
   .parcels {
-    overflow: hidden;
-    padding: 0 var(--sa-r) 0 var(--sa-l);
-    gap: 0;
-  }
-
-  .toolbar {
+    flex: 1;
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 8px 12px;
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--border-dim);
-    flex-shrink: 0;
-  }
-
-  .compact .toolbar {
-    padding: 0;
-    gap: 0;
-  }
-
-  fieldset {
-    margin: 0;
-    padding: 0;
-    border: 0;
-    min-width: 0;
-  }
-
-  .filters {
-    display: flex;
-    gap: 6px;
-  }
-
-  .compact .filters {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 0;
-    width: 100%;
-    border-bottom: 1px solid var(--border-dim);
-  }
-
-  .fbtn {
-    display: inline-flex;
-    align-items: baseline;
-    gap: 7px;
-    min-height: 44px;
-    padding: 8px 12px;
-    border: 1px solid transparent;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--text-2);
-    font: 600 13px var(--sans);
-    cursor: pointer;
-  }
-
-  .fbtn:active { background: var(--surface-press); }
-
-  .fbtn[aria-pressed="true"] {
-    background: var(--selected);
-    color: var(--text);
-    border-color: var(--accent);
-  }
-
-  .compact .fbtn {
     flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 1px;
-    min-height: 52px;
-    padding: 6px 2px;
-    border-radius: 0;
-    border-width: 0 0 2px;
-    min-width: 0;
+    container-type: inline-size;
+    overflow: hidden;
+    background: var(--paper);
+    --gutter: 16px;
   }
-
-  .compact .fbtn[aria-pressed="true"] { border-color: transparent transparent var(--accent); }
-
-  .fcount {
-    font: 700 16px var(--mono);
-    font-variant-numeric: tabular-nums;
-    color: var(--text);
-  }
-
-  .fcount.loud-wait { color: var(--wait-text); }
-  .fcount.loud-fault { color: var(--fault-text); }
-
-  .flabel {
-    min-width: 0;
-    max-width: 100%;
-    font-size: 12.5px;
-    line-height: 1.2;
-    text-align: center;
-    overflow-wrap: anywhere;
-  }
-
-  .sortmenu {
-    position: relative;
+  .toolbar, .tools, .filters, .fbtn {
     display: flex;
     align-items: center;
     gap: 8px;
   }
-
-  .compact .sortmenu {
-    width: 100%;
-    justify-content: flex-end;
-    padding: 0 12px;
-    border-bottom: 1px solid var(--border-dim);
+  .toolbar {
+    padding: 16px var(--gutter) 8px;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 4px;
   }
-
-  .muted { color: var(--text-2); font-size: 13px; }
-
-  .snapshot {
-    margin-right: auto;
-    min-width: 0;
-    color: var(--text-2);
-    font-size: 12.5px;
+  .heading { flex: 1 0 min(7rem, 100%); }
+  h1 { font-size: 1.625rem; line-height: 1.2; margin: 0; letter-spacing: -.03em; }
+  .tools { margin-left: auto; gap: 4px; max-width: 100%; }
+  .snapshot, .parcel, .filters {
+    font-size: .875rem;
     font-variant-numeric: tabular-nums;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    color: var(--secondary);
   }
-
-  .sortopts {
-    display: flex;
-    gap: 4px;
-  }
-
-  .sortopts.pop {
-    position: absolute;
-    z-index: 5;
-    top: 100%;
-    right: 12px;
-    flex-direction: column;
+  .snapshot { display: block; margin-top: 4px; }
+  fieldset { margin: 0; border: 0; min-width: 0; }
+  .filters {
+    flex-wrap: wrap;
+    padding-inline: calc(var(--gutter) - 8px);
+    padding-block: 0;
     gap: 0;
-    min-width: 160px;
-    padding: 4px;
-    border: 1px solid var(--border-strong);
-    border-radius: 10px;
-    background: var(--surface-2);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    border-bottom: 1px solid var(--border);
   }
-
-  .pop .ctl {
-    justify-content: flex-start;
-    border-color: transparent;
+  .fbtn {
+    flex: 1 1 auto;
+    flex-direction: column;
+    justify-content: center;
+    align-self: stretch;
+    gap: 0;
     background: transparent;
+    border: 0;
+    border-bottom: 3px solid transparent;
+    color: inherit;
+    font: 550 .875rem/1.4 var(--sans);
+    cursor: pointer;
+    padding: 4px;
   }
-
-  .pop .ctl[aria-pressed="true"] { background: var(--selected); }
-  .sort-chooser { border-color: transparent; background: transparent; }
-
-  .partial-banner {
-    margin: 8px 12px 0;
-    padding: 8px 11px;
-    border-radius: 9px;
-    background: rgba(211, 96, 47, 0.12);
-    border: 1px solid rgba(211, 96, 47, 0.4);
-    color: var(--wait-text);
-    font-size: 13px;
-    line-height: 1.35;
-  }
-
-  .rows {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-  }
-
-  .rows > .empty-card { margin: 12px; }
-
-  .parcel {
+  .fbtn[aria-pressed="true"] { color: var(--accent); border-color: currentColor; }
+  .fcount { font-size: 1rem; font-weight: 700; }
+  .fcount.loud-wait { color: var(--wait-text); }
+  .fcount.loud-fault { color: var(--fault-text); }
+  .flabel::first-letter { text-transform: uppercase; }
+  .sortmenu { position: relative; min-width: 0; }
+  .sort-chooser { max-width: 100%; padding-inline: 12px; border: 0; }
+  svg { width: 16px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.6; }
+  .sortopts {
+    position: absolute;
+    z-index: 2;
+    top: calc(100% + 4px);
+    right: 0;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas: "title title" "meta track" "state eta";
-    align-items: center;
+    width: min(12rem, 65cqi);
+    padding: 4px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--paper);
+    box-shadow: 0 8px 24px #0003;
+  }
+  .sortopts .ctl { justify-content: flex-start; }
+  .sortopts .ctl[aria-pressed="false"] { background: transparent; border-color: transparent; }
+  .partial-banner {
+    margin: 8px var(--gutter);
+    padding: 8px 12px;
+    background: var(--wait-tint);
+    border: 1px solid var(--wait-border);
+    border-radius: 8px;
+    color: var(--wait-text);
+    font-size: .875rem;
+  }
+  .rows { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  .rows > .empty-card { margin: 16px; }
+  .parcel {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0,1fr) fit-content(40%);
+    grid-template-areas: "state age" "title title" "context eta";
     gap: 4px 12px;
     width: 100%;
-    padding: 10px 12px;
+    padding: 12px var(--gutter);
     text-align: left;
     background: transparent;
     border: 0;
-    border-bottom: 1px solid var(--border-dim);
-    border-radius: 0;
-    color: inherit;
-    font: inherit;
+    border-bottom: 1px solid var(--border);
+    font-family: inherit;
+    line-height: 1.4;
     cursor: pointer;
-    position: relative;
   }
-
-  .parcel:active { background: var(--surface-press); }
-  .parcel:focus-visible { outline-offset: -2px; }
-  .parcel.k-ask { box-shadow: inset 3px 0 0 var(--wait); }
-  .parcel.k-held { box-shadow: inset 3px 0 0 var(--fault); }
-  .parcel[aria-current="true"] {
-    border-bottom-color: var(--border-dim);
-    box-shadow: inset 3px 0 0 var(--accent);
-  }
-
-  .title {
-    grid-area: title;
-    font-size: 15px;
-    font-weight: 600;
-    line-height: 1.3;
-    color: var(--text);
-    overflow-wrap: anywhere;
-  }
-
-  .meta {
-    grid-area: meta;
-    display: flex;
-    flex-wrap: wrap;
-    min-width: 0;
-    color: var(--text-2);
-    overflow-wrap: anywhere;
-  }
-
-  .meta > * + *::before {
-    content: "·";
-    margin-inline: 5px;
-  }
-
+  .parcel:hover, .fbtn:hover { background: var(--inset); }
+  .parcel[aria-current="true"] { background: var(--selected); box-shadow: inset 4px 0 var(--accent); }
+  .parcel:focus-visible { outline-offset: -3px; }
+  .title { grid-area: title; font-size: 1.125rem; font-weight: 640; line-height: 1.3; color: var(--main); }
+  .context { grid-area: context; display: flex; flex-wrap: wrap; gap: 0 8px; }
+  .meta { grid-area: meta; }
+  .stage::before { content: "·"; margin-right: 8px; }
+  .stage { grid-area: stage; }
+  .age { grid-area: age; text-align: right; }
+  .eta { grid-area: eta; text-align: right; }
+  .state { grid-area: state; display: flex; align-items: baseline; gap: 8px; font-weight: 600; }
+  .state > span::first-letter { text-transform: uppercase; }
+  .k-ask .state, .k-default .state { color: var(--wait-text); }
+  .k-held .state { color: var(--fault-text); }
+  .k-working .state { color: var(--run-text); }
+  .k-parked .state { color: var(--accent); }
+  .head, .dash, .track { display: none; }
   .track {
     grid-area: track;
-    display: flex;
     /* Gaps shrink past 20 stages so segments+gaps never exceed the 84px cap. */
     gap: min(3px, calc(60px / var(--n)));
     width: min(calc(var(--n) * 14px), 84px);
@@ -493,33 +375,6 @@
   .seg.now-fault { background: var(--fault); }
   .seg.now-idle { background: var(--dot-now-idle); }
 
-  .state {
-    grid-area: state;
-    display: flex;
-    align-items: flex-start;
-    gap: 6px;
-    min-width: 0;
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--text-2);
-  }
-
-  .reason { min-width: 0; overflow-wrap: anywhere; }
-  .k-ask .state { color: var(--wait-text); font-weight: 700; }
-  .k-held .state { color: var(--fault-text); }
-  .k-working .state { color: color-mix(in srgb, var(--run-text) 60%, var(--text)); }
-  .k-default .state { font-weight: 500; }
-  .k-parked .state, .k-idle .state { font-weight: 500; }
-
-  .eta {
-    grid-area: eta;
-    justify-self: end;
-    color: var(--text-2);
-    white-space: nowrap;
-  }
-
-  .age { white-space: nowrap; }
-
   .sr {
     position: absolute;
     width: 1px;
@@ -529,63 +384,53 @@
     white-space: nowrap;
   }
 
-  .head { display: none; }
-
   @media (min-width: 821px) {
-    .parcels.wide:not(.compact) {
-      padding-inline: max(24px, var(--sa-l)) max(24px, var(--sa-r));
-    }
-
-    .parcels:not(.compact) .rows {
-      margin: 0 0 12px;
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      background: var(--surface);
-    }
-
-    .parcels:not(.compact) .toolbar { border-bottom: 0; padding: 16px 0 12px; }
-
-    .parcels:not(.compact) .head,
-    .parcels:not(.compact) .parcel {
+    .toolbar, .filters, .parcel, .head { --gutter: 24px; }
+  }
+  @container (max-width: 19rem) {
+    .heading { flex-basis: 100%; }
+    .tools { margin-left: 0; width: 100%; justify-content: space-between; }
+    .sortopts { left: 0; right: auto; }
+    .filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .fbtn { flex-direction: row-reverse; gap: 4px; }
+  }
+  @container (min-width: 29rem) {
+    .filters { gap: 8px; }
+    .fbtn { flex-direction: row-reverse; gap: 8px; }
+    .fcount { font-size: .875rem; padding: 0 6px; background: var(--inset); border-radius: 6px; }
+  }
+  @container (min-width: 56rem) {
+    .heading { display: flex; gap: 16px; align-items: baseline; }
+    h1 { font-size: 1.75rem; }
+    .fbtn { flex: none; padding-inline: 12px; }
+    .head, .parcel {
       display: grid;
-      /* ETA fits a 13-char range (98px measured) without scrollport overflow. */
-      grid-template-columns: minmax(0, 1fr) 150px minmax(0, 220px) 64px 112px;
-      grid-template-areas:
-        "title stage state age eta"
-        "meta track state age eta";
+      grid-template-columns: minmax(0,1.3fr) minmax(0,2.5fr) minmax(0,1fr) 5rem 8rem;
+      grid-template-areas: "state title stage age eta" "state meta track age eta";
       column-gap: 16px;
+      align-items: center;
     }
-
-    .parcels:not(.compact) .head {
+    .head {
       position: sticky;
       top: 0;
       z-index: 1;
-      grid-template-areas: "parcel stage state age eta";
-      padding: 10px 12px;
-      background: var(--surface);
+      grid-template-areas: "state parcel stage age eta";
+      padding: 8px var(--gutter);
+      background: var(--inset);
       border-bottom: 1px solid var(--border);
-      color: var(--text-2);
-      font: 700 11px var(--sans);
-      letter-spacing: 0.06em;
-      text-transform: uppercase;
+      color: var(--secondary);
+      font: 600 .875rem/1.5 var(--sans);
     }
-
     .c-parcel { grid-area: parcel; }
-    .c-stage { grid-area: stage; }
     .c-status { grid-area: state; }
-    .c-age { grid-area: age; }
-    .c-eta { grid-area: eta; }
-
-    /* Matches the 34px sticky column header so keyboard focus never hides a title. */
-    .parcels:not(.compact) .parcel { scroll-margin-top: 34px; }
-
-    .parcels:not(.compact) .meta { display: contents; }
-    .parcels:not(.compact) .meta > * + *::before { content: none; }
-    .parcels:not(.compact) .ident { grid-area: meta; }
-    .parcels:not(.compact) .stage { grid-area: stage; align-self: end; font: 600 13px var(--sans); color: var(--text); }
-    .parcels:not(.compact) .age { grid-area: age; align-self: center; }
-    .parcels:not(.compact) .track { justify-self: start; align-self: start; }
-    .parcels:not(.compact) .state { align-self: center; }
-    .parcels:not(.compact) .eta { justify-self: start; align-self: center; }
+    .c-stage { grid-area: stage; }
+    .c-age { grid-area: age; text-align: right; }
+    .c-eta { grid-area: eta; text-align: right; }
+    .parcel { scroll-margin-top: 3rem; padding-block: 16px; }
+    .context { display: contents; }
+    .stage::before { content: none; }
+    .track { display: flex; align-self: start; }
+    .label { display: none; }
+    .dash { display: inline; }
   }
 </style>

@@ -249,7 +249,7 @@
   }
 
   .terminal-warn {
-    color: var(--fault);
+    color: var(--fault-text);
   }
 
   button, textarea {
@@ -259,7 +259,7 @@
     border-radius: 8px;
     background: var(--surface-2);
     color: var(--text);
-    font: 550 13px var(--sans);
+    font: 550 .875rem var(--sans);
   }
 
   button { cursor: pointer; }
@@ -301,5 +301,5 @@
   }
 
   label { display: grid; gap: 6px; color: var(--text-2); font-size: 12px; }
-  textarea { width: 100%; resize: vertical; }
+  textarea { width: 100%; resize: vertical; font: 1rem/1.5 var(--sans); }
 </style>

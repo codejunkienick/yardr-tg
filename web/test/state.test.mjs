@@ -536,6 +536,10 @@ describe("mini back stack and toasts", () => {
     await s.loadInbox();
     await s.retry();
     await s.openAskFor("yt-1", "ask:yt-1:9");
+    s.selectTab("parcels");
+    assert.equal(s.homeIssue, "expired");
+    await s.selectParcel("yt-1");
+    await s.retry();
     assert.equal(calls, after403);
   });
 

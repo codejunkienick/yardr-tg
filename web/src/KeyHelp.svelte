@@ -5,7 +5,9 @@
   let el = $state<HTMLDialogElement>();
 
   $effect(() => {
-    el?.showModal();
+    const dialog = el;
+    dialog?.showModal();
+    return () => dialog?.close();
   });
 </script>
 
@@ -25,7 +27,8 @@
 <style>
   .keyhelp {
     color: var(--text);
-    padding: 16px;
+    padding: 24px;
+    overflow-wrap: anywhere;
     max-width: min(380px, calc(100% - 32px));
   }
 
@@ -35,15 +38,15 @@
 
   h2 {
     margin: 0 0 10px;
-    font-size: 16px;
+    font-size: 1.25rem;
   }
 
   dl {
     display: grid;
-    grid-template-columns: auto 1fr;
-    gap: 8px 14px;
+    grid-template-columns: minmax(0, 6rem) minmax(0, 1fr);
+    gap: 12px 16px;
     margin: 0 0 14px;
-    font-size: 14px;
+    font-size: 1rem;
   }
 
   dt, dd {

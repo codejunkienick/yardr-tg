@@ -33,8 +33,7 @@ const resolveValue = (value, theme) => {
   if (!ref) return value.trim();
   const [, name, fallback] = ref;
   if (name.startsWith("--tg-")) return resolveValue(fallback ?? "", theme);
-  const decls = tokens(theme);
-  const hit = theme === "light" && light.has(name.slice(2)) ? light : decls;
+  const hit = tokens(theme).has(name.slice(2)) ? tokens(theme) : dark;
   return resolveValue(hit.get(name.slice(2)) ?? "", theme);
 };
 
@@ -63,9 +62,20 @@ const ratio = (a, b) => {
 describe("mini app theme tokens", () => {
   test("status words keep WCAG AA contrast on card and page", () => {
     for (const theme of ["dark", "light"]) {
-      for (const surface of ["--surface", "--bg"]) {
+      for (const surface of [
+        "--surface",
+        "--bg",
+        "--inset",
+        "--selected",
+        "--bar-bg",
+        "--wait-tint",
+      ]) {
         const bg = resolve(surface.slice(2), theme);
         for (const ink of [
+          "--main",
+          "--muted",
+          "--accent",
+          "--focus-ring",
           "--run-text",
           "--idle-text",
           "--wait-text",
@@ -102,19 +112,9 @@ describe("mini app theme tokens", () => {
   });
 
   test("primary controls share the Telegram button pair", () => {
-    assert.ok(
-      (dark.get("btn") ?? "").includes("--tg-theme-button-color"),
-      "--btn reads --tg-theme-button-color",
-    );
-    assert.ok(
-      (dark.get("accent-ink") ?? "").includes("--tg-theme-button-text-color"),
-      "--accent-ink reads --tg-theme-button-text-color",
-    );
-    assert.ok(
-      (light.get("accent-ink") ?? "").includes("--tg-theme-button-text-color"),
-      "light --accent-ink reads --tg-theme-button-text-color",
-    );
     for (const [file, selector] of [
+      ["App.svelte", ".action-btn.ask-wait {"],
+      ["ParcelDetail.svelte", ".ask-open-btn {"],
       ["InboxDetail.svelte", ".next-btn {"],
       ["MediaGallery.svelte", ".action-btn.primary {"],
     ]) {
@@ -135,7 +135,7 @@ describe("mini app theme tokens", () => {
     }
   });
 
-  test("tabs sit after the content in DOM, under the header on wide screens", () => {
+  test("tabs sit after the content in DOM, above it with refresh and help on wide screens", () => {
     const app = read("App.svelte");
     const nav = app.indexOf('<nav class="tabbar"');
     assert.ok(nav >= 0, "tabbar exists");
@@ -153,9 +153,12 @@ describe("mini app theme tokens", () => {
       assert.ok(m, `${selector} has a wide order`);
       return Number(m[1]);
     };
-    assert.ok(
-      order("\\.topbar") < order("\\.tabbar") && order("\\.tabbar") < 0,
-      "wide screens pull header then tabs above the content",
+    assert.ok(order("\\.tabbar") < 0);
+    const bar = app.slice(nav, app.indexOf("</nav>", nav));
+    assert.equal(bar.match(/class="tab"/g).length, 3);
+    assert.match(
+      bar,
+      /mini.parcels.*mini.inbox_title.*mini.lines.*freshness.*mini.keys_help/s,
     );
     assert.match(app, /\.tabbar\s*{[^}]*?order:\s*2\s*;/, "tabs stay bottom");
   });

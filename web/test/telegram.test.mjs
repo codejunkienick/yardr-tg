@@ -77,8 +77,16 @@ describe("telegram desktop fullscreen", () => {
   test("theme switch re-syncs scheme, meta and native chrome without a remount", () => {
     const calls = [];
     const attrs = {};
+    const palette = new Map();
+    const style = {
+      setProperty: (key, value) => palette.set(key, value),
+      removeProperty: (key) => palette.delete(key),
+      getPropertyValue: (key) =>
+        palette.get(key) ?? (key === "--selected" ? "#dfedff" : "#ffffff"),
+    };
+    globalThis.getComputedStyle = () => style;
     globalThis.document = {
-      documentElement: { dataset: {} },
+      documentElement: { dataset: {}, style },
       querySelector: () => ({
         setAttribute: (k, v) => {
           attrs[k] = v;
@@ -87,7 +95,12 @@ describe("telegram desktop fullscreen", () => {
     };
     const app = {
       colorScheme: "dark",
-      themeParams: { bg_color: "#101010", bottom_bar_bg_color: "not-a-color" },
+      themeParams: {
+        bg_color: "#101010",
+        bottom_bar_bg_color: "not-a-color",
+        button_color: "#ffeebb",
+        button_text_color: "#101010",
+      },
       isVersionAtLeast: () => true,
       setBackgroundColor: (c) => calls.push(["bg", c]),
       setHeaderColor: (c) => calls.push(["header", c]),
@@ -95,10 +108,23 @@ describe("telegram desktop fullscreen", () => {
     };
     tg.matchTelegramChrome(app);
     assert.equal(document.documentElement.dataset.theme, "dark");
+    assert.equal(palette.get("--btn"), "#ffeebb");
+    assert.equal(palette.get("--accent-ink"), "#101010");
     app.colorScheme = "light";
-    app.themeParams = { bg_color: "#fafafa", secondary_bg_color: "#eeeeee" };
+    app.themeParams = {
+      bg_color: "#fafafa",
+      secondary_bg_color: "#eeeeee",
+      hint_color: "#777777",
+      button_color: "#ffffdd",
+      button_text_color: "#ffffff",
+      accent_text_color: "red",
+      text_color: "#121212",
+    };
     tg.matchTelegramChrome(app);
     assert.equal(document.documentElement.dataset.theme, "light");
+    assert.equal(palette.get("--main"), "#121212");
+    for (const token of ["--btn", "--accent-ink", "--accent", "--secondary"])
+      assert(!palette.has(token));
     assert.equal(attrs.content, "#fafafa");
     assert.deepEqual(calls.slice(-3), [
       ["bg", "#fafafa"],

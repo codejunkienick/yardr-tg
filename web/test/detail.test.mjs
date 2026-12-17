@@ -128,6 +128,34 @@ describe("parcel detail frame", () => {
     assert.doesNotMatch(html({ asks: [ask(1)] }), /open_ask_num|ask-open-btn/);
   });
 
+  test("a decision reads why, warning, then numbered consequences without answer controls", () => {
+    const out = html({
+      asks: [
+        ask(3, {
+          why: "context",
+          weighty: true,
+          weight_lines: ["warning"],
+          options: [
+            {
+              number: 4,
+              label: "skip",
+              recommended: true,
+              consequence: "retain",
+            },
+          ],
+        }),
+      ],
+    });
+    assert.match(
+      out,
+      /q3.*context.*warning.*<ol.*>4<.*skip.*mini.ask_recommended.*retain/s,
+    );
+    assert.doesNotMatch(
+      out.slice(out.indexOf("<ol"), out.indexOf("</ol>")),
+      /<button|<input|<a /,
+    );
+  });
+
   test("timeline and evidence regions mount once when present", () => {
     const out = html({
       stops: [{ stage: "plan", attempt: 1, status: "done" }],

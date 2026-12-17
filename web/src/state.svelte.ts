@@ -282,9 +282,7 @@ export class MiniState {
           .join(" · ")
       : "",
   );
-  title = $derived(
-    this.tr(this.tab === "parcels" ? "mini.parcels" : "mini.lines"),
-  );
+  destination = $derived(this.inboxOpen ? "inbox" : this.tab);
   backLabel = $derived(
     this.detailStack.at(-1) ||
       this.tr(this.tab === "lines" ? "mini.back_lines" : "mini.back_parcels"),
@@ -491,6 +489,12 @@ export class MiniState {
 
   #markExpired() {
     this.#eventsExpired = true;
+    this.#homeRequest?.abort();
+    this.#detailRequest?.abort();
+    this.homeLoading = false;
+    this.detailLoading = false;
+    this.homeIssue = "expired";
+    if (this.detailID) this.detailIssue = "expired";
     this.crew.expire();
     this.timers.expire();
     this.lineReader.expire();
@@ -711,13 +715,14 @@ export class MiniState {
     } else if (this.mediaIndex !== undefined) {
       this.mediaIndex = undefined;
     } else if (this.detailID) {
-      if (this.detailStack.length > 0) {
+      if (this.detailStack.length > 0 && !this.#eventsExpired) {
         const prev = this.detailStack[this.detailStack.length - 1];
         this.detailStack = this.detailStack.slice(0, -1);
         void this.#loadDetail(prev, false);
         return;
       }
       this.#closeDetail();
+      this.#syncCrew();
       this.#refreshStaleHome();
     } else if (this.inboxOpen) {
       if (this.inboxSourcesOpen) {
@@ -729,18 +734,7 @@ export class MiniState {
         this.inboxSelectedKey = "";
         return;
       }
-      clearTimeout(this.#inboxRefreshTimer);
-      this.#inboxRefreshTimer = undefined;
-      this.#inboxRefreshDeadline = 0;
-      this.#inboxRefreshPending = false;
-      this.#inboxRequest?.abort();
-      this.#inboxRequest = undefined;
-      this.inboxOpen = false;
-      this.inboxSelectedKey = "";
-      this.inboxSourcesOpen = false;
-      this.inboxLoading = false;
-      this.returnFocusInboxBtn = true;
-      this.#refreshStaleHome();
+      this.#exitInbox("parcels", true);
     } else if (this.tab === "lines" && this.linesSection === "timers") {
       // Opened from Crew, Back returns there, to the member's count.
       const from = this.timers.from;
@@ -771,22 +765,42 @@ export class MiniState {
     this.mediaIndex = undefined;
     this.mediaCompare = undefined;
     this.mediaNoteOpen = false;
-    this.#syncCrew();
     if (this.tab === "parcels" && !this.parcelFocusID) {
       this.parcelFocusID = this.parcelSelectedID;
     }
   }
 
   #refreshStaleHome() {
-    if (!this.#homeStale) return;
+    if (!this.#homeStale || this.#eventsExpired) return;
     this.#homeStale = false;
     void this.loadHome();
   }
 
+  #exitInbox(next: Tab, restoreFocus: boolean) {
+    this.#cancelInboxRead();
+    this.inboxOpen = false;
+    this.inboxSelectedKey = "";
+    this.inboxSourcesOpen = false;
+    this.inboxLoading = false;
+    this.inboxFocusKey = "";
+    this.returnFocusSourcesBtn = false;
+    this.returnFocusInboxBtn = restoreFocus;
+    this.tab = next;
+    this.#syncCrew();
+    this.#refreshStaleHome();
+  }
+
   selectTab = (next: Tab) => {
+    this.sortOpen = false;
+    if (this.inboxOpen) {
+      this.#exitInbox(next, false);
+      haptic?.selectionChanged();
+      return;
+    }
     if (this.tab === next && !this.detailID) return;
     if (this.detailID) {
       this.#closeDetail();
+      if (this.tab !== next) this.parcelFocusID = "";
       this.#refreshStaleHome();
     }
     this.tab = next;
@@ -830,6 +844,11 @@ export class MiniState {
   };
 
   loadHome = async () => {
+    if (this.#eventsExpired) return;
+    if (this.inboxOpen) {
+      this.#homeStale = true;
+      return;
+    }
     clearTimeout(this.#homeRefreshTimer);
     this.#homeRefreshTimer = undefined;
     this.#homeRefreshDeadline = 0;
@@ -869,6 +888,7 @@ export class MiniState {
   // Loads a bead's detail. A refresh of the open bead keeps the shown detail
   // when the request fails; opening another bead starts from a blank one.
   async #loadDetail(id: string, refresh: boolean) {
+    if (this.#eventsExpired) return;
     if (this.#homeRefreshTimer) {
       clearTimeout(this.#homeRefreshTimer);
       this.#homeRefreshTimer = undefined;
@@ -917,7 +937,7 @@ export class MiniState {
   // child) refreshes in place and keeps its drafts; any other ID starts a new
   // context.
   selectParcel = (id: string) => {
-    if (!id) return;
+    if (!id || this.#eventsExpired) return;
     haptic?.selectionChanged();
     if (this.tab === "parcels" && !this.inboxOpen) this.parcelSelectedID = id;
     this.parcelFocusID = id;
@@ -927,6 +947,7 @@ export class MiniState {
 
   // Child traversal from the open reader: pushes the shown parcel for Back.
   openDetail = (id: string) => {
+    if (this.#eventsExpired) return;
     if (!this.detailID) return this.selectParcel(id);
     haptic?.selectionChanged();
     if (this.detailID !== id) {
@@ -955,9 +976,17 @@ export class MiniState {
 
   openInbox = () => {
     if (this.inboxOpen) return;
+    this.sortOpen = false;
+    this.returnFocusInboxBtn = false;
     haptic?.selectionChanged();
+    if (this.homeLoading) {
+      this.#homeRequest?.abort();
+      this.homeLoading = false;
+      this.#homeStale = true;
+    }
     if (this.detailID) {
       this.#closeDetail();
+      this.parcelFocusID = "";
       this.#homeStale = true;
     }
     if (this.#homeRefreshTimer) {
@@ -1034,6 +1063,15 @@ export class MiniState {
     this.returnFocusSourcesBtn = true;
   };
 
+  #cancelInboxRead() {
+    clearTimeout(this.#inboxRefreshTimer);
+    this.#inboxRefreshTimer = undefined;
+    this.#inboxRefreshDeadline = 0;
+    this.#inboxRefreshPending = false;
+    this.#inboxRequest?.abort();
+    this.#inboxRequest = undefined;
+  }
+
   loadInbox = async () => {
     if (this.#eventsExpired) {
       this.inbox = undefined;
@@ -1043,11 +1081,7 @@ export class MiniState {
       this.inboxStaleCards = {};
       return;
     }
-    clearTimeout(this.#inboxRefreshTimer);
-    this.#inboxRefreshTimer = undefined;
-    this.#inboxRefreshDeadline = 0;
-    this.#inboxRefreshPending = false;
-    this.#inboxRequest?.abort();
+    this.#cancelInboxRead();
     const request = new AbortController();
     this.#inboxRequest = request;
     const startedSeq = this.#inboxStaleSeq;

@@ -25,7 +25,12 @@
   const wideQuery = matchMedia("(min-width: 821px)");
   let wide = $state(wideQuery.matches);
   const split = $derived(wide && s.tab === "parcels" && !s.inboxOpen && !!s.detailID);
-  const listChrome = $derived(!s.inboxOpen && (!s.detailID || split));
+  const showNav = $derived(wide || (!s.detailID && !(s.inboxOpen && s.inboxSelectedItem)));
+
+  function nativeBack() {
+    if (helpOpen) helpOpen = false;
+    else s.goBack();
+  }
 
   // A note draft never follows the reader to another parcel.
   $effect.pre(() => {
@@ -34,7 +39,7 @@
   });
 
   $effect(() => {
-    if (s.detailID || s.inboxOpen || s.sortOpen || s.tab !== "parcels") backButton?.show();
+    if (helpOpen || s.detailID || s.inboxOpen || s.sortOpen || s.tab !== "parcels") backButton?.show();
     else backButton?.hide();
   });
 
@@ -56,14 +61,14 @@
     const stopTheme = watchTelegramTheme();
     const onWide = (e: MediaQueryListEvent) => { wide = e.matches; };
     wideQuery.addEventListener("change", onWide);
-    backButton?.onClick(s.goBack);
+    backButton?.onClick(nativeBack);
     webApp?.ready();
     expandForPlatform(webApp);
     return () => {
       stop();
       stopTheme();
       wideQuery.removeEventListener("change", onWide);
-      backButton?.offClick(s.goBack);
+      backButton?.offClick(nativeBack);
       backButton?.hide();
     };
   });
@@ -79,36 +84,14 @@
     {/if}
   </div>
 {:else}
-  <div class="app" class:wide={listChrome}>
-    {#if listChrome}
+  <div class="app" class:phoneShell={!wide && !s.inboxOpen}>
+    {#if !wide && s.destination === "lines" && !s.detailID}
       <header class="topbar">
-        <div class="topbar-title">
-          <div class="topbar-row">
-            <strong id="view-title">{s.title}</strong>
-            {#if s.yardMeta}<small>{s.yardMeta}</small>{/if}
-          </div>
-          {#if s.updatedLabel && !split}<span class="updated-meta">{s.updatedLabel}</span>{/if}
-        </div>
-        <div class="topbar-actions">
-          {#if s.tab === "parcels"}
-            <button
-              type="button"
-              class="inbox-btn"
-              bind:this={inboxBtnEl}
-              onclick={() => s.openInbox()}
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M2 13h6l2 3h4l2-3h6M3 11l3-7h12l4 9v7H2v-7l1-2Z" />
-              </svg>
-              <span>{tr("mini.inbox_title")}</span>
-            </button>
-          {/if}
-          {#if !split}{@render refreshBtn()}{/if}
-        </div>
+        <h1>{tr("mini.lines")}</h1>
+        {@render freshness()}
       </header>
     {/if}
-
-    {#if s.issue && !s.detailID}
+    {#if s.issue && !s.detailID && (!s.inboxOpen || s.hasContent)}
       <StatusBanner issue={s.issue} cached={s.hasContent} {tr} retry={s.retry} />
     {/if}
 
@@ -147,7 +130,6 @@
         closeItem={s.closeInboxItem}
         openSources={s.openInboxSources}
         closeSources={s.closeInboxSources}
-        onBack={() => { haptic?.selectionChanged(); s.goBack(); }}
         onRefresh={s.retry}
         openAskFor={s.openAskFor}
       />
@@ -160,10 +142,10 @@
       <main class="stage" class:split>
         {#if s.tab === "parcels" && (split || !s.detailID)}
           <ParcelList home={s.home} now={s.now} lang={s.lang} filter={s.filter} sort={s.sort} {tr}
-            compact={split || undefined} queueLabel={split ? s.queueLabel : ""} pending={s.homeLoading}
+            queueLabel={split ? s.queueLabel : wide ? "" : s.updatedLabel} refresh={wide ? undefined : refreshBtn} yardMeta={s.yardMeta} pending={s.homeLoading}
             selectFilter={s.selectFilter} selectSort={s.selectSort} openDetail={s.selectParcel}
             bind:selectedID={s.parcelSelectedID} bind:sortOpen={s.sortOpen}
-            focusID={s.parcelFocusID} scrollTop={s.parcelScrollTop}
+            focusID={split ? "" : s.parcelFocusID} scrollTop={s.parcelScrollTop}
             onFocusRestored={() => { s.parcelFocusID = ""; }} onScrollChange={(top) => { s.parcelScrollTop = top; }}
             fadeDuration={viewFade.duration} error={!!s.homeIssue} onHelp={() => { helpOpen = true; }} />
         {/if}
@@ -175,10 +157,7 @@
                 <span aria-hidden="true">{closes ? "×" : "‹"}</span>
                 <span class="back-label">{closes ? tr("mini.close_parcel") : s.backLabel}</span>
               </button>
-              <div class="topbar-actions">
-                {#if s.updatedLabel}<span class="updated-meta">{s.updatedLabel}</span>{/if}
-                {@render refreshBtn()}
-              </div>
+              {#if !wide}{@render freshness()}{/if}
             </header>
             {#if s.issue}
               <StatusBanner issue={s.issue} cached={s.hasContent} {tr} retry={s.retry} />
@@ -207,7 +186,7 @@
               <button type="button" class="action-btn" onclick={s.askYardmaster}>{tr("mini.ask_yardmaster")}</button>
               {#if s.firstAsk}
                 {@const ask = s.firstAsk}
-                <button type="button" class="action-btn ask-wait" disabled={s.openingAsk} onclick={() => s.openAsk(ask.card_id)}>
+                <button type="button" class="action-btn ask-wait" disabled={s.openingAsk || s.issue === "expired"} onclick={() => s.openAsk(ask.card_id)}>
                   {s.openingCardID === ask.card_id
                     ? tr("mini.opening_ask")
                     : s.openAsks.length > 1
@@ -223,17 +202,26 @@
 
     {#if !s.detailID}{@render toastBar()}{/if}
 
-    <!-- After the content: DOM order matches the mobile visual order, so Tab
-         walks header, content, then the bottom tabs. Wide screens pull the
-         tabs back under the header with order. -->
-    {#if listChrome}
-      <nav class="tabbar" aria-labelledby="view-title">
-        <button type="button" class="tab" aria-current={s.tab === "parcels" ? "page" : undefined} onclick={() => s.selectTab("parcels")}>
-          <span class="parcel-mark" aria-hidden="true"></span>{tr("mini.parcels")}
+    {#if showNav}
+      <nav class="tabbar" aria-label={tr("mini.title")}>
+        <button type="button" class="tab" aria-current={s.destination === "parcels" ? "page" : undefined} onclick={() => s.selectTab("parcels")}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 10 5.5v10L12 23 2 17.5v-10L12 2Zm0 21V13L2 7.5M12 13l10-5.5M7 5l10 5.5v4"/></svg>
+          {tr("mini.parcels")}
         </button>
-        <button type="button" class="tab" aria-current={s.tab === "lines" ? "page" : undefined} onclick={() => s.selectTab("lines")}>
-          <span class="lines-mark" aria-hidden="true"></span>{tr("mini.lines")}
+        <button type="button" class="tab" bind:this={inboxBtnEl} aria-current={s.destination === "inbox" ? "page" : undefined} onclick={s.openInbox}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 13h6l2 3h4l2-3h6M2 13l4-9h12l4 9v7H2Z"/></svg>
+          {tr("mini.inbox_title")}
         </button>
+        <button type="button" class="tab" aria-current={s.destination === "lines" ? "page" : undefined} onclick={() => s.selectTab("lines")}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="3"/><circle cx="6" cy="19" r="3"/><circle cx="18" cy="5" r="3"/><path d="M6 8v8M18 8q0 5-6 5t-6 3"/></svg>
+          {tr("mini.lines")}
+        </button>
+        {#if wide}
+          {@render freshness()}
+          <button type="button" class="icon-btn" aria-label={tr("mini.keys_help")} onclick={() => { helpOpen = true; }}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8"/></svg>
+          </button>
+        {/if}
       </nav>
     {/if}
 
@@ -243,9 +231,16 @@
   </div>
 {/if}
 
+{#snippet freshness()}
+  <div class="freshness">
+    {#if s.updatedLabel}<span>{s.updatedLabel}</span>{/if}
+    {@render refreshBtn()}
+  </div>
+{/snippet}
+
 {#snippet refreshBtn()}
-  <button type="button" class="icon-btn" class:spinning={s.loading} aria-label={tr("mini.refresh")} onclick={s.retry}>
-    <span class="spin-glyph" aria-hidden="true">↻</span>
+  <button type="button" class="icon-btn" class:spinning={s.loading} disabled={s.issue === "expired"} aria-label={tr("mini.refresh")} onclick={s.retry}>
+    <svg class="spin-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 4v6h-6M20 10a8 8 0 1 0-2 8"/></svg>
   </button>
 {/snippet}
 
@@ -271,309 +266,138 @@
     flex: 1;
     min-height: 0;
     height: var(--tg-viewport-stable-height, 100dvh);
+    padding-inline: var(--sa-l) var(--sa-r);
+    background: var(--paper);
+    overflow-wrap: anywhere;
   }
-
+  .phoneShell { padding-top: var(--sa-t); }
+  @media (max-width: 820px) {
+    .app:not(.phoneShell) > :global(.banner) { margin-top: calc(8px + var(--sa-t)); }
+  }
+  .topbar, .actionbar, .tabbar, .freshness, .toast {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
   .topbar {
-    padding: calc(var(--sa-t) + 8px) 14px 8px;
-    border-bottom: 1px solid var(--border-dim);
-    display: flex;
-    align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    background: var(--bg);
-    flex-shrink: 0;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--border);
   }
-
-  .topbar-title {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-    min-width: 0;
-  }
-
-  .topbar-row {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    min-width: 0;
-  }
-
-  .topbar-title strong {
-    font-size: 16px;
-    font-weight: 650;
-    letter-spacing: -0.015em;
-  }
-
-  .topbar-title small {
-    font-size: 12.5px;
-    color: var(--muted);
-    font-family: var(--mono);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .topbar-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-    flex-shrink: 0;
-  }
-
-  .updated-meta {
-    font-size: 12px;
+  h1 { font-size: 1.5rem; margin: 0; }
+  .freshness {
+    margin-left: auto;
+    color: var(--secondary);
+    font-size: .875rem;
     font-variant-numeric: tabular-nums;
-    color: var(--muted);
-    font-family: var(--mono);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    text-align: right;
   }
-
-  .icon-btn, .back-btn, .inbox-btn {
-    border: 1px solid var(--border);
-    background: var(--surface);
-    color: var(--text-2);
-    border-radius: 8px;
-    font: 500 13px var(--sans);
-    min-height: 44px;
+  button {
+    border: 0;
+    background: transparent;
+    color: var(--secondary);
+    border-radius: 10px;
+    font: 600 .875rem/1.35 var(--sans);
     padding: 8px 12px;
     cursor: pointer;
+  }
+  .icon-btn, .tab, .back-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 5px;
+    gap: 8px;
+  }
+  svg {
+    width: 20px;
+    height: 20px;
     flex-shrink: 0;
-  }
-
-  .inbox-btn {
-    color: var(--text);
-    font-weight: 600;
-    gap: 6px;
-  }
-
-  .inbox-btn svg {
-    width: 17px;
-    height: 17px;
     stroke: currentColor;
-    stroke-width: 1.85;
+    stroke-width: 1.8;
     fill: none;
     stroke-linecap: round;
     stroke-linejoin: round;
-    flex-shrink: 0;
   }
+  .icon-btn { flex: none; }
+  .back-btn { flex-shrink: 0; max-width: 48%; padding-inline: 0 8px; color: var(--accent); }
+  .back-btn > :first-child { font-size: 1.5rem; line-height: 1; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .spinning .spin-glyph { animation: spin .8s linear infinite; }
 
-  .icon-btn {
-    min-width: 44px;
-    padding: 0;
-    font-size: 16px;
-  }
-
-  @keyframes spin {
-    to { transform: rotate(360deg); }
-  }
-
-  .icon-btn.spinning .spin-glyph {
-    display: inline-block;
-    animation: spin 0.8s linear infinite;
-  }
-
-  .back-btn {
-    border-color: transparent;
-    background: transparent;
-    padding: 8px 10px 8px 2px;
-    font-size: 14px;
-    flex: 0 1 auto;
-    min-width: 0;
-    max-width: 100%;
-    justify-content: flex-start;
-  }
-
-  .back-label {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  /* One main for the queue and the reader; each owns its own scroll. */
-  .stage {
+  .stage, .reader {
     flex: 1;
     min-height: 0;
     display: flex;
     flex-direction: column;
     overflow: hidden;
   }
-
-  .reader {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-  }
-
-  /* Toast */
+  .reader-body { padding: 16px; gap: 16px; }
   .toast {
-    margin: 0 12px 8px;
-    padding: 8px 11px;
-    border-radius: 8px;
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    color: var(--text);
-    font-size: 13px;
-    text-align: center;
-    flex-shrink: 0;
-  }
-
-  .toast-with-action {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    text-align: left;
-  }
-
-  .toast-action {
-    min-height: 44px;
+    justify-content: center;
+    margin: 8px 16px;
     padding: 8px 12px;
-    border: 1px solid rgba(211, 96, 47, 0.55);
-    border-radius: 6px;
-    background: rgba(211, 96, 47, 0.16);
-    color: var(--wait-text);
-    font: 600 13px var(--sans);
-    cursor: pointer;
-    flex-shrink: 0;
+    border-radius: 8px;
+    background: var(--inset);
+    border: 1px solid var(--border);
+    font-size: .875rem;
   }
-
-  .toast-action:disabled { opacity: 0.6; cursor: default; }
-
-  /* Two tabs: bottom bar on phones, under the header from 821 px. */
+  .toast-with-action { justify-content: space-between; flex-wrap: wrap; }
+  .toast-action { color: var(--accent); background: var(--paper); }
+  button:disabled { cursor: default; }
+  .tabbar, .actionbar {
+    flex: none;
+    border-top: 1px solid var(--border);
+    background: var(--bar-bg);
+    padding: 8px 16px calc(var(--sa-b) + 8px);
+  }
   .tabbar {
     order: 2;
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
-    padding: 6px 12px calc(var(--sa-b) + 8px);
-    border-top: 1px solid var(--border);
-    background: var(--bar-bg);
-    flex-shrink: 0;
+    grid-template-columns: repeat(3, auto);
+    gap: 4px;
+    padding-inline: 4px;
+    align-items: stretch;
   }
-
   .tab {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 7px;
-    min-height: 44px;
-    padding: 8px 10px;
-    border: 0;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--text-2);
-    font: 600 14px var(--sans);
-    cursor: pointer;
+    flex-direction: column;
+    gap: 4px;
+    padding: 4px 2px;
+    font-size: .8125rem;
   }
-
-  .tab:active { background: var(--surface-press); }
-
-  .tab[aria-current="page"] {
-    background: var(--selected);
-    color: var(--text);
-    box-shadow: inset 0 2px 0 var(--accent);
-  }
-
-  /* Bottom contextual action bar */
-  .actionbar {
-    border-top: 1px solid var(--border);
-    background: var(--bar-bg);
-    padding: 8px 12px calc(var(--sa-b) + 10px);
-    display: flex;
-    gap: 8px;
-    flex-shrink: 0;
-  }
-
-  .action-btn {
-    flex: 1;
-    min-height: 44px;
-    padding: 9px 10px;
-    border-radius: 9px;
-    font: 600 14px var(--sans);
-    text-align: center;
-    border: 1px solid var(--border);
-    background: var(--surface-2);
-    color: var(--text);
-    cursor: pointer;
-  }
-
-  .action-btn:disabled { opacity: 0.6; cursor: default; }
-
-  .action-btn.ask-wait {
-    border-color: rgba(211, 96, 47, 0.55);
-    color: var(--wait-text);
-    background: rgba(211, 96, 47, 0.14);
-  }
+  button:enabled:where(:hover) { background: var(--inset); }
+  .tab[aria-current="page"] { background: var(--selected); color: var(--accent); }
+  .actionbar { flex-wrap: wrap; align-items: stretch; }
+  .action-btn { flex: 1 1 auto; color: var(--accent); padding-inline: 8px; }
+  .action-btn.ask-wait { color: var(--accent-ink); background: var(--btn); }
 
   @media (min-width: 821px) {
-    .topbar {
-      order: -2;
-      padding-left: max(calc(14px + var(--sa-l)), calc((100% - 880px) / 2 + 14px + var(--sa-l)));
-      padding-right: max(calc(14px + var(--sa-r)), calc((100% - 880px) / 2 + 14px + var(--sa-r)));
-    }
-
+    .app { background: var(--page); padding-bottom: var(--sa-b); }
     .tabbar {
+      display: flex;
+      align-items: center;
       order: -1;
-      grid-template-columns: repeat(2, max-content);
-      padding-top: 6px;
-      padding-bottom: 6px;
+      padding: calc(var(--sa-t) + 12px) 24px 12px;
       border-top: 0;
       border-bottom: 1px solid var(--border);
     }
-
-    .tab[aria-current="page"] {
-      box-shadow: inset 0 -2px 0 var(--accent);
-    }
-
-    .tabbar, .actionbar {
-      padding-left: max(calc(12px + var(--sa-l)), calc((100% - 880px) / 2 + 12px + var(--sa-l)));
-      padding-right: max(calc(12px + var(--sa-r)), calc((100% - 880px) / 2 + 12px + var(--sa-r)));
-    }
-
-    .app.wide .topbar,
-    .app.wide .tabbar {
-      padding-inline: max(24px, var(--sa-l)) max(24px, var(--sa-r));
-    }
-
-    .toast {
-      width: min(856px, calc(100% - 24px));
-      margin-inline: auto;
-    }
-
+    .tab { flex-direction: row; padding: 8px 16px; gap: 8px; font-size: 1rem; }
     .stage.split {
       display: grid;
-      grid-template-columns: clamp(340px, 32%, 460px) minmax(0, 1fr);
+      grid-template-columns: clamp(340px, 39%, 500px) minmax(0, 1fr);
       grid-template-rows: minmax(0, 1fr);
       gap: 16px;
-      padding: 12px max(24px, var(--sa-r)) max(16px, var(--sa-b)) max(24px, var(--sa-l));
+      padding: 16px 24px;
     }
-
-    .split > :global(.parcels) { padding: 0; }
-
-    .split :global(.parcels .rows),
-    .split .reader {
+    .reader, .split > :global(.parcels) {
       border: 1px solid var(--border);
-      border-radius: 12px;
-      background: var(--surface);
+      border-radius: 16px;
+      background: var(--paper);
     }
-
-    .split .reader { overflow: hidden; }
-    .split .reader-bar { padding: 6px 12px 6px 4px; background: transparent; }
-    .split .actionbar { padding: 8px 12px 10px; justify-content: flex-end; background: transparent; }
-    .split .action-btn { flex: 0 1 auto; padding-inline: 16px; }
+    .reader-bar { padding: 4px 24px; justify-content: flex-end; }
+    .reader-body { padding: 24px; }
+    .actionbar { padding: 12px 24px; justify-content: flex-end; }
+    .action-btn { flex: 0 1 auto; padding-inline: 16px; font-size: 1rem; }
   }
-
   @media (prefers-reduced-motion: reduce) {
-    .icon-btn.spinning .spin-glyph { animation: none; }
-    .tab, .action-btn { transition: none; }
+    .spinning .spin-glyph { animation: none; }
   }
 </style>

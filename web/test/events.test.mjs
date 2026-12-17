@@ -157,6 +157,50 @@ describe("MiniState SSE catch-up", () => {
     await vite?.close();
   });
 
+  test("a deep link opens only its root and a direct Inbox exit cancels the read and refreshes stale home", async () => {
+    const app = window.Telegram.WebApp;
+    app.initDataUnsafe = { start_param: "bead_b1" };
+    let homes = 0,
+      signal;
+    globalThis.fetch = createMiniFetch({
+      onHome: () => homes++,
+      inbox: (init) =>
+        new Promise((resolve) => {
+          signal = init.signal;
+          signal.addEventListener("abort", () =>
+            resolve({ items: [], limited: [], unavailable: [] }),
+          );
+        }),
+    });
+    const state = new MiniState();
+    const stop = state.run();
+    try {
+      await waitFor(() => state.detail?.id === "b1");
+      assert.equal(state.parcelSelectedID, "b1");
+      assert.deepEqual(state.detailStack, []);
+      state.inboxScope = "crew";
+      const opening = state.openInbox();
+      assert.equal(state.destination, "inbox");
+      assert.equal(state.detailID, "");
+      state.selectTab("lines");
+      await opening;
+      assert.ok(signal.aborted);
+      assert.equal(state.inbox, undefined);
+      assert.equal(state.inboxLoading, false);
+      assert.equal(state.destination, "lines");
+      assert.equal(state.returnFocusInboxBtn, false);
+      assert.equal(state.inboxScope, "crew");
+      assert.equal(homes, 2);
+      state.openInbox();
+      state.goBack();
+      assert.equal(state.destination, "parcels");
+      assert.equal(state.returnFocusInboxBtn, true);
+    } finally {
+      stop();
+      delete app.initDataUnsafe;
+    }
+  });
+
   test("refreshes active view once after SSE registration on launch and visibility resume", async () => {
     globalThis.document.hidden = false;
     let asks = 0;

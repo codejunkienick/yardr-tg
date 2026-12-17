@@ -55,7 +55,6 @@
     closeItem: () => void;
     openSources: () => void;
     closeSources: () => void;
-    onBack: () => void;
     onRefresh: () => void;
     openAskFor: (beadID: string, cardID: string) => void;
   }
@@ -93,7 +92,6 @@
     closeItem,
     openSources,
     closeSources,
-    onBack,
     onRefresh,
     openAskFor,
   }: Props = $props();
@@ -302,23 +300,13 @@
   {#if showSide}
     <section class="inbox-side" aria-label={tr("mini.inbox_title")}>
       <header class="inbox-head">
-        <button
-          type="button"
-          class="icon-btn"
-          aria-label={tr("mini.back_parcels")}
-          onclick={onBack}
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
-        </button>
         <div class="head-title">
           <h1 id="view-title">{tr("mini.inbox_title")}</h1>
-          {#if expired}
-            <div class="head-sub">{tr("mini.inbox_expired_title")}</div>
-          {:else if updatedLabel}
+          {#if !expired && !wide && updatedLabel}
             <div class="head-sub" aria-live="polite" role="status">{updatedLabel}</div>
           {/if}
         </div>
-        {#if !expired}
+        {#if !wide && !expired}
           <div class="head-tools">
             <button
               type="button"
@@ -371,6 +359,7 @@
           {/each}
         </fieldset>
 
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions (delegated row navigation) -->
         <section class="feed" bind:this={feedEl} aria-label={tr("mini.inbox_title")} onkeydown={listKeys}>
           {#if inbox?.unavailable?.length}
             <div class="partial-alert" role="status">
@@ -636,7 +625,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: calc(var(--sa-t) + 8px) 10px 8px 6px;
+    padding: calc(var(--sa-t) + 8px) 16px 8px 16px;
     min-height: 60px;
     border-bottom: 1px solid var(--border-dim);
     flex-shrink: 0;
@@ -657,7 +646,7 @@
 
   .head-sub {
     margin-top: 2px;
-    font-size: 11.5px;
+    font-size: .875rem;
     color: var(--muted);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -763,7 +752,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 10px 14px calc(10px + var(--sa-b));
+    padding: 8px 16px;
     border: 0;
     border-top: 1px solid var(--border);
     background: var(--bg);
@@ -1211,7 +1200,7 @@
 
     .inbox-head {
       min-height: 70px;
-      padding-inline: 12px 16px;
+      padding: 8px 16px;
     }
 
     .filters {

@@ -2,7 +2,7 @@
 
 The Bead Parcel Tracker is a Telegram Mini App served by this bridge at
 `<base_path>/*` (`/mini/*` unless `[mini] base_path` says otherwise): a
-phone-first shell with two tabs (`Parcels`, `Lines`) and an `Inbox` drill-in for
+phone-first preview with three destinations (`Parcels`, `Inbox`, `Lines`) for
 watching bead parcels, their lines, the crew and the operator's mail. Detail is
 always shown; there is no simple/detailed switch. It can also make a few
 explicit, revision-checked changes to one parcel (move, note, hold, release,
@@ -216,27 +216,31 @@ See [`configuration.md`](configuration.md) for the full settings reference.
 
 ## Using the Mini App
 
-The app opens on the `Parcels` tab. Everything the operator can reach is two
-tabs and one drill-in: `Parcels` and `Lines` along the bottom of the list
-screens, and `Inbox` from the `Parcels` top bar. A parcel opens from either
-tab and Back returns to where it was opened. The refresh button re-reads the
-current view; a view also refreshes itself when the yard signals a change
-(coalesced, never on a timer), and again when the page becomes visible.
+The preview opens on `Parcels` with no selection. A `bead_<id>` launch
+opens that parcel directly. The navigation bar puts `Parcels`, `Inbox` and
+`Lines` along the bottom of phone lists. From `821 px` it shares a single
+top row with the active view's age, refresh button and keyboard help.
+Refresh reads the current view. Yard events coalesce into a refresh, and
+returning to a visible page refreshes it again.
 
 ### Parcels
 
-- **Queue.** Filter chips (`in transit`, `moving`, `your turn`, `held`) overlap
-  rather than partition, and the sort is `Attention` or `ETA`. The top bar
-  shows `Updated <age> ago` (the queue beside an open parcel is labelled
-  `Queue snapshot · <age>`), so an old snapshot reads as old.
+- **Queue.** Read the status and age first, then the title, depot, ID, stage
+  and ETA. Wide queues align these in columns when the pane has room. The
+  four counts overlap. `Your turn` includes open asks, scheduled defaults
+  and available moves. A partial result flags unavailable moves even when
+  the filter looks empty. Choose `Attention` or `ETA` beside the heading.
+  With a parcel open, the queue keeps its own `Queue snapshot` age while
+  the active update time and refresh button belong to the reader.
 - **Open a parcel.** Tap a row or focus it and press `Enter`. On a phone the
   parcel replaces the queue; from `821 px` it opens beside the queue and the
   reader's `×` closes it.
 - **Detail is permanent.** The reader always shows the parcel head, any open
   asks, the actions below, history, evidence, children and media; nothing is
   hidden behind a mode.
-- **Asks stay in chat.** An open ask shows its question, options, reason and a
-  high-impact warning for weighty asks. `Open Ask in Chat` resurfaces the
+- **Asks stay in chat.** An open ask gives the question and reason,
+  flags high-impact decisions and lists the options with their consequences.
+  The numbered options are read-only. `Open Ask in Chat` resurfaces the
   existing native card in Telegram (`open-ask`); it answers nothing. `Ask
   yardmaster` opens a chat with the bot, prefilled with the bead id for you to
   send, or copies the id when Telegram cannot open the link.
@@ -323,9 +327,8 @@ polling. Crew and Timers also revalidate once after 30 s with no fresh read.
 
 ### Inbox
 
-Open `Inbox` from the `Parcels` top bar; it hides the tab bar so one hierarchy
-shows. `Mine` and `Crew` switch the mailbox; only that choice is remembered,
-for the Telegram session, and the filter, selection and scroll are not. `All`,
+Open `Inbox` in the navigation bar. `Mine` and `Crew` switch the mailbox.
+Only the mailbox is saved in session storage. `All`,
 `Internal` and `External` count the visible rows of the current mailbox window,
 independently of the `Parcels` counts and of the other mailbox. Selecting a row
 opens its detail with a metadata table that is always present. A blocking ask
@@ -364,23 +367,26 @@ and the app asks you to reconnect first when the view is stale.
   nothing inside a text field or IME composition, with a modifier held, or
   while a dialog or the media viewer has focus (the viewer has its own `←` `→`
   and `0`, and `Esc` closes it). There are no shortcuts that change data.
-- **Back order.** Telegram's `BackButton`, the in-app Back button and `Esc`
-  unwind one layer at a time: sort menu; media compare; media note; media
-  viewer; a child parcel to its parent; the parcel reader; in `Inbox` the
-  `Source delivery` dialog, then (phone) the open item back to the feed, then
-  the `Inbox` itself, with focus returned to the `Inbox` button; in `Lines` a
-  crew terminal, then `Timers` (to `Crew` if it came from a member count, else
-  to `Depots`), then `Crew`, then `Depots`; finally the `Parcels` tab. Leaving a
-  view hands focus back to the row or button that opened it.
+- **Back order.** Telegram Back and `Esc` close the foreground dialog or
+  sort menu first. A media comparison or note closes before the viewer.
+  Parcel Back pops each child, then returns to the queue or the originating
+  `Lines` view. In `Inbox`, Back dismisses Source delivery, closes a phone
+  detail, then returns to `Parcels` with focus on the Inbox button, even
+  when opened from `Lines`. A direct tab change goes to that destination.
+  In `Lines`, Back closes a crew terminal first. `Timers` returns to `Crew`
+  when opened from a member, otherwise to `Depots`. `Crew` returns to
+  `Depots`, then Back goes to `Parcels`.
 - **Phone and desktop.** Below `821 px` a parcel, an inbox item and a crew
   terminal each replace their list and Back returns to it with scroll and
   focus restored. From `821 px` the parcel reader, the inbox detail and the
   crew terminal sit beside their list, and the reader's `×` closes without
   leaving the queue. Resizing across `821 px` keeps the open item.
 - **Theme and motion.** The app follows Telegram's light or dark scheme and
-  theme colours, falling back to the browser's `prefers-color-scheme` and a
-  graphite default. With `prefers-reduced-motion` view fades and smooth
-  scrolling are off. Layouts respect the device and Telegram safe-area
+  theme colours, checking text on the page, panels and selected rows.
+  Weak hints and button pairs fall back to legible scheme colours. Without
+  Telegram, the browser's colour preference selects the scheme, with a
+  graphite (`#161718`) fallback. With
+  `prefers-reduced-motion` view fades and smooth scrolling are off. Layouts respect the device and Telegram safe-area
   insets.
 - **Stale and expired states.** A failed refresh keeps the last data under a
   `Couldn't refresh` banner with `Retry`; the `Parcels` header, `Crew` and
@@ -432,24 +438,21 @@ browser, not by the page.
 The Mini App includes a read-only **Inbox** (`Входящие`) with two mailboxes:
 `Mine` for the paired operator's own internal mail, open asks,
 mentions/notifications, linked-yard peer mail and inbound webhook traffic, and
-`Crew` for recent mail addressed to local crew members. It preserves the
-two-tab shell (`Parcels`, `Lines`) and single hierarchy: there is no third
-tab and no in-app reply, approve, mark-read or retry-delivery controls.
+`Crew` for recent mail addressed to local crew members. The app has no
+in-app reply, approve, mark-read or retry-delivery controls.
 
 ### Entry, navigation & disclosure
 
-- **Parcels entry.** Open Inbox from the `Inbox` button in the `Parcels` top
-  bar. Entering Inbox hides the bottom tab bar and `Parcels` header so one
-  hierarchy stays on screen.
+- **Entry.** Choose `Inbox` between `Parcels` and `Lines`. Entering it reads
+  the selected mailbox. Leaving it cancels pending Inbox refreshes. The
+  navigation bar has no background mailbox counts.
 - **Phone and desktop layout.** Below `821 px` width, Inbox switches between
   the feed and a single-pane detail view. At `821 px` and wider, it renders a
   split feed and detail pane.
-- **Back precedence.** Both the Telegram `BackButton` and in-app Back button
-  unwind in order: close the `Source delivery` modal dialog first (also
-  dismissible via `Escape`, the Close buttons or backdrop), then on phone
-  close item detail back to the feed (restoring scroll position and row
-  focus), then exit Inbox back to `Parcels` (restoring focus to the `Inbox`
-  button and refreshing `Home` if stale).
+- **Back precedence.** Telegram Back and `Esc` close the `Source delivery`
+  dialog first. On phones the next Back closes item detail and restores
+  feed scroll and row focus. Back from the root returns to `Parcels`,
+  focuses the `Inbox` button and refreshes `Home` if stale.
 - **Permanent detail, `Mine` / `Crew`.** There is no simple/detailed
   toggle: every row carries its metadata (`time · kind · provenance ·
   delivery count`) and every detail its metadata table (`Origin`, `Type`,
@@ -652,9 +655,9 @@ host config:
 
 ## UX scope & guardrails
 
-- **Two tabs only**: `Parcels` and `Lines`. Inbox is a read-only drill-in
-  from `Parcels`; no third tab, no settings screen, no in-app asking. Lines
-  has three sections (`Depots`, `Crew`, `Timers`).
+- **Three destinations on preview.** `Parcels` is home, `Inbox` is read-only
+  and `Lines` has three sections (`Depots`, `Crew`, `Timers`). There is no
+  settings screen or in-app asking.
 - **Few writes, all explicit.** Parcel move, release, note, hold, cancel and
   worker interrupt, and resurfacing an ask card; nothing writes from a read,
   refresh, expansion or `Live`. The crew terminal and timers are read-only.
@@ -665,11 +668,9 @@ host config:
   last 24 hours; history beyond that stays in chat and the yard.
 - **Inline `diff --stat` only.** Change previews are stat summaries, never
   full diffs or file contents.
-- **Graphite default + Telegram theme.** Follows Telegram's Light/Dark
-  scheme and `themeParams`, falling back to the browser's colour scheme with
-  dark graphite (`#161718`) as the default;
-  `#4CC38A` marks running, `#D3602F` marks waiting-on-you, `#E5675A` marks
-  fault/held — no other status colours.
+- **Telegram theme.** Recheck validated colours on `themeChanged`. Text
+  needs at least 4.5:1 contrast and focus at least 3:1. Words and marks
+  distinguish waiting, running and held parcels alongside colour.
 
 ## Frontend development
 
@@ -690,3 +691,22 @@ source changes. The shell still loads Telegram's official WebApp SDK.
 
 Go embeds the checked-in bundle directly. `go build ./...` and
 cross-compiled releases only need the Go toolchain.
+
+### Offline preview gallery
+
+After building, run from the depot root. Keep the original main commit as
+the comparison base for all four slices.
+
+```sh
+node web/demo/capture.mjs --base ba29705166ed2512433e0e5fddfa74d577c169b1 --suite parcels
+```
+
+Use `--suite all` for every registered suite. The runner reads the original
+embed and catalogs with `git show` and the current files from the worktree.
+It starts isolated headless Chromium on a DevTools pipe with synthetic
+Telegram and API responses. Only a deliberate test tap can resurface a
+simulated card. Unexpected requests fail the run. No server or live
+account is needed. PNGs and the absolute path index go under
+`~/.cache/yardr-tg-miniapp-demo/<HEAD>/`. English pairs cover phone and
+desktop in Light and Dark. Russian checks include synthetic safe insets,
+125% type at 320 px and the 820/821 px transition.
