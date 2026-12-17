@@ -51,9 +51,9 @@
   const selectedKey = $derived(item?.key);
 
   $effect(() => {
-    if (selectedKey && !wide && readingEl) {
+    if (selectedKey && readingEl) {
       readingEl.scrollTop = 0;
-      readingEl.focus({ preventScroll: true });
+      if (!wide) readingEl.focus({ preventScroll: true });
     }
   });
 
@@ -172,7 +172,7 @@
     ),
   );
   const eligibleAsk = $derived(item ? isEligibleLocalAsk(item) : false);
-  const blockingAsk = $derived(Boolean(item && item.kind === "ask" && !item.default_at));
+  const blockingAsk = $derived(Boolean(item && !external && item.kind === "ask" && !item.default_at));
   const countdown = $derived(
     item?.kind === "ask" && item.default_at ? defaultCountdown(item.default_at, now, lang) : "",
   );
@@ -189,8 +189,8 @@
   });
 </script>
 
-<section class="panel" aria-label={tr("mini.inbox_details")}>
-  <div class="panel-head">
+<section class="panel reader-pane" aria-label={tr("mini.inbox_details")}>
+  <div class="panel-head pane-header">
     {#if wide}
       <h2 class="panel-heading">{tr("mini.inbox_details")}</h2>
       {#if item}
@@ -277,7 +277,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.6" /><ellipse cx="12" cy="12" rx="4.5" ry="9.6" /><path d="M2.4 12h19.2M4 6.7q8 3 16 0M4 17.3q8-3 16 0" /></svg>
               <div>
                 <strong><bdi>{tr("mini.inbox_as_user", { user: item.as })}</bdi></strong>
-                <p>{tr("mini.inbox_peer_mapped_note", { user: item.as })}</p>
+                <p><bdi>{tr("mini.inbox_peer_mapped_note", { user: item.as })}</bdi></p>
               </div>
             {:else}
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 8 3v6c0 5-3.5 8-8 11-4.5-3-8-6-8-11V5ZM12 7v5m0 3v.1" /></svg>
@@ -314,7 +314,7 @@
         {#if isHook && deliveries.length > 0}
           <section class="thread-section" aria-label={threadHeading(item)}>
             <div class="thread-head">
-              <h4>{threadHeading(item)}</h4>
+              <h4>{tr("mini.inbox_sender_report")} · {threadHeading(item)}</h4>
               <small>{tr("mini.inbox_deliveries_count", { count: totalDeliveries })}</small>
             </div>
             {#if clippedDeliveries}
@@ -381,7 +381,32 @@
           <p class="body muted">{tr("mini.inbox_hidden_content")}</p>
         {/if}
 
-          <dl class="data">
+        {#if eligibleAsk && !expired}
+          <div class="actions">
+            <button
+              type="button"
+              class="next-btn telegram-action"
+              disabled={openingAsk || stale || expired}
+              onclick={() => {
+                if (item.bead && item.card_id) openAskFor(item.bead, item.card_id);
+              }}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v12H9l-5 4ZM8 9h8m-8 4h5" /></svg>
+              <span>
+                {openingCardID === item.card_id ? tr("mini.opening_ask") : tr("mini.open_ask")}
+              </span>
+            </button>
+            <p class="info">{tr(stale ? "mini.inbox_open_ask_stale" : "mini.inbox_open_ask_hint")}</p>
+          </div>
+        {/if}
+
+        <dl class="data">
+            {#if isHook}
+              <div class="pair receipt">
+                <dt>{tr("mini.inbox_meta_last_delivery")}</dt>
+                <dd>{receiver ? receiverReceiptLabel(receiver) : tr("mini.inbox_sources_no_data")}</dd>
+              </div>
+            {/if}
             <div class="pair">
               <dt>{tr("mini.inbox_meta_origin")}</dt>
               <dd>{tr(external ? "mini.inbox_origin_external" : "mini.inbox_origin_internal")}</dd>
@@ -424,12 +449,6 @@
                 <dd>{totalDeliveries}</dd>
               </div>
             {/if}
-            {#if isHook}
-              <div class="pair">
-                <dt>{tr("mini.inbox_meta_last_delivery")}</dt>
-                <dd>{receiver ? receiverReceiptLabel(receiver) : tr("mini.inbox_sources_no_data")}</dd>
-              </div>
-            {/if}
             {#if item.bead}
               <div class="pair">
                 <dt>{tr("mini.inbox_meta_parcel")}</dt>
@@ -465,24 +484,6 @@
           </div>
         {/if}
 
-        {#if eligibleAsk && !expired}
-          <div class="actions">
-            <button
-              type="button"
-              class="next-btn"
-              disabled={openingAsk || stale || expired}
-              onclick={() => {
-                if (item.bead && item.card_id) openAskFor(item.bead, item.card_id);
-              }}
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v12H9l-5 4ZM8 9h8m-8 4h5" /></svg>
-              <span>
-                {openingCardID === item.card_id ? tr("mini.opening_ask") : tr("mini.open_ask")}
-              </span>
-            </button>
-            <p class="info">{tr(stale ? "mini.inbox_open_ask_stale" : "mini.inbox_open_ask_hint")}</p>
-          </div>
-        {/if}
       </article>
     {/if}
   </div>
@@ -496,23 +497,17 @@
     flex-direction: column;
     min-width: 0;
     min-height: 0;
-    background: var(--bg);
   }
 
   .panel-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
     padding: calc(var(--sa-t) + 8px) 14px 8px;
     min-height: 60px;
-    border-bottom: 1px solid var(--border-dim);
     flex-shrink: 0;
   }
 
   .panel-heading {
     margin: 0;
-    font-size: 16px;
+    font-size: 1rem;
     font-weight: 650;
     letter-spacing: -0.02em;
   }
@@ -560,6 +555,7 @@
   .reading {
     flex: 1;
     min-height: 0;
+    outline-offset: -3px;
     overflow-y: auto;
     overscroll-behavior: contain;
   }
@@ -627,7 +623,7 @@
   }
 
   .sender-name {
-    font-size: 16px;
+    font-size: 1rem;
     font-weight: 660;
     color: var(--text);
     overflow-wrap: anywhere;
@@ -636,7 +632,7 @@
 
   .sub {
     margin-top: 2px;
-    font-size: 12px;
+    font-size: .9375rem;
     color: var(--muted);
   }
 
@@ -644,7 +640,7 @@
     display: inline-flex;
     align-items: center;
     gap: 3px;
-    font-size: 11px;
+    font-size: .9375rem;
     line-height: 1.5;
     font-weight: 580;
     padding: 0 6px;
@@ -683,7 +679,7 @@
 
   .detail-title {
     margin: 14px 0 0;
-    font-size: 22px;
+    font-size: 1.375rem;
     line-height: 1.28;
     font-weight: 680;
     letter-spacing: -0.02em;
@@ -695,7 +691,7 @@
     align-items: center;
     gap: 7px;
     margin-top: 9px;
-    font-size: 13px;
+    font-size: .9375rem;
     font-family: var(--mono);
     color: var(--muted);
   }
@@ -717,19 +713,19 @@
   }
 
   .reply-quote small {
-    font-size: 12px;
+    font-size: .9375rem;
   }
 
   .reply-quote p {
     margin: 3px 0 0;
     color: var(--text-2);
-    font-size: 14.5px;
+    font-size: .9375rem;
     line-height: 1.5;
   }
 
   .body {
     margin: 14px 0 0;
-    font-size: 15.5px;
+    font-size: 1rem;
     line-height: 1.6;
     color: var(--text-2);
     white-space: pre-wrap;
@@ -747,6 +743,7 @@
   }
 
   .thread-head {
+    flex-wrap: wrap;
     display: flex;
     align-items: baseline;
     justify-content: space-between;
@@ -756,13 +753,13 @@
 
   .thread-head h4 {
     margin: 0;
-    font-size: 14px;
+    font-size: .9375rem;
     font-weight: 660;
     color: var(--text);
   }
 
   .thread-head small {
-    font-size: 12px;
+    font-size: .9375rem;
     color: var(--muted);
     font-variant-numeric: tabular-nums;
   }
@@ -774,7 +771,7 @@
     background: var(--surface);
     border: 1px solid var(--border-dim);
     color: var(--muted);
-    font-size: 12px;
+    font-size: .9375rem;
     line-height: 1.4;
   }
 
@@ -847,7 +844,7 @@
     align-items: baseline;
     flex-wrap: wrap;
     gap: 5px;
-    font-size: 13.5px;
+    font-size: .9375rem;
     line-height: 1.4;
   }
 
@@ -862,16 +859,16 @@
   }
 
   .event-time {
-    font-size: 11.5px;
+    font-size: .9375rem;
     font-family: var(--mono);
     color: var(--muted);
     font-variant-numeric: tabular-nums;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
   .event-excerpt {
     margin: 5px 0 0;
-    font-size: 14.5px;
+    font-size: 1rem;
     line-height: 1.52;
     color: var(--text-2);
     white-space: pre-wrap;
@@ -880,7 +877,7 @@
 
   .info {
     margin: 10px 0 0;
-    font-size: 12.5px;
+    font-size: .9375rem;
     line-height: 1.5;
     color: var(--muted);
   }
@@ -894,7 +891,8 @@
     border-radius: 11px;
     background: var(--surface);
     border: 1px solid var(--border-dim);
-    font-size: 13px;
+    border-left: 3px solid var(--accent);
+    font-size: .9375rem;
     line-height: 1.5;
     color: var(--text-2);
   }
@@ -922,6 +920,7 @@
   }
 
   .data {
+    container-type: inline-size;
     margin: 20px 0 0;
     padding: 2px 14px;
     border: 1px solid var(--border);
@@ -934,7 +933,14 @@
     justify-content: space-between;
     gap: 12px;
     padding: 10px 0;
-    font-size: 13px;
+    font-size: .9375rem;
+  }
+
+  .receipt {
+    background: var(--inset);
+    margin-inline: -14px;
+    padding: 14px;
+    border-radius: 12px 12px 0 0;
   }
 
   .pair + .pair {
@@ -944,15 +950,21 @@
   dt {
     color: var(--muted);
     flex-shrink: 0;
+    max-width: 48%;
   }
 
   dd {
     margin: 0;
-    font: 12px/1.5 var(--mono);
+    font: 500 .9375rem/1.5 var(--sans);
     color: var(--text);
     text-align: right;
     max-width: 66%;
     overflow-wrap: anywhere;
+  }
+
+  @container (max-width: 16rem) {
+    .pair { flex-direction: column; gap: 3px; }
+    dt, dd { max-width: 100%; text-align: start; }
   }
 
   .actions {
@@ -973,13 +985,6 @@
     justify-content: center;
     gap: 9px;
     min-height: 49px;
-    padding: 10px 18px;
-    border: 0;
-    border-radius: 11px;
-    background: var(--btn);
-    color: var(--accent-ink);
-    font: 640 14.5px var(--sans);
-    cursor: pointer;
   }
 
   .next-btn svg {
@@ -994,7 +999,8 @@
   }
 
   .next-btn:disabled {
-    opacity: 0.5;
+    background: var(--inset);
+    color: var(--secondary);
     cursor: default;
   }
 
@@ -1020,19 +1026,21 @@
 
   .empty-detail h3 {
     margin: 0;
-    font-size: 16px;
+    font-size: 1rem;
     color: var(--text);
   }
 
   .empty-detail p {
     margin: 0;
-    font-size: 13px;
+    font-size: .9375rem;
     max-width: 280px;
   }
 
+  .receipt dt { font-weight: 650; color: var(--main); }
+
   @media (min-width: 821px) {
     .panel-head {
-      padding-inline: 28px;
+      padding: 4px 24px;
       min-height: 70px;
     }
 
@@ -1041,7 +1049,7 @@
     }
 
     .detail-title {
-      font-size: 26px;
+      font-size: 1.625rem;
     }
 
     .actions {

@@ -1,3 +1,4 @@
+import { inboxData } from "./inbox.mjs";
 import { readerData } from "./reader.mjs";
 // Shared synthetic data. Nothing under demo/ is imported by Vite.
 export const now = Date.UTC(2026, 10, 2, 12);
@@ -175,6 +176,7 @@ export function fixtures(lang) {
     home,
     empty,
     detail,
+    inbox: inboxData(ru, ago),
     reader: readerData(detail, lang, ago),
     // Two seconds of synthetic color bars, VP8 in a WebM container.
     clip: "GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwH/////////EU2bdKtNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHLTbuMU6uEElTDZ1OsggEZ7AEAAAAAAABoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmpSrXsYMPQkBNgIxMYXZmNjMuMS4xMDJXQYxMYXZmNjMuMS4xMDIWVK5rya4BAAAAAAAAQNeBAXPFiKls/skoGf4ynIEAIrWcg3VuZIiBAIaFVl9WUDiDgQEj44OEHc1lAOCRsIIBQLqBtJqBAlWwhFW5gQESVMNn1nNzn2PAgGfImUWjh0VOQ09ERVJEh4xMYXZmNjMuMS4xMDJzc7FjwItjxYipbP7JKBn+MmfIoEWjh0VOQ09ERVJEh5NMYXZjNjMuMS4xMDIgbGlidnB4H0O2dUEV54EAo0DRgQAAgNASAJ0BKkABtAAARwiFhYiFhIgCAgMgdQv4D+KumB/AGVAbj/u1X9AQzSp8ENVSa7iHVUmu4h1VJruIdVSa7iHVUmu4h1VJruIdVSa7iHVUmu4h1VJruIdVSa7iHVUmu4h1VJruIdVNhVyzq5UpBVo8PeI3lx9jrKJczahcNVSa7iHVUmu4h1VJruIdVSa7iHVUmu4h1VJruIdVSa7iG8D+/udXitRBZvDW5znOfsub//w4iY5/4HxuikMZVnIBX8BRF5oPgfG4yrxlWACjnYEB9ACxAgAFEKwAGAAYWC/0AAiABDNfrXJPlYAAo52BA+gAsQIABRCsABgAGFgv9AAIgAQzX61yT5WAAB9DtnWj54IF3KOdgQAAALECAAUQrAAYABhYL/QACIAEM1+tck+VgAA=",
@@ -253,6 +255,25 @@ export function install({
     ) {
       if ((init.method ?? "GET") === "GET") {
         demo.reads.push(path);
+        if (demo.mail && path.startsWith("/inbox?scope=")) {
+          if (demo.mail === "offline" || demo.mail === "expired")
+            return Response.json(
+              {},
+              { status: demo.mail === "offline" ? 503 : 403 },
+            );
+          const box = data.inbox[path.split("=")[1]];
+          if (demo.mail === "empty")
+            return Response.json({ items: [], unavailable: [], limited: [] });
+          if (demo.mail === "partial")
+            return Response.json({
+              ...box,
+              items: box.items.filter((it) => it.kind !== "ask"),
+              unavailable: ["asks"],
+            });
+          if (demo.mail === "limited")
+            return Response.json({ ...box, limited: ["mail", "hooks"] });
+          return Response.json(box);
+        }
         if (path === "/beads/mx-101" && demo.variant)
           return Response.json(data.reader[demo.variant]);
         if (path === "/beads/mx-101/screen")

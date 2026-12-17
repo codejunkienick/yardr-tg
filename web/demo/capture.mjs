@@ -21,7 +21,7 @@ const {
     suite: { type: "string", default: "all" },
   },
 });
-const suites = { parcels, reader };
+const suites = { parcels, reader, inbox };
 assert.match(base, /^[0-9a-f]{40}$/);
 assert(suite === "all" || Object.hasOwn(suites, suite));
 const git = (...args) =>
@@ -164,12 +164,12 @@ async function shot(name, selector) {
   );
   if (!before) {
     const issues =
-      await dom(`return [...document.querySelectorAll('main, nav, button, .reader a, .reader textarea, .rows, .reader-body, dialog, .toolbar, .ask-banner')].filter(el=>{
+      await dom(`return [...document.querySelectorAll('main, nav, button, .reader a, .reader textarea, .rows, .feed, .reading, .sheet, .guard, .trust, .reader-body, dialog, .toolbar, .ask-banner')].filter(el=>{
     const r=el.getBoundingClientRect();
     return r.width && (el.scrollWidth>el.clientWidth+1 || (el.matches('button, .reader a, .reader textarea') && (r.width<44 || r.height<44 || r.left<0 || r.right>innerWidth+1)));
    }).map(el=>el.className)`);
     assert.deepEqual(issues, [], `${prefix} ${name} ${issues}`);
-    if (prefix.startsWith("reader-")) {
+    if (prefix.startsWith("reader-") || prefix.startsWith("inbox-")) {
       const [text, focus] = await dom(`return (${readerContrast})()`);
       textContrast = Math.min(textContrast, text);
       focusContrast = Math.min(focusContrast, focus);
@@ -339,7 +339,7 @@ function readerContrast() {
   }
   let text = 21,
     focus = 21;
-  for (const el of document.querySelectorAll(".reader *")) {
+  for (const el of document.querySelectorAll(".reader *, .inbox-shell *")) {
     if (!el.getClientRects().length) continue;
     const css = getComputedStyle(el);
     if (
@@ -559,6 +559,95 @@ async function reader() {
   console.log(prefix, "reader, 0 POST");
 }
 
+async function inbox() {
+  await launch();
+  if (width === 320)
+    await dom("document.documentElement.style.fontSize='125%'");
+  await dom("demo.mail='mine'");
+  await click(before ? ".inbox-btn" : ".tab:nth-child(2)");
+  const row = (id) => `[data-inbox-key="${id}"]`;
+  const open = async (id) => {
+    await wait(`q('${row(id)}')`);
+    await dom(
+      `const b=q('${row(id)}');b.scrollIntoView({block:'nearest'});b.focus({preventScroll:true});b.click()`,
+    );
+    await wait("q('.reading article')");
+  };
+  const close = async (id) => {
+    if (width >= 821) await click(".panel .close-btn");
+    else await dom("demo.back()");
+    await wait(`!q('.reading article') && q('${row(id)}:focus')`);
+  };
+  const refresh = async (mode) => {
+    await dom(`demo.mail='${mode}'`);
+    await click(".head-tools .icon-btn, .tabbar .icon-btn");
+  };
+  await shot("mine", row("ask"));
+  if (!before)
+    await dom(
+      "const feed=q('.feed');feed.scrollTop=feed.scrollHeight;if(q('.entry:last-child').getBoundingClientRect().bottom>q('.sources-bar').getBoundingClientRect().top)throw Error();feed.scrollTop=0",
+    );
+  if (!before)
+    await wait(
+      "q('.inbox-head h1').clientHeight < 48 && q('.feed').clientHeight > 240",
+    );
+  await open("ask");
+  await shot("ask", ".next-btn:enabled");
+  await close("ask");
+  await click(".filters:not(.scopes) button:nth-child(2)");
+  await shot("internal", row("mail"));
+  await click(".filters:not(.scopes) button:last-child");
+  await shot("external", row("checks"));
+  for (const id of ["checks", "review", "alert"]) {
+    await open(id);
+    await shot(id, ".timeline");
+    await close(id);
+  }
+  await open("peer");
+  await shot("untrusted", ".article .guard");
+  assert.equal(await dom("return !!q('.reading a, .reading button')"), false);
+  await close("peer");
+  await click(".filters:not(.scopes) button:first-child");
+  await dom("q('.sources-bar').focus()");
+  await click(".sources-bar");
+  await shot("sources", "dialog[open] .icon-btn:focus");
+  await dom("demo.back()");
+  await wait("q('.sources-bar:focus') && !q('dialog')");
+  await click(".scopes button:last-child");
+  await shot("crew", row("topic"));
+  if (!before) await wait("!q('.sources-bar')");
+  await open("topic");
+  await shot("conversation", ".quote.gone");
+  await click("button.quote");
+  await shot("quote", ".msg:first-child:focus");
+  if (!before && width === 820) {
+    await dom("demo.message=q('.msg')");
+    await size(821, height);
+    await wait("q('.entry[aria-current]') && demo.message===q('.msg')");
+    await size(820, height);
+    await wait("!q('.entry') && demo.message===q('.msg')");
+  }
+  await close("topic");
+  await click(".scopes button:first-child");
+  await wait(`q('${row("ask")}')`);
+  await refresh("offline");
+  await wait("q('.banner')");
+  await open("ask");
+  await dom("q('.actions .info').scrollIntoView({block:'nearest'})");
+  await shot("unavailable-action", ".next-btn:disabled");
+  await close("ask");
+  await refresh("partial");
+  await shot("partial", ".partial-alert");
+  await refresh("limited");
+  await shot("limited", ".limited-note");
+  await refresh("empty");
+  await shot("empty", ".empty-state");
+  await refresh("expired");
+  await wait("!q('.filters')");
+  await shot("expired", ".empty-state");
+  console.log(prefix, "Inbox, 0 POST");
+}
+
 let scenario;
 try {
   const { targetInfos } = await send("Target.getTargets");
@@ -611,7 +700,7 @@ try {
   }
   writeFileSync(`${out}/${suite}.txt`, `${files.sort().join("\n")}\n`);
   if (textContrast < 21)
-    console.log("Reader minimum contrast", { textContrast, focusContrast });
+    console.log("Minimum contrast", { textContrast, focusContrast });
   console.log(files.length, "PNGs", out);
 } finally {
   if (browser.exitCode === null) browser.kill();

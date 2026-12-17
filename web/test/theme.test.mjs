@@ -120,9 +120,12 @@ describe("mini app theme tokens", () => {
       read("ParcelDetail.svelte"),
       /class="ask-open-btn telegram-action"/,
     );
+    assert.match(
+      read("InboxDetail.svelte"),
+      /class="next-btn telegram-action"/,
+    );
     for (const [file, selector] of [
       ["base.css", "button.telegram-action {"],
-      ["InboxDetail.svelte", ".next-btn {"],
       ["MediaGallery.svelte", ".action-btn.primary {"],
     ]) {
       const rule = block(read(file), selector);

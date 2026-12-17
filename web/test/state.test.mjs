@@ -522,45 +522,33 @@ describe("mini back stack and toasts", () => {
     );
   });
 
-  test("late response for the previous scope never lands after a scope switch", async () => {
-    const release = {};
-    const page = (key) =>
-      new Response(
-        JSON.stringify({
-          items: [
-            {
-              key,
-              kind: "mail",
-              origin: "internal",
-              at: "2026-12-12T10:00:00Z",
-            },
-          ],
-          unavailable: [],
-          limited: [],
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
+  test("rapid mailbox switches discard even a late ask from the same scope", async () => {
+    const pending = [];
+    globalThis.fetch = () =>
+      new Promise((resolve) =>
+        pending.push((items) =>
+          resolve(Response.json({ items, unavailable: [], limited: [] })),
+        ),
       );
-    // Ignores the abort signal, like a response already in flight.
-    globalThis.fetch = (url) =>
-      new Promise((resolve) => {
-        release[String(url).split("scope=")[1]] = () =>
-          resolve(page(`mail:${String(url).split("scope=")[1]}`));
-      });
-    try {
-      const s = new state.MiniState();
-      const first = s.openInbox();
-      s.selectInboxScope("crew");
-      release.crew();
-      release.mine();
-      await first;
-      await new Promise((r) => setTimeout(r, 0));
-      assert.deepEqual(
-        s.inbox?.items.map((i) => i.key),
-        ["mail:crew"],
-      );
-    } finally {
-      globalThis.sessionStorage?.removeItem("mini.inbox_scope");
-    }
+    const s = new state.MiniState();
+    const first = s.openInbox();
+    s.selectInboxScope("crew");
+    s.selectInboxScope("mine");
+    const ask = {
+      key: "same",
+      origin: "internal",
+      kind: "ask",
+      bead: "b",
+      card_id: "old",
+    };
+    pending[2]([{ key: "same", kind: "mail", origin: "internal" }]);
+    await new Promise((r) => setTimeout(r, 0));
+    s.selectInboxItem("same");
+    pending[1]([ask]);
+    pending[0]([ask]);
+    await first;
+    assert.equal(s.inboxSelectedItem?.kind, "mail");
+    globalThis.sessionStorage?.removeItem("mini.inbox_scope");
   });
 
   test("403 clears inbox, disables actions and stops retries until relaunch", async () => {
@@ -1264,6 +1252,10 @@ describe("mini back stack and toasts", () => {
     assert.match(
       html,
       /inbox_topic_mapped_as\{"user":"artist"\}[\s\S]*<button[^>]*class="quote[^"]*"[^>]*inbox_topic_jump\{&quot;seq&quot;:&quot;21&quot;\}[\s\S]*inbox_hidden_content[\s\S]*crop ok/,
+    );
+    assert.match(
+      html,
+      /inbox_topic_jump[\s\S]*inbox_origin_external[\s\S]*inbox_untrusted_peer[\s\S]*inbox_hidden_content/,
     );
     assert.equal((html.match(/<button[^>]*class="quote/g) ?? []).length, 1);
     assert.match(html, /inbox_topic_reply_unavailable[\s\S]*check again/);

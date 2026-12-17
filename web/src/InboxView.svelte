@@ -110,19 +110,22 @@
   });
 
   $effect(() => {
-    if ((!selectedItem || wide) && feedEl) {
+    if ((!selectedKey || wide) && feedEl) {
       const targetScroll = scrollTop;
-      const targetFocus = !selectedItem ? focusKey : "";
+      const targetFocus = !selectedKey ? focusKey : "";
       void tick().then(() => {
-        if (feedEl && targetScroll > 0) feedEl.scrollTop = targetScroll;
+        if (feedEl) feedEl.scrollTop = targetScroll;
         if (targetFocus && feedEl) {
           const buttons = feedEl.querySelectorAll<HTMLButtonElement>("button[data-inbox-key]");
           for (const btn of buttons) {
             if (btn.dataset.inboxKey === targetFocus) {
               btn.focus({ preventScroll: true });
-              break;
+              btn.scrollIntoView({ block: "nearest" });
+              onFocusRestored();
+              return;
             }
           }
+          feedEl.focus({ preventScroll: true });
           onFocusRestored();
         }
       });
@@ -182,12 +185,11 @@
     }
     return { text: tr("mini.inbox_sources_accepted_bar"), fault: false };
   });
-  const blockingAsks = $derived(
-    filtered.filter((it) => it.kind === "ask" && !it.default_at),
-  );
-  const recentItems = $derived(
-    filtered.filter((it) => !(it.kind === "ask" && !it.default_at)),
-  );
+  function blocking(it: InboxItem) {
+    return it.kind === "ask" && !isExternalInboxItem(it) && !it.default_at;
+  }
+  const blockingAsks = $derived(filtered.filter(blocking));
+  const recentItems = $derived(filtered.filter((it) => !blocking(it)));
 
   function kindLabel(kind: string): string {
     switch (kind) {
@@ -222,6 +224,7 @@
 
   function rowSnippet(it: InboxItem): string {
     if (it.kind === "ask" || it.kind === "mention" || it.kind === "note") {
+      if (it.title && it.excerpt && it.title !== it.excerpt) return `${it.title} · ${it.excerpt}`;
       return it.title || it.excerpt || (it.hidden ? tr("mini.inbox_hidden_content") : it.bead || "");
     }
     if (it.kind === "hook") {
@@ -282,10 +285,10 @@
             : "mini.inbox_topic_count",
           { count: topic.messages.length },
         )
-      : count > 1
+      : count > 0
         ? tr("mini.inbox_deliveries_count", { count })
         : "";
-    return [timeClock(it.at, lang), kindLabel(it.kind), provenance, countPart]
+    return [timeClock(it.at, lang), provenance, countPart]
       .filter(Boolean)
       .join(" · ");
   }
@@ -298,7 +301,7 @@
 
 <main class="inbox-shell" in:fade={{ duration: fadeDuration }}>
   {#if showSide}
-    <section class="inbox-side" aria-label={tr("mini.inbox_title")}>
+    <section class="inbox-side reader-pane" aria-label={tr("mini.inbox_title")}>
       <header class="inbox-head">
         <div class="head-title">
           <h1 id="view-title">{tr("mini.inbox_title")}</h1>
@@ -306,6 +309,19 @@
             <div class="head-sub" aria-live="polite" role="status">{updatedLabel}</div>
           {/if}
         </div>
+        {#if !expired}
+          <fieldset class="filters scopes" aria-label={tr("mini.inbox_scope")}>
+            {#each scopes as id (id)}
+              <button
+                type="button"
+                aria-pressed={inboxScope === id}
+                onclick={() => selectScope(id)}
+              >
+                <span>{tr(`mini.inbox_scope_${id}`)}</span>
+              </button>
+            {/each}
+          </fieldset>
+        {/if}
         {#if !wide && !expired}
           <div class="head-tools">
             <button
@@ -334,18 +350,6 @@
           <p>{tr("mini.inbox_expired_hint")}</p>
         </div>
       {:else}
-        <fieldset class="filters scopes" aria-label={tr("mini.inbox_scope")}>
-          {#each scopes as id (id)}
-            <button
-              type="button"
-              aria-pressed={inboxScope === id}
-              onclick={() => selectScope(id)}
-            >
-              <span>{tr(`mini.inbox_scope_${id}`)}</span>
-            </button>
-          {/each}
-        </fieldset>
-
         <fieldset class="filters" aria-label={tr("mini.inbox_title")}>
           {#each filters as id (id)}
             <button
@@ -360,16 +364,16 @@
         </fieldset>
 
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions (delegated row navigation) -->
-        <section class="feed" bind:this={feedEl} aria-label={tr("mini.inbox_title")} onkeydown={listKeys}>
-          {#if inbox?.unavailable?.length}
-            <div class="partial-alert" role="status">
+        <section class="feed" tabindex="-1" bind:this={feedEl} aria-label={tr("mini.inbox_title")} onkeydown={listKeys}>
+          {#if inbox?.items.length && inbox.unavailable.length}
+            <div class="partial-alert reader-notice" role="status">
               <span>{tr("mini.inbox_partial_banner", { sections: sectionNames(inbox.unavailable) })}</span>
-              <button type="button" class="partial-retry" onclick={onRefresh}>{tr("mini.retry")}</button>
+              <button type="button" class="partial-retry ctl" onclick={onRefresh}>{tr("mini.retry")}</button>
             </div>
           {/if}
 
           {#if inbox?.limited?.length}
-            <div class="limited-note" role="status">
+            <div class="limited-note reader-notice" role="status">
               {tr("mini.inbox_limited_banner", { sections: sectionNames(inbox.limited) })}
             </div>
           {/if}
@@ -383,7 +387,7 @@
               </svg>
               <h2>{tr("mini.inbox_unavailable_title")}</h2>
               <p>{tr("mini.inbox_unavailable_hint")}</p>
-              <button type="button" class="retry-btn" onclick={onRefresh}>{tr("mini.retry")}</button>
+              <button type="button" class="retry-btn ctl" onclick={onRefresh}>{tr("mini.retry")}</button>
             </div>
           {:else if inbox && inbox.items.length === 0 && inbox.unavailable.length > 0}
             <div class="empty-state" role="status">
@@ -392,7 +396,7 @@
               </svg>
               <h2>{tr("mini.inbox_unavailable_title")}</h2>
               <p>{tr("mini.inbox_partial_banner", { sections: sectionNames(inbox.unavailable) })}</p>
-              <button type="button" class="retry-btn" onclick={onRefresh}>{tr("mini.retry")}</button>
+              <button type="button" class="retry-btn ctl" onclick={onRefresh}>{tr("mini.retry")}</button>
             </div>
           {:else if filtered.length === 0}
             <div class="empty-state" role="status">
@@ -402,175 +406,83 @@
               <h2>{tr("mini.inbox_empty_title")}</h2>
               <p>{tr("mini.inbox_empty_hint")}</p>
               {#if filter !== "all"}
-                <button type="button" class="retry-btn" onclick={() => selectFilter("all")}>
+                <button type="button" class="retry-btn ctl" onclick={() => selectFilter("all")}>
                   {tr("mini.inbox_filter_all")}
                 </button>
               {:else}
-                <button type="button" class="retry-btn" onclick={onRefresh}>
+                <button type="button" class="retry-btn ctl" onclick={onRefresh}>
                   {tr("mini.refresh")}
                 </button>
               {/if}
             </div>
           {:else}
-            {#if blockingAsks.length > 0}
-              <h2 class="section-label wait">
-                <i class="wait-dot" aria-hidden="true"></i>
-                {tr("mini.inbox_needs_answer")}
-              </h2>
-              {#each blockingAsks as it (it.key)}
-                <button
-                  type="button"
-                  class="entry pinned"
-                  class:selected={selectedKey === it.key}
-                  data-row
-                  data-inbox-key={it.key}
-                  aria-current={selectedKey === it.key ? "true" : undefined}
-                  onclick={() => pick(it.key)}
-                >
-                  <span class="stamp ask" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h10a5 5 0 0 1 5 5v6a5 5 0 0 1-5 5H9l-5 3v-4a5 5 0 0 1-2-4V8a5 5 0 0 1 5-5Z" /><path d="M9.6 9a2.5 2.5 0 1 1 4 1.7c-1 .6-1.6 1-1.6 2M12 15.5v.1" /></svg>
-                  </span>
-                  <span class="grow">
-                    <span class="id-row">
-                      <bdi class="name">{displayName(it)}</bdi>
-                      <span class="tag ask">{tr("mini.inbox_kind_ask")}</span>
-                      <time>{ageLabel(it.at, now)}</time>
+            {#each [blockingAsks, recentItems] as group, i}
+              {#if group.length}
+                <h2 class:wait={i === 0}>{tr(i === 0 ? "mini.inbox_needs_answer" : "mini.inbox_recent")}</h2>
+                {#each group as it (it.key)}
+                  {@const topic = inboxTopicOf(it)}
+                  {@const external = isExternalInboxItem(it)}
+                  {@const mapped = topic ? topicTrust(topic)?.as : it.as}
+                  {@const countdown = it.kind === "ask" && it.default_at ? defaultCountdown(it.default_at, now, lang) : ""}
+                  <button type="button" class="entry" class:pinned={i === 0}
+                    data-row data-inbox-key={it.key}
+                    aria-current={selectedKey === it.key ? "true" : undefined}
+                    onclick={() => pick(it.key)}>
+                    <span class="origin">
+                      <span>{tr(external ? "mini.inbox_origin_external" : "mini.inbox_origin_internal")} · {kindLabel(it.kind)}</span>
+                      <time datetime={it.at}>{ageLabel(it.at, now)}</time>
                     </span>
-                    <span class="snippet"><bdi>{rowSnippet(it)}</bdi></span>
-                    <span class="meta"><bdi>{detailMeta(it)}</bdi></span>
-                  </span>
-                </button>
-              {/each}
-            {/if}
-
-            {#if recentItems.length > 0}
-              <h2 class="section-label">
-                <span>{tr("mini.inbox_recent")}</span>
-                <span class="line" aria-hidden="true"></span>
-              </h2>
-              {#each recentItems as it (it.key)}
-                {@const external = isExternalInboxItem(it)}
-                {@const isPeer = it.kind === "peer" || (external && it.kind !== "hook")}
-                {@const isHook = it.kind === "hook"}
-                {@const countdown = it.kind === "ask" && it.default_at ? defaultCountdown(it.default_at, now, lang) : ""}
-                {@const topic = inboxTopicOf(it)}
-                {@const trust = topic ? topicTrust(topic) : { as: it.as }}
-                <button
-                  type="button"
-                  class="entry"
-                  class:selected={selectedKey === it.key}
-                  data-row
-                  data-inbox-key={it.key}
-                  aria-current={selectedKey === it.key ? "true" : undefined}
-                  onclick={() => pick(it.key)}
-                >
-                  <span class="stamp" class:peer={isPeer} class:hook={isHook} aria-hidden="true">
-                    {#if it.kind === "ask"}
-                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h10a5 5 0 0 1 5 5v6a5 5 0 0 1-5 5H9l-5 3v-4a5 5 0 0 1-2-4V8a5 5 0 0 1 5-5Z" /><path d="M9.6 9a2.5 2.5 0 1 1 4 1.7c-1 .6-1.6 1-1.6 2M12 15.5v.1" /></svg>
-                    {:else if isPeer}
-                      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.6" /><ellipse cx="12" cy="12" rx="4.5" ry="9.6" /><path d="M2.4 12h19.2M4 6.7q8 3 16 0M4 17.3q8-3 16 0" /></svg>
-                    {:else if isHook}
-                      {#if it.source === "gh-webhook"}
-                        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.2" /><path d="m8.6 12.2 2.3 2.3 4.6-4.8" /></svg>
-                      {:else if it.source === "homelab-alerts"}
-                        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6.5" rx="2" /><rect x="3" y="13.5" width="18" height="6.5" rx="2" /><path d="M7 7.25h.01M7 16.75h.01M11 7.25h6M11 16.75h6" /></svg>
-                      {:else}
-                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18V7a4 4 0 0 1 4-4h4m-4 10a4 4 0 0 1 4-4h3m-7 4a4 4 0 0 1-4 4" /><circle cx="17" cy="3.5" r="2.3" /><circle cx="19" cy="9" r="2.3" /><circle cx="6" cy="20" r="2.3" /></svg>
-                      {/if}
-                    {:else if it.kind === "mention"}
-                      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4.5 8.3" /></svg>
-                    {:else if it.kind === "timer"}
-                      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13.4" r="8.2" /><path d="M10 2h4m-2 3V2m6 5 2-2m-8 4v5l3 2" /></svg>
-                    {:else if it.kind === "note"}
-                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10a7 7 0 0 1 14 0v4l2 3H3l2-3ZM9 20q3 3 6 0" /></svg>
-                    {:else}
-                      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5" /><path d="m4 7 8 6 8-6" /></svg>
+                    {#if external && it.kind !== "hook"}
+                      <span class="trust"><bdi>{mapped ? tr("mini.inbox_topic_mapped_as", { user: mapped }) : tr("mini.inbox_untrusted_peer")}</bdi></span>
                     {/if}
-                  </span>
-                  <span class="grow">
-                    <span class="id-row">
+                    <strong>
                       {#if topic}
-                        <span class="name pair">
-                          <bdi class="pair-part">{topic.a}</bdi>
-                          <svg class="pair-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8 3 12l4 4M17 8l4 4-4 4M3 12h18" /></svg>
-                          <bdi class="pair-part">{topic.b}</bdi>
-                        </span>
+                        <bdi>{topic.a}</bdi> ↔ <bdi>{topic.b}</bdi>
                       {:else}
-                        <bdi class="name">{displayName(it)}</bdi>
+                        <bdi>{displayName(it)}</bdi>
                       {/if}
-                      {#if external}
-                        <span class="tag" class:peer={isPeer}>
-                          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13" /></svg>
-                          {tr("mini.inbox_origin_external")}
-                        </span>
-                      {:else if it.kind === "ask" && it.default_at}
-                        <span class="tag quiet">{countdown || tr("mini.will_default")}</span>
-                      {:else if it.kind === "reply" || it.reply_to}
-                        <span class="tag">{tr("mini.inbox_kind_reply")}</span>
-                      {/if}
-                      <time>{ageLabel(it.at, now)}</time>
-                    </span>
-
-                    {#if isPeer && trust}
-                      <span class="trust">
-                        {#if trust.as}
-                          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.6" /><ellipse cx="12" cy="12" rx="4.5" ry="9.6" /><path d="M2.4 12h19.2M4 6.7q8 3 16 0M4 17.3q8-3 16 0" /></svg>
-                          <bdi>{topic ? tr("mini.inbox_topic_mapped_as", { user: trust.as }) : tr("mini.inbox_as_user", { user: trust.as })}</bdi>
-                        {:else}
-                          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 8 3v6c0 5-3.5 8-8 11-4.5-3-8-6-8-11V5ZM12 7v5m0 3v.1" /></svg>
-                          <span>{tr("mini.inbox_untrusted_peer")}</span>
-                        {/if}
-                      </span>
-                    {/if}
-
-                    {#if rowSnippet(it)}
-                      <span class="snippet">
-                        {#if topic && it.sender}<b class="by"><bdi>{it.sender}</bdi></b>{" · "}{/if}<bdi>{rowSnippet(it)}</bdi>
-                      </span>
-                    {/if}
-
-                    {#if it.answered_preview}
-                      <span class="quote">
-                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 5-7 7 7 7m-7-7h10a8 8 0 0 1 8 8" /></svg>
-                        <bdi>{it.answered_preview}</bdi>
-                      </span>
-                    {/if}
-
+                    </strong>
                     <span class="meta"><bdi>{detailMeta(it)}</bdi></span>
-                  </span>
-                </button>
-              {/each}
-            {/if}
+                    {#if countdown}<span class="meta">{tr("mini.inbox_default_in", { countdown })}</span>{/if}
+                    <span class="snippet">
+                      {#if topic && it.sender}<bdi>{it.sender}</bdi>{" · "}{/if}<bdi>{rowSnippet(it)}</bdi>
+                    </span>
+                    {#if it.answered_preview}
+                      <span class="snippet">{tr("mini.inbox_in_reply_to")} · <bdi>{it.answered_preview}</bdi></span>
+                    {/if}
+                  </button>
+                {/each}
+              {/if}
+            {/each}
           {/if}
         </section>
 
-        <button
-          type="button"
-          class="sources-bar"
-          bind:this={sourcesBtnEl}
-          aria-haspopup="dialog"
-          aria-expanded={sourcesOpen}
-          onclick={() => {
-            if (feedEl) onScrollChange(feedEl.scrollTop);
-            openSources();
-          }}
-        >
-          <span class="sources-label">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M3 12h4l2.5-6 4 12 2.5-6H21" />
-            </svg>
-            <span>{tr("mini.inbox_sources_title")}</span>
-          </span>
-          <span class="sources-status" class:fault={sourceBarStatus.fault}>
-            {#if sourceBarStatus.fault}
-              <i class="fault-dot" aria-hidden="true"></i>
-            {/if}
-            <span>{sourceBarStatus.text}</span>
-            <svg class="chev" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="m9 6 6 6-6 6" />
-            </svg>
-          </span>
-        </button>
+        {#if inboxScope === "mine" && inbox}
+          <button
+            type="button"
+            class="sources-bar"
+            bind:this={sourcesBtnEl}
+            aria-haspopup="dialog"
+            aria-expanded={sourcesOpen}
+            onclick={() => {
+              if (feedEl) onScrollChange(feedEl.scrollTop);
+              openSources();
+            }}
+          >
+            <span class="sources-label">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M3 12h4l2.5-6 4 12 2.5-6H21" />
+              </svg>
+              <span>{tr("mini.inbox_sources_title")}</span>
+            </span>
+            <span class="sources-status" class:fault={sourceBarStatus.fault}>
+              <span>{sourceBarStatus.text}</span>
+              <svg class="chev" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="m9 6 6 6-6 6" />
+              </svg>
+            </span>
+          </button>
+        {/if}
       {/if}
     </section>
   {/if}
@@ -582,7 +494,7 @@
       {wide}
       {now}
       {lang}
-      stale={stale || askStale}
+      stale={stale || askStale || !!inbox?.unavailable.includes("asks")}
       {expired}
       {openingAsk}
       {openingCardID}
@@ -604,137 +516,95 @@
 </main>
 
 <style>
-  .inbox-shell {
+  .inbox-shell, .inbox-side {
     display: flex;
     flex: 1;
-    min-width: 0;
     min-height: 0;
-    background: var(--bg);
+    min-width: 0;
   }
 
   .inbox-side {
-    display: flex;
-    flex: 1;
     flex-direction: column;
-    min-width: 0;
-    min-height: 0;
-    background: var(--bg);
+    container-type: inline-size;
+    overflow: hidden;
   }
 
   .inbox-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
-    padding: calc(var(--sa-t) + 8px) 16px 8px 16px;
-    min-height: 60px;
-    border-bottom: 1px solid var(--border-dim);
-    flex-shrink: 0;
+    padding: calc(var(--sa-t) + 12px) 12px 8px 16px;
   }
 
-  .head-title {
-    flex: 1;
-    min-width: 0;
-  }
+  .head-title { flex: 1 0 8.5rem; }
+  h1 { margin: 0; font-size: 1.625rem; line-height: 1.2; letter-spacing: -.025em; }
+  .head-sub { font-size: .875rem; color: var(--secondary); }
 
-  .head-title h1 {
-    margin: 0;
-    font-size: 20px;
-    font-weight: 700;
-    letter-spacing: -0.025em;
-    line-height: 1.2;
-  }
-
-  .head-sub {
-    margin-top: 2px;
-    font-size: .875rem;
-    color: var(--muted);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .head-tools {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    flex-shrink: 0;
-  }
-
-  .icon-btn {
-    width: 44px;
-    height: 44px;
-    display: grid;
-    place-items: center;
+  :where(button:not(.ctl)) {
     border: 0;
-    border-radius: 11px;
     background: transparent;
-    color: var(--text-2);
+    font: inherit;
+    color: inherit;
     cursor: pointer;
-    flex-shrink: 0;
   }
 
-  .icon-btn svg {
-    width: 21px;
-    height: 21px;
+  .icon-btn { display: grid; place-items: center; color: var(--secondary); }
+  svg {
+    width: 20px;
+    height: 20px;
+    flex: none;
     stroke: currentColor;
-    stroke-width: 1.85;
+    stroke-width: 1.8;
     fill: none;
     stroke-linecap: round;
     stroke-linejoin: round;
   }
 
-  @keyframes spin {
-    to { transform: rotate(360deg); }
-  }
-
-  .icon-btn.spinning .spin-glyph {
-    animation: spin 0.8s linear infinite;
-  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .spinning svg { animation: spin .8s linear infinite; }
 
   .filters {
     display: flex;
-    align-items: center;
-    gap: 2px;
-    padding: 3px;
-    margin: 10px 12px 0;
+    flex: none;
+    min-width: 0;
+    margin: 0;
+    padding: 0 8px;
     border: 0;
-    border-radius: 12px;
-    background: var(--surface);
-    flex-shrink: 0;
+    border-bottom: 1px solid var(--border);
   }
 
   .filters button {
-    flex: 1;
-    min-width: 44px;
-    min-height: 44px;
-    display: inline-flex;
+    flex: 1 1 auto;
+    display: flex;
     align-items: center;
     justify-content: center;
-    gap: 5px;
-    padding: 5px 6px;
-    border: 0;
-    border-radius: 9px;
-    background: transparent;
-    color: var(--muted);
-    font: 560 13px var(--sans);
-    white-space: nowrap;
-    cursor: pointer;
-  }
-
-  .filters:not(.scopes) button:first-child {
-    flex: 0.72;
+    flex-wrap: wrap;
+    gap: 2px 5px;
+    padding: 6px 4px;
+    font: 600 .9375rem/1.35 var(--sans);
+    color: var(--secondary);
   }
 
   .filters button[aria-pressed="true"] {
-    background: var(--text);
-    color: var(--bg);
-    font-weight: 650;
+    color: var(--accent);
+    box-shadow: inset 0 -3px var(--accent);
   }
 
-  .filters .num {
-    font-size: 11px;
-    font-variant-numeric: tabular-nums;
-    opacity: 0.88;
+  .num { font-size: .875rem; font-variant-numeric: tabular-nums; }
+  .scopes {
+    padding: 3px;
+    border: 0;
+    border-radius: 12px;
+    background: var(--inset);
+    max-width: 100%;
+  }
+
+  .scopes button { padding-inline: 7px; }
+  .scopes button[aria-pressed="true"] {
+    background: var(--paper);
+    border-radius: 9px;
+    box-shadow: 0 1px 3px var(--border);
   }
 
   .feed {
@@ -742,515 +612,72 @@
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: 0 10px 14px;
+    padding-bottom: 12px;
+  }
+
+  .feed h2 { font-size: 1rem; margin: 16px 16px 0; }
+  .entry {
+    width: 100%;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3px;
+    padding: 12px 16px 14px;
+    text-align: start;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .entry:hover { background: var(--inset); }
+  .entry[aria-current] { background: var(--selected); box-shadow: inset 4px 0 var(--accent); }
+  .origin, .trust, .meta {
+    color: var(--secondary);
+    font-size: .9375rem;
+    line-height: 1.4;
+  }
+
+  .origin { display: flex; justify-content: space-between; gap: 8px; font-weight: 600; }
+  time { flex: none; font-weight: 450; font-variant-numeric: tabular-nums; }
+  .trust { color: var(--wait-text); font-weight: 600; }
+  strong { font-size: 1.125rem; line-height: 1.35; }
+  .snippet {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
   }
 
   .sources-bar {
-    width: 100%;
-    min-height: 50px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
-    padding: 8px 16px;
-    border: 0;
-    border-top: 1px solid var(--border);
-    background: var(--bg);
-    color: var(--text);
-    font: 620 14px var(--sans);
-    cursor: pointer;
-    flex-shrink: 0;
-  }
-
-  .sources-label {
-    display: inline-flex;
-    align-items: center;
-    gap: 9px;
-    min-width: 0;
-    white-space: nowrap;
-  }
-
-  .sources-label svg {
-    width: 18px;
-    height: 18px;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    fill: none;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    flex-shrink: 0;
-  }
-
-  .sources-status {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 13px;
-    font-weight: 560;
-    color: var(--muted);
-    min-width: 0;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .sources-status.fault {
-    color: var(--fault-text);
-  }
-
-  .fault-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--fault);
-    display: inline-block;
-    flex-shrink: 0;
-  }
-
-  .sources-status .chev {
-    width: 16px;
-    height: 16px;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    fill: none;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    flex-shrink: 0;
-    color: var(--muted);
-  }
-
-  .partial-alert {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    margin: 12px 2px 4px;
-    padding: 10px 12px;
-    border-radius: 11px;
-    background: var(--wait-tint);
-    border: 1px solid var(--wait-border);
-    color: var(--wait-text);
-    font-size: 12.5px;
-    line-height: 1.4;
-  }
-
-  .partial-retry {
-    min-height: 44px;
-    padding: 0 12px;
-    border: 1px solid var(--wait-border);
-    border-radius: 9px;
-    background: var(--bg);
-    color: var(--text);
-    font: 620 12.5px var(--sans);
-    cursor: pointer;
-    flex-shrink: 0;
-  }
-
-  .limited-note {
-    margin: 10px 2px 2px;
-    padding: 8px 11px;
-    border-radius: 9px;
-    background: var(--surface);
-    border: 1px solid var(--border-dim);
-    color: var(--muted);
-    font-size: 12px;
-    line-height: 1.4;
-  }
-
-  .section-label {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin: 16px 6px 6px;
-    font-size: 12.5px;
-    font-weight: 630;
-    color: var(--muted);
-  }
-
-  .section-label.wait {
-    color: var(--wait-text);
-    margin: 14px 6px 8px;
-  }
-
-  .section-label .line {
-    flex: 1;
-    height: 1px;
-    background: var(--border-dim);
-  }
-
-  .wait-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--wait);
-    display: inline-block;
-    flex-shrink: 0;
-  }
-
-  .entry {
-    width: 100%;
-    min-height: 44px;
-    text-align: left;
-    display: flex;
-    align-items: flex-start;
-    gap: 11px;
-    padding: 12px 7px;
-    border: 0;
-    border-radius: 12px;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    position: relative;
-    cursor: pointer;
-  }
-
-  .entry + .entry::before {
-    content: "";
-    position: absolute;
-    top: 0;
-    left: 56px;
-    right: 6px;
-    height: 1px;
-    background: var(--border-dim);
-  }
-
-  .entry.selected {
-    background: var(--surface-active);
-  }
-
-  .entry.selected::before,
-  .entry.selected + .entry::before {
-    display: none;
-  }
-
-  .entry.pinned {
-    background: var(--wait-tint);
-    border: 1px solid var(--wait-border);
-    padding: 12px 10px;
-    align-items: center;
-    margin: 0 2px 6px;
-    width: calc(100% - 4px);
-  }
-
-  .entry.pinned + .entry.pinned::before {
-    display: none;
-  }
-
-  .entry.pinned.selected {
-    box-shadow: inset 0 0 0 1px var(--wait);
-  }
-
-  .stamp {
-    width: 38px;
-    height: 38px;
-    border-radius: 50%;
-    background: var(--surface-2);
-    color: var(--text-2);
-    display: grid;
-    place-items: center;
-    flex-shrink: 0;
-    margin-top: 1px;
-  }
-
-  .stamp svg {
-    width: 20px;
-    height: 20px;
-    stroke: currentColor;
-    stroke-width: 1.8;
-    fill: none;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-
-  .stamp.peer,
-  .stamp.hook {
-    border-radius: 11px;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    color: var(--text);
-  }
-
-  .stamp.ask {
-    border-radius: 11px;
-    background: var(--wait-surface);
-    color: var(--wait-text);
-  }
-
-  .grow {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .id-row {
-    display: flex;
-    align-items: center;
     flex-wrap: wrap;
-    gap: 5px 6px;
-    min-width: 0;
+    flex: none;
+    gap: 4px 10px;
+    padding: 12px 16px;
+    border-top: 1px solid var(--border);
+    font-weight: 600;
+    text-align: start;
   }
 
-  .name {
-    font-size: 15px;
-    font-weight: 660;
-    line-height: 1.35;
-    color: var(--text);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    max-width: 100%;
-    unicode-bidi: isolate;
+  .sources-label, .sources-status { display: flex; align-items: center; gap: 6px; }
+  .sources-status { color: var(--secondary); font-size: .9375rem; margin-left: auto; }
+  .fault { color: var(--fault-text); }
+  .limited-note { border-left-color: var(--accent); }
+  .empty-state, .empty-card { text-align: center; padding: 32px 16px; color: var(--secondary); }
+  .empty-state h2 { color: var(--main); font-size: 1.25rem; }
+  .empty-state svg { width: 36px; height: 36px; }
+
+  @container (max-width: 23.5rem) {
+    .scopes { order: 1; flex-basis: 100%; }
   }
 
-  .name.pair {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    min-width: 0;
-  }
+  .feed:focus-visible, .entry:focus-visible, .sources-bar:focus-visible { outline-offset: -3px; }
 
-  .pair-part {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    min-width: 0;
-  }
-
-  .pair-arrow {
-    width: 16px;
-    height: 16px;
-    flex-shrink: 0;
-    stroke: var(--muted);
-    stroke-width: 1.8;
-    fill: none;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-
-  .by {
-    font-weight: 620;
-    color: var(--text);
-  }
-
-  .id-row time {
-    margin-left: auto;
-    font-size: 11.5px;
-    color: var(--muted);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-
-  .tag {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    font-size: 11px;
-    line-height: 1.48;
-    font-weight: 580;
-    padding: 0 5px;
-    border-radius: 5px;
-    border: 1px solid var(--border-strong);
-    color: var(--muted);
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-
-  .tag svg {
-    width: 11px;
-    height: 11px;
-    stroke: currentColor;
-    stroke-width: 2;
-    fill: none;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-
-  .tag.peer {
-    background: var(--surface);
-    color: var(--text-2);
-  }
-
-  .tag.ask {
-    background: var(--wait-surface);
-    border-color: transparent;
-    color: var(--wait-text);
-  }
-
-  .tag.quiet {
-    border-style: dashed;
-    background: var(--surface-2);
-    color: var(--text-2);
-  }
-
-  .trust {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    margin-top: 3px;
-    font-size: 12px;
-    font-weight: 560;
-    color: var(--muted);
-    overflow-wrap: anywhere;
-  }
-
-  .trust svg {
-    width: 14px;
-    height: 14px;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    fill: none;
-    flex-shrink: 0;
-  }
-
-  .snippet {
-    display: block;
-    margin-top: 3px;
-    color: var(--text-2);
-    font-size: 14px;
-    line-height: 1.4;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .quote {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    margin-top: 4px;
-    font-size: 12px;
-    color: var(--muted);
-    min-width: 0;
-  }
-
-  .quote svg {
-    width: 14px;
-    height: 14px;
-    stroke: currentColor;
-    stroke-width: 1.8;
-    fill: none;
-    flex-shrink: 0;
-  }
-
-  .quote bdi {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    min-width: 0;
-  }
-
-  .meta {
-    display: block;
-    margin-top: 5px;
-    font: 11px/1.45 var(--mono);
-    color: var(--muted);
-    overflow-wrap: anywhere;
-  }
-
-  .empty-state {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    text-align: center;
-    color: var(--muted);
-    min-height: 280px;
-    margin: 0 auto;
-    padding: 28px 18px;
-    max-width: 320px;
-  }
-
-  .empty-state svg {
-    width: 32px;
-    height: 32px;
-    stroke: currentColor;
-    stroke-width: 1.7;
-    fill: none;
-  }
-
-  .empty-state h2 {
-    margin: 0;
-    font-size: 17px;
-    color: var(--text);
-  }
-
-  .empty-state p {
-    margin: 0;
-    font-size: 13px;
-    line-height: 1.45;
-  }
-
-  .retry-btn {
-    margin-top: 6px;
-    min-height: 44px;
-    padding: 8px 18px;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background: var(--surface);
-    color: var(--text);
-    font: 600 13.5px var(--sans);
-    cursor: pointer;
-  }
+  .wait, .pinned .origin { color: var(--wait-text); }
 
   @media (min-width: 821px) {
-    .inbox-side {
-      flex: 0 0 clamp(360px, 39%, 468px);
-      border-right: 1px solid var(--border);
-    }
-
-    .inbox-head {
-      min-height: 70px;
-      padding: 8px 16px;
-    }
-
-    .filters {
-      margin: 14px 16px 0;
-    }
-
-    .feed {
-      padding-inline: 14px;
-    }
-  }
-
-  @media (max-width: 355px) {
-    .filters {
-      margin-inline: 8px;
-    }
-
-    .filters button {
-      font-size: 12px;
-      padding-inline: 4px;
-      gap: 3px;
-    }
-
-    .entry {
-      gap: 8px;
-      padding-inline: 5px;
-    }
-
-    .stamp {
-      width: 34px;
-      height: 34px;
-    }
-
-    .name {
-      font-size: 14px;
-    }
-
-    .sources-bar {
-      padding-inline: 10px;
-      font-size: 13px;
-      gap: 6px;
-    }
-
-    .sources-status {
-      font-size: 12px;
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .icon-btn.spinning .spin-glyph {
-      animation: none;
-    }
+    .inbox-shell { gap: 16px; padding: 16px 24px; }
+    .inbox-side:not(:only-child) { flex: 0 0 clamp(340px, 39%, 500px); }
+    .inbox-head { padding: 12px 16px; }
   }
 </style>

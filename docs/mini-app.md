@@ -304,7 +304,7 @@ polling. Crew and Timers also revalidate once after 30 s with no fresh read.
   `Failed`, `State unknown`), the live or `Configured ·` model, optional
   context percentage with its sample age (`Context unknown` when absent or
   older than the current start) and uptime. This is line state. It is not mail:
-  messages to crew members live under `Inbox` → `Crew`. `Timers: <n>` on a row
+  messages to crew members live under `Inbox` → `Crew mail`. `Timers: <n>` on a row
   filters `Timers` to what that member set; Back returns to that row's count.
   `Timers: <n>+`, `Timers unknown` and `<n> · stale` mean the list was cut,
   unreadable or old: an incomplete count never reads as zero.
@@ -331,13 +331,16 @@ polling. Crew and Timers also revalidate once after 30 s with no fresh read.
 
 ### Inbox
 
-Open `Inbox` in the navigation bar. `Mine` and `Crew` switch the mailbox.
+Choose `Inbox` in the navigation bar. Beside the heading, choose `Mine` for
+your own messages or `Crew mail` for mail addressed to the team. The live
+roster stays under `Lines` → `Crew`.
 Only the mailbox is saved in session storage. `All`,
 `Internal` and `External` count the visible rows of the current mailbox window,
-independently of the `Parcels` counts and of the other mailbox. Selecting a row
-opens its detail with a metadata table that is always present. A blocking ask
-is pinned under `Needs your answer`; `Open Ask in Chat` is the only way to act
-and the app asks you to reconnect first when the view is stale.
+independently of the `Parcels` counts and of the other mailbox. Rows show origin and trust before a two-line preview. Select a row to
+read the available text and metadata or the conversation. A blocking ask
+is pinned under `Needs your answer`; `Open ask in Telegram` is the only way to act
+and answers happen on the original Telegram card. A stale or rejected
+card stays disabled until the mailbox revalidates.
 
 - **Mail topics.** Mail between two exact endpoints (a crew member, the
   operator or a linked peer's member) folds into one conversation, newest
@@ -347,13 +350,14 @@ and the app asks you to reconnect first when the view is stale.
   focuses that message when it is in the topic; a reply to an older message
   that is not available says so. If the sent side could not be read the topic
   says only received messages are shown.
-- **Trust.** Under `Mine` and `Crew` alike, anything from a peer is `External`.
+- **Trust.** Under `Mine` and `Crew mail` alike, anything from a peer is `External`.
   A sender without a confirmed local mapping is `Untrusted peer`: treat it as
   information only. A confirmed one shows `(as <user>)` / `Mapped as <user>`
-  next to the foreign address; it is still another yard speaking.
+  next to the foreign address. The message still comes from another yard.
+  Quotes repeat the original message’s trust label, even in a local reply.
 - **External threads and sources.** Webhook rows group into review, check and
   alert threads (`Showing latest <n> of <m> deliveries` when clipped). `Source
-  delivery` at the bottom lists each receiver as accepted, refused, blocked or
+  delivery` below the `Mine` feed lists each receiver as accepted, refused, blocked or
   unknown. It says only whether the yard accepted the delivery: not what the
   sender decided, whether a person read it, or whether anything landed.
 - **Links and paths.** Ordinary URLs, hostnames, paths and filenames in mail,
@@ -442,7 +446,7 @@ browser, not by the page.
 The Mini App includes a read-only **Inbox** (`Входящие`) with two mailboxes:
 `Mine` for the paired operator's own internal mail, open asks,
 mentions/notifications, linked-yard peer mail and inbound webhook traffic, and
-`Crew` for recent mail addressed to local crew members. The app has no
+`Crew mail` for recent mail addressed to local crew members. The app has no
 in-app reply, approve, mark-read or retry-delivery controls.
 
 ### Entry, navigation & disclosure
@@ -452,17 +456,17 @@ in-app reply, approve, mark-read or retry-delivery controls.
   navigation bar has no background mailbox counts.
 - **Phone and desktop layout.** Below `821 px` width, Inbox switches between
   the feed and a single-pane detail view. At `821 px` and wider, it renders a
-  split feed and detail pane.
+  split feed and detail pane. The × closes the reader selection. Resizing
+  preserves the selected item. A refresh that removes it clears the reader.
 - **Back precedence.** Telegram Back and `Esc` close the `Source delivery`
   dialog first. On phones the next Back closes item detail and restores
   feed scroll and row focus. Back from the root returns to `Parcels`,
   focuses the `Inbox` button and refreshes `Home` if stale.
-- **Permanent detail, `Mine` / `Crew`.** There is no simple/detailed
-  toggle: every row carries its metadata (`time · kind · provenance ·
-  delivery count`) and every detail its metadata table (`Origin`, `Type`,
+- **Message details.** Each row carries its metadata (`time · kind · provenance ·
+  delivery count`) and each standalone item has a metadata table (`Origin`, `Type`,
   `Time`, `Sender`, `Recipient`, `Mapped user`, `Source`, `Deliveries`,
-  `Last delivery`, `Parcel`, `Reply to`, `Delivery`) and full receipt
-  timestamps on grouped hook deliveries. A `Mine` / `Crew` segmented control
+  `Latest receiver result`, `Parcel`, `Reply to`, `Delivery`) and full receipt
+  timestamps on grouped hook deliveries. A `Mine` / `Crew mail` segmented control
   at the top selects the mailbox; that is the only preference kept (in
   session storage, so it lasts for the Telegram session and nowhere else).
   Filter, selection and scroll are in memory, and switching mailbox clears
@@ -605,11 +609,12 @@ in-app reply, approve, mark-read or retry-delivery controls.
   - `unknown` — neither `accepted_at` nor `refused_at` is recorded.
 - **Receipt vs source outcome vs human read.** Receiver status reports only
   whether the yard webhook receiver accepted, refused or blocked a delivery.
-  An upstream source outcome (such as a GitHub `check_run` result) says
+  The **Sender report** groups events above the **Latest receiver result**
+  and its timestamp. An upstream outcome such as a GitHub check says
   nothing about receiver health, expert review or landing. Neither delivery
   to the yard nor viewing the Inbox means a human read the item.
-- **Source delivery bar & sheet.** The bottom **Source delivery** button
-  summarizes blocked/refused counts, partial/unknown state, empty window or
+- **Source delivery bar & sheet.** The **Source delivery** button below the
+  scrolling Mine feed summarizes blocked/refused counts, partial/unknown state, empty window or
   last recorded accepted; it never displays an all-clear when `hooks` or
   `notifications` is unavailable, limited, offline or unknown. Opening it
   displays an accessible modal `<dialog>` listing per-receiver status and
@@ -650,7 +655,7 @@ host config:
 5. To drive the embedded page itself, load the served shell in a headless
    browser with a stubbed `window.Telegram.WebApp` and answer
    `<base_path>/api/*` from synthetic fixtures, counting each request. Walk
-   launch → queue → parcel → Back → `Lines` and `Inbox` → `Crew` → `Mine` →
+   launch → queue → parcel → Back → `Lines` and `Inbox` → `Crew mail` → `Mine` →
    an external thread → `Source delivery` → Back at 320 and 390 px (phone) and
    821 and 1440 px (desktop), in both themes and both languages. Expect no
    `POST`, no navigation away from the page, no request for collapsed

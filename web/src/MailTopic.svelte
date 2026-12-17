@@ -42,6 +42,21 @@
   }
 </script>
 
+{#snippet attribution(m: InboxTopicMessage)}
+  {#if m.origin !== "internal"}
+    <span class="trust">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.6" /><ellipse cx="12" cy="12" rx="4.5" ry="9.6" /><path d="M2.4 12h19.2M4 6.7q8 3 16 0M4 17.3q8-3 16 0" /></svg>
+      <span>{tr("mini.inbox_origin_external")}</span>
+      <span aria-hidden="true">·</span>
+      {#if m.as}
+        <bdi>{tr("mini.inbox_topic_mapped_as", { user: m.as })}</bdi>
+      {:else}
+        <span>{tr("mini.inbox_untrusted_peer")}</span>
+      {/if}
+    </span>
+  {/if}
+{/snippet}
+
 <article class="topic" aria-label={tr("mini.inbox_topic_between", { a: topic.a, b: topic.b })}>
   <div class="kicker">
     {#if external}
@@ -97,18 +112,7 @@
           {/if}
           <time datetime={m.at}>{format(m.at, { hour: "2-digit", minute: "2-digit" })}</time>
         </div>
-        {#if m.origin === "external"}
-          <div class="trust">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.6" /><ellipse cx="12" cy="12" rx="4.5" ry="9.6" /><path d="M2.4 12h19.2M4 6.7q8 3 16 0M4 17.3q8-3 16 0" /></svg>
-            <span>{tr("mini.inbox_origin_external")}</span>
-            <span aria-hidden="true">·</span>
-            {#if m.as}
-              <bdi>{tr("mini.inbox_topic_mapped_as", { user: m.as })}</bdi>
-            {:else}
-              <span>{tr("mini.inbox_untrusted_peer")}</span>
-            {/if}
-          </div>
-        {/if}
+        {@render attribution(m)}
         {#if quoted}
           <button
             type="button"
@@ -120,6 +124,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6" /></svg>
               {tr("mini.inbox_topic_reply_to", { seq: quoted.seq })}
             </span>
+            {@render attribution(quoted)}
             {#if quoteText(quoted)}
               <span class="quote-text"><bdi>{quoteText(quoted)}</bdi></span>
             {/if}
@@ -146,10 +151,11 @@
   }
 
   .kicker {
+    flex-wrap: wrap;
     display: flex;
     align-items: center;
     gap: 8px;
-    font-size: 14px;
+    font-size: 0.9375rem;
     color: var(--muted);
   }
 
@@ -172,7 +178,7 @@
   }
 
   .tag {
-    font-size: 11px;
+    font-size: 0.9375rem;
     line-height: 1.5;
     font-weight: 600;
     padding: 0 6px;
@@ -191,7 +197,7 @@
     align-items: center;
     gap: 4px 10px;
     margin: 14px 0 0;
-    font-size: 22px;
+    font-size: 1.375rem;
     line-height: 1.28;
     font-weight: 680;
     letter-spacing: -0.02em;
@@ -215,7 +221,7 @@
     flex-wrap: wrap;
     gap: 4px 12px;
     margin-top: 6px;
-    font-size: 12.5px;
+    font-size: 0.9375rem;
     color: var(--muted);
   }
 
@@ -224,7 +230,7 @@
     padding: 9px 12px;
     border-radius: 8px;
     background: var(--surface-2);
-    font-size: 13px;
+    font-size: 0.9375rem;
     color: var(--text-2);
   }
 
@@ -241,7 +247,7 @@
     padding: 12px 14px;
     border-radius: 8px;
     border-left: 3px solid var(--border-strong);
-    background: var(--surface);
+    background: var(--inset);
     outline: none;
   }
 
@@ -250,7 +256,7 @@
     background: var(--selected);
   }
 
-  .msg:focus-visible {
+  .msg:focus {
     box-shadow: 0 0 0 2px var(--focus-ring);
   }
 
@@ -259,7 +265,7 @@
     align-items: baseline;
     flex-wrap: wrap;
     gap: 2px 7px;
-    font-size: 14px;
+    font-size: 0.9375rem;
     color: var(--text-2);
   }
 
@@ -286,7 +292,7 @@
 
   .head time {
     margin-left: auto;
-    font-size: 12.5px;
+    font-size: 0.9375rem;
     color: var(--muted);
     font-variant-numeric: tabular-nums;
   }
@@ -297,9 +303,9 @@
     flex-wrap: wrap;
     gap: 5px;
     margin-top: 5px;
-    font-size: 12.5px;
-    font-weight: 560;
-    color: var(--muted);
+    font-size: 0.9375rem;
+    font-weight: 600;
+    color: var(--wait-text);
   }
 
   .trust svg {
@@ -321,7 +327,7 @@
     background: var(--surface-2);
     color: var(--text-2);
     font: inherit;
-    font-size: 12.5px;
+    font-size: 0.9375rem;
     text-align: start;
     cursor: pointer;
   }
@@ -362,7 +368,7 @@
 
   .text {
     margin: 8px 0 0;
-    font-size: 15px;
+    font-size: 1.0rem;
     line-height: 1.55;
     color: var(--text);
     white-space: pre-wrap;

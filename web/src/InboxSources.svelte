@@ -74,11 +74,7 @@
   function statusLine(src: InboxHookSource): { text: string; fault: boolean } {
     const status = normalizeHookStatus(src.status);
     const label = tr(`mini.inbox_status_${status}`);
-    if (status === "blocked") {
-      const at = formatTime(src.refused_at);
-      return { text: at ? `${label} · ${at}` : label, fault: true };
-    }
-    if (status === "refused") {
+    if (status === "blocked" || status === "refused") {
       const at = formatTime(src.refused_at);
       return { text: at ? `${label} · ${at}` : label, fault: true };
     }
@@ -135,15 +131,15 @@
       </button>
     </div>
 
-    <p class="sheet-note">{tr("mini.inbox_sources_note")}</p>
-
-    {#if partial}
-      <div class="partial-note" role="status">
-        {tr("mini.inbox_sources_partial_note")}
-      </div>
-    {/if}
-
     <div class="sheet-body">
+      <p class="sheet-note">{tr("mini.inbox_sources_note")}</p>
+
+      {#if partial}
+        <div class="partial-note" role="status">
+          {tr("mini.inbox_sources_partial_note")}
+        </div>
+      {/if}
+
       {#if sources.length === 0}
         <p class="empty-note">{tr("mini.inbox_sources_empty")}</p>
       {:else}
@@ -210,7 +206,7 @@
     border: 0;
     color: inherit;
     background: rgba(0, 0, 0, 0.56);
-    padding: 16px 0 0;
+    padding: calc(16px + var(--sa-t)) var(--sa-r) 0 var(--sa-l);
   }
 
   .sheet-backdrop[open] {
@@ -240,7 +236,8 @@
     max-height: min(82dvh, 620px);
     display: flex;
     flex-direction: column;
-    background: var(--bg);
+    background: var(--paper);
+    overflow-wrap: anywhere;
     color: var(--text);
     border-top: 1px solid var(--border);
     border-radius: 18px 18px 0 0;
@@ -257,7 +254,7 @@
 
   .sheet-head h2 {
     margin: 0;
-    font-size: 19px;
+    font-size: 1.25rem;
     font-weight: 700;
     letter-spacing: -0.02em;
   }
@@ -287,7 +284,7 @@
 
   .sheet-note {
     margin: 6px 0 0;
-    font-size: 13px;
+    font-size: 0.9375rem;
     line-height: 1.48;
     color: var(--text-2);
   }
@@ -299,7 +296,7 @@
     background: var(--wait-tint);
     border: 1px solid var(--wait-border);
     color: var(--wait-text);
-    font-size: 12.5px;
+    font-size: 0.9375rem;
     line-height: 1.42;
   }
 
@@ -313,7 +310,7 @@
 
   .empty-note {
     margin: 18px 0;
-    font-size: 13.5px;
+    font-size: 0.9375rem;
     color: var(--muted);
     text-align: center;
   }
@@ -373,18 +370,18 @@
 
   .caption h3 {
     margin: 0;
-    font-size: 15px;
+    font-size: 1.0rem;
     font-weight: 650;
     color: var(--text);
     overflow-wrap: anywhere;
   }
 
   .status-val {
-    font-size: 13px;
+    font-size: 0.9375rem;
     font-weight: 580;
     font-variant-numeric: tabular-nums;
     color: var(--text);
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
   .status-val.fault {
@@ -393,7 +390,7 @@
 
   .sub {
     margin: 3px 0 0;
-    font-size: 12px;
+    font-size: 0.9375rem;
     color: var(--muted);
     overflow-wrap: anywhere;
   }
@@ -411,13 +408,13 @@
     border-radius: 12px;
     background: var(--surface);
     color: var(--text);
-    font: 620 14.5px var(--sans);
+    font: 620 1rem var(--sans);
     cursor: pointer;
   }
 
   @media (min-width: 821px) {
     .sheet-backdrop {
-      padding: 24px;
+      padding: calc(24px + var(--sa-t)) var(--sa-r) var(--sa-b) var(--sa-l);
     }
 
     .sheet-backdrop[open] {
