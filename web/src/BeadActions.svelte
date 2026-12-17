@@ -11,8 +11,6 @@
     submit,
     toggleHold,
     cancelBead,
-    onNote,
-    noteOpen = false,
     tr,
   }: {
     stage?: string;
@@ -24,8 +22,6 @@
     submit: (move?: Move, note?: string, revision?: string) => void;
     toggleHold: (hold: boolean, revision?: string) => void;
     cancelBead: (reason: string, revision?: string) => void;
-    onNote?: () => void;
-    noteOpen?: boolean;
     tr: Translate;
   } = $props();
 
@@ -39,9 +35,9 @@
 
   // A refresh that changes the revision or offered actions invalidates any open review panel.
   const stateKey = $derived(
-    `${revision}|${hold ? 1 : 0}|${canRelease ? 1 : 0}|${moves.map((m) => `${m.kind}:${m.outcome ?? ""}:${m.to}:${m.note_required ? 1 : 0}:${m.terminal ? 1 : 0}:${m.label}`).join("|")}`,
+    JSON.stringify([stage, revision, hold, canRelease, moves]),
   );
-  $effect(() => {
+  $effect.pre(() => {
     stateKey;
     picking = false;
     selected = undefined;
@@ -106,12 +102,6 @@
     <button type="button" disabled={busy} aria-expanded={picking}
       onclick={toggleMoves}>{tr("mini.move_tag")}{moves.length > 1 ? " ▾" : ""}</button>
   {/if}
-  {#if onNote}
-    <button type="button" class="secondary-btn" disabled={busy} aria-expanded={noteOpen}
-      onclick={onNote}>{tr("mini.note_btn")}</button>
-  {/if}
-  <button type="button" class="secondary-btn" class:hold-active={hold} disabled={busy}
-    onclick={() => toggleHold(!hold, revision)}>{tr(hold ? "mini.unhold" : "mini.hold")}</button>
   <button type="button" class="secondary-btn" disabled={busy} aria-expanded={moreOpen}
     onclick={toggleMore}>{tr("mini.more_actions")} ▾</button>
 </div>
@@ -156,6 +146,8 @@
   </form>
 {:else if moreOpen && !confirmingRelease && !confirmingCancel}
   <div class="picker">
+    <button type="button" class="secondary-btn" class:hold-active={hold} disabled={busy}
+      onclick={() => toggleHold(!hold, revision)}>{tr(hold ? "mini.unhold" : "mini.hold")}</button>
     {#if canRelease}
       <div class="review-note">{tr("mini.release_explain")}</div>
       <button type="button" disabled={busy} onclick={() => { confirmingRelease = true; }}>{tr("mini.release")}</button>
@@ -206,15 +198,15 @@
 
   .picker {
     display: grid;
-    gap: 8px;
-    padding: 10px;
+    gap: 12px;
+    padding: 16px;
     border: 1px solid var(--border);
     border-radius: 8px;
     background: var(--surface);
   }
 
   .review-panel {
-    border-color: rgba(211, 96, 47, 0.45);
+    border-color: var(--wait-border);
   }
 
   .terminal-panel {
@@ -226,25 +218,26 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    font-size: 13px;
+    flex-wrap: wrap;
+    font-size: 1.125rem;
   }
 
   .rev-pill, .dest-tag {
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: 0.875rem;
     color: var(--text-2);
   }
 
   .review-dest {
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: 0.875rem;
     color: var(--text);
   }
 
   .review-warn, .review-note {
     margin: 0;
-    font-size: 12px;
-    line-height: 1.38;
+    font-size: 1rem;
+    line-height: 1.5;
     color: var(--text-2);
   }
 
@@ -254,22 +247,24 @@
 
   button, textarea {
     min-height: 44px;
-    padding: 8px 11px;
+    padding: 8px 0.875rem;
     border: 1px solid var(--border);
     border-radius: 8px;
     background: var(--surface-2);
     color: var(--text);
-    font: 550 .875rem var(--sans);
+    font: 600 1rem/1.4 var(--sans);
+    max-width: 100%;
   }
 
   button { cursor: pointer; }
-  button:disabled { opacity: 0.6; cursor: default; }
+  button:disabled { color: var(--secondary); background: var(--inset); border-color: var(--border); cursor: default; }
 
   .picker > button {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+    flex-wrap: wrap;
     text-align: left;
   }
 
@@ -290,16 +285,16 @@
 
   .confirm-btn {
     border-color: rgba(211, 96, 47, 0.55);
-    background: rgba(211, 96, 47, 0.18);
+    background: var(--wait-tint);
     color: var(--wait-text);
   }
 
   .terminal-btn {
     border-color: var(--fault);
-    background: rgba(220, 76, 76, 0.18);
+    background: var(--paper);
     color: var(--fault-text);
   }
 
-  label { display: grid; gap: 6px; color: var(--text-2); font-size: 12px; }
-  textarea { width: 100%; resize: vertical; font: 1rem/1.5 var(--sans); }
+  label { display: grid; gap: 6px; color: var(--text-2); font-size: 0.875rem; }
+  textarea { min-width: 0; width: 100%; resize: vertical; font: 1rem/1.5 var(--sans); }
 </style>

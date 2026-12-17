@@ -1,11 +1,11 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { fade } from "svelte/transition";
-  import { noteInActions } from "./api";
   import InboxView from "./InboxView.svelte";
   import KeyHelp from "./KeyHelp.svelte";
   import LinesView from "./LinesView.svelte";
   import { escapeBack } from "./listKeys";
+  import { keyboardInset } from "./media";
   import ParcelDetail from "./ParcelDetail.svelte";
   import ParcelList from "./ParcelList.svelte";
   import StatusBanner from "./StatusBanner.svelte";
@@ -19,6 +19,20 @@
   const viewFade = { duration: reduceMotion.matches ? 0 : 120 };
   let helpOpen = $state(false);
   let composingNote = $state(false);
+  let keyboard = $state(0);
+  $effect(() => {
+    const viewport = window.visualViewport;
+    if (!composingNote || !viewport) return;
+    const update = () => { keyboard = keyboardInset(window.innerHeight, viewport); };
+    update();
+    viewport.addEventListener("resize", update);
+    viewport.addEventListener("scroll", update);
+    return () => {
+      viewport.removeEventListener("resize", update);
+      viewport.removeEventListener("scroll", update);
+      keyboard = 0;
+    };
+  });
   let inboxBtnEl = $state<HTMLButtonElement>();
   // From 821 px a parcel opened from the queue reads beside it; below, the
   // reader replaces the queue. The same reader instance serves both.
@@ -84,7 +98,7 @@
     {/if}
   </div>
 {:else}
-  <div class="app" class:phoneShell={!wide && !s.inboxOpen}>
+  <div class="app" style:max-height={keyboard ? `calc(100dvh - ${keyboard}px)` : undefined} class:phoneShell={!wide && !s.inboxOpen}>
     {#if !wide && s.destination === "lines" && !s.detailID}
       <header class="topbar">
         <h1>{tr("mini.lines")}</h1>
@@ -150,14 +164,21 @@
             fadeDuration={viewFade.duration} error={!!s.homeIssue} onHelp={() => { helpOpen = true; }} />
         {/if}
         {#if s.detailID}
+          {@const acts = s.actionsFor(s.detailID)}
           {@const closes = split && !s.detailStack.length}
-          <section class="reader reader-region" aria-label={s.detail?.title || s.detailID} in:fade={viewFade}>
-            <header class="topbar reader-bar">
+          <section class="reader reader-region reader-pane" aria-label={s.detail?.title || s.detailID} in:fade={viewFade}>
+            <header class="reader-bar pane-header">
               <button type="button" class="back-btn" onclick={() => { haptic?.selectionChanged(); s.goBack(); }}>
                 <span aria-hidden="true">{closes ? "×" : "‹"}</span>
                 <span class="back-label">{closes ? tr("mini.close_parcel") : s.backLabel}</span>
               </button>
               {#if !wide}{@render freshness()}{/if}
+              {#if s.detail}
+                <button type="button" class="note-trigger" disabled={s.writing || s.issue === "expired"}
+                  aria-expanded={composingNote} onclick={() => { composingNote = !composingNote; }}>
+                  {tr("mini.note_btn")}
+                </button>
+              {/if}
             </header>
             {#if s.issue}
               <StatusBanner issue={s.issue} cached={s.hasContent} {tr} retry={s.retry} />
@@ -165,11 +186,10 @@
             <div class="content reader-body">
               {#if s.detail}
                 <!-- Another parcel is a new instance: no draft, confirmation, media or terminal carries over. -->
-                {@const acts = s.actionsFor(s.detail.id)}
                 {#key s.detail.id}
-                  <ParcelDetail detail={s.detail} {tr} loadMedia={s.api.media} loadScreen={s.api.screen} interruptSession={s.api.interrupt} now={s.now} lang={s.lang}
+                  <ParcelDetail detail={s.detail} expired={s.issue === "expired"} {tr} loadMedia={s.api.media} loadScreen={s.api.screen} interruptSession={acts.interruptSession} now={s.now} lang={s.lang}
                     writeBead={acts.writeBead} addNote={acts.addNote} toggleHold={acts.toggleHold} cancelBead={acts.cancelBead}
-                    writing={s.writing} openAsk={acts.openAsk} openingAsk={s.openingAsk} openingCardID={s.openingCardID}
+                    writing={s.writing || s.issue === "expired"} openAsk={acts.openAsk} openingAsk={s.openingAsk || s.issue === "expired"} openingCardID={s.openingCardID}
                     openDetail={s.openDetail}
                     bind:mediaIndex={s.mediaIndex} bind:mediaCompare={s.mediaCompare} bind:mediaNoteOpen={s.mediaNoteOpen} bind:composingNote reduceMotion={reduceMotion.matches} onToggle={() => haptic?.selectionChanged()} />
                 {/key}
@@ -179,14 +199,10 @@
             </div>
             {@render toastBar()}
             <div class="actionbar">
-              {#if s.detail && !noteInActions(s.detail)}
-                <button type="button" class="action-btn" disabled={s.writing} aria-expanded={composingNote}
-                  onclick={() => { composingNote = !composingNote; }}>{tr("mini.note_btn")}</button>
-              {/if}
               <button type="button" class="action-btn" onclick={s.askYardmaster}>{tr("mini.ask_yardmaster")}</button>
               {#if s.firstAsk}
                 {@const ask = s.firstAsk}
-                <button type="button" class="action-btn ask-wait" disabled={s.openingAsk || s.issue === "expired"} onclick={() => s.openAsk(ask.card_id)}>
+                <button type="button" class="action-btn ask-wait telegram-action" disabled={s.openingAsk || s.issue === "expired"} onclick={() => acts.openAsk(ask.card_id)}>
                   {s.openingCardID === ask.card_id
                     ? tr("mini.opening_ask")
                     : s.openAsks.length > 1
@@ -286,13 +302,14 @@
   }
   h1 { font-size: 1.5rem; margin: 0; }
   .freshness {
+    min-width: 0;
     margin-left: auto;
     color: var(--secondary);
     font-size: .875rem;
     font-variant-numeric: tabular-nums;
     text-align: right;
   }
-  button {
+  button:where(:not(.telegram-action)) {
     border: 0;
     background: transparent;
     color: var(--secondary);
@@ -318,7 +335,7 @@
     stroke-linejoin: round;
   }
   .icon-btn { flex: none; }
-  .back-btn { flex-shrink: 0; max-width: 48%; padding-inline: 0 8px; color: var(--accent); }
+  .back-btn { max-width: 45%; padding-inline: 0 8px; color: var(--accent); }
   .back-btn > :first-child { font-size: 1.5rem; line-height: 1; }
   @keyframes spin { to { transform: rotate(360deg); } }
   .spinning .spin-glyph { animation: spin .8s linear infinite; }
@@ -330,7 +347,16 @@
     flex-direction: column;
     overflow: hidden;
   }
-  .reader-body { padding: 16px; gap: 16px; }
+  .reader-bar .freshness { flex: 1; justify-content: flex-end; }
+  @media (max-width: 420px) {
+    .reader-bar { flex-wrap: wrap; gap: 0 8px; padding-block: 4px; }
+    .reader-bar .freshness { order: 1; flex: 1 0 100%; justify-content: space-between; }
+    .reader-bar .back-btn { max-width: 55%; }
+  }
+  .note-trigger { color: var(--accent); background: var(--inset); }
+  .note-trigger[aria-expanded="true"] { background: var(--selected); }
+  .reader-body { width: 100%; max-width: calc(65ch + 48px); margin-inline: auto; padding: 16px; gap: 16px; }
+  .reader-body > :global(*) { flex-shrink: 0; }
   .toast {
     justify-content: center;
     margin: 8px 16px;
@@ -363,11 +389,11 @@
     padding: 4px 2px;
     font-size: .8125rem;
   }
-  button:enabled:where(:hover) { background: var(--inset); }
+  button:enabled:where(:hover):not(.telegram-action) { background: var(--inset); }
   .tab[aria-current="page"] { background: var(--selected); color: var(--accent); }
   .actionbar { flex-wrap: wrap; align-items: stretch; }
-  .action-btn { flex: 1 1 auto; color: var(--accent); padding-inline: 8px; }
-  .action-btn.ask-wait { color: var(--accent-ink); background: var(--btn); }
+  .action-btn { flex: 1 1 auto; }
+  .action-btn:not(.telegram-action) { color: var(--secondary); padding-inline: 8px; }
 
   @media (min-width: 821px) {
     .app { background: var(--page); padding-bottom: var(--sa-b); }
@@ -387,12 +413,12 @@
       gap: 16px;
       padding: 16px 24px;
     }
-    .reader, .split > :global(.parcels) {
+    .split > :global(.parcels) {
       border: 1px solid var(--border);
       border-radius: 16px;
       background: var(--paper);
     }
-    .reader-bar { padding: 4px 24px; justify-content: flex-end; }
+    .reader-bar { padding: 4px 24px; }
     .reader-body { padding: 24px; }
     .actionbar { padding: 12px 24px; justify-content: flex-end; }
     .action-btn { flex: 0 1 auto; padding-inline: 16px; font-size: 1rem; }

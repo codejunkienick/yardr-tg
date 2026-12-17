@@ -31,9 +31,9 @@
   .term-screen {
     margin: 0;
     font-family: var(--mono);
-    font-size: 10.5px;
-    line-height: 1.42;
-    color: var(--text-2);
+    font-size: 0.875rem;
+    line-height: 1.5;
+    color: var(--main);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     overflow: auto;

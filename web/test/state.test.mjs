@@ -86,6 +86,8 @@ describe("mini back stack and toasts", () => {
     s.detailID = "b1";
     s.detail = { id: "b1", revision: "r1" };
     await s.writeBead({ kind: "advance", label: "Go", to: "next" }, "", "r1");
+    await s.actionsFor("b1").cancelBead("stop", "r1");
+    assert.equal(await s.addNote("draft"), false);
     assert.equal(s.detailIssue, "expired");
     assert.equal(s.issue, "expired");
     assert.equal(s.writing, false);
@@ -287,6 +289,74 @@ describe("mini back stack and toasts", () => {
     assert.equal(s.toast, "mini.stale_revision");
     assert.equal(s.writing, false);
     assert.equal(s.detail?.id, "B");
+  });
+
+  test("Hold double tap, failed note and one Undo keep the held revision and id", async () => {
+    const writes = [];
+    globalThis.fetch = tracedFetch([], {}, (path, body) => {
+      writes.push([path, body]);
+      return path.endsWith("/note")
+        ? [500, {}]
+        : [200, { ok: true, hold: body.hold, revision: "held" }];
+    });
+    const s = new state.MiniState();
+    s.bootstrap = { ok: true, strings: {} };
+    await s.selectParcel("A");
+    const a = s.actionsFor("A");
+    await Promise.all([
+      a.toggleHold(true, "rev-A"),
+      a.toggleHold(true, "rev-A"),
+    ]);
+    assert.equal(await a.addNote("draft"), false);
+    s.runToastAction();
+    s.runToastAction();
+    assert.deepEqual(writes, [
+      ["/beads/A/hold", { hold: true, revision: "rev-A" }],
+      ["/beads/A/note", { text: "draft" }],
+      ["/beads/A/hold", { hold: false, revision: "held" }],
+    ]);
+  });
+
+  test("leaving the parcel disarms Hold undo, including a retained callback", async () => {
+    const trace = [];
+    globalThis.fetch = tracedFetch(trace, {}, () => [
+      200,
+      { ok: true, revision: "held" },
+    ]);
+    const s = new state.MiniState();
+    await s.selectParcel("A");
+    await s.actionsFor("A").toggleHold(true, "rev-A");
+    const undo = s.toastAction.run;
+    await s.selectParcel("B");
+    assert.equal(s.toastAction, undefined);
+    undo();
+    assert.equal(trace.filter((line) => line.startsWith("POST")).length, 1);
+  });
+
+  test("refresh follows the same attachment and closes a removed pair even with occupied slots", async () => {
+    const s = new state.MiniState();
+    let media = ["a", "b", "c"].map((hash, note_seq) => ({
+      hash,
+      note_seq,
+      type: "image/png",
+    }));
+    globalThis.fetch = async () => Response.json({ id: "A", media });
+    await s.selectParcel("A");
+    s.mediaCompare = [0, 1];
+    media.reverse();
+    await s.selectParcel("A");
+    assert.deepEqual(s.mediaCompare, [2, 1]);
+    media[1] = { ...media[1], note_seq: 42 };
+    await s.selectParcel("A");
+    assert.equal(s.mediaCompare, undefined);
+    s.mediaIndex = 2;
+    s.mediaNoteOpen = true;
+    media.shift();
+    await s.selectParcel("A");
+    assert.equal(s.mediaIndex, 1);
+    media = [];
+    await s.selectParcel("A");
+    assert.deepEqual([s.mediaIndex, s.mediaNoteOpen], [undefined, false]);
   });
 
   test("tab and Inbox changes unwind the open parcel; filters never substitute it", async () => {

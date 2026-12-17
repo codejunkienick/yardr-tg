@@ -21,6 +21,7 @@
   let failed = $state(false);
   let screen = $state<Screen>();
   let confirmInterrupt = $state(false);
+  let confirmUntil = 0;
   let interrupting = $state(false);
   let interruptStatus = $state("");
   let request: AbortController | undefined;
@@ -38,6 +39,7 @@
   $effect(() => {
     const onVisibility = () => {
       hidden = document.hidden;
+      if (hidden) clearConfirm();
     };
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
@@ -52,7 +54,7 @@
   $effect(() => {
     if (!open || !live || hidden) return;
     const timer = setInterval(() => {
-      if (!loading) void fetchScreen(true);
+      if (!loading && !interrupting && !document.hidden) void fetchScreen(true);
     }, pollIntervalMs);
     return () => clearInterval(timer);
   });
@@ -66,16 +68,16 @@
     try {
       const result = await loadScreen(bead, current.signal);
       if (current.signal.aborted) return;
+      if (typeof result?.session !== "string" || !result.session || typeof result.lines !== "string") throw new Error("Invalid worker screen");
+      if (screen?.session !== result.session) clearConfirm();
       failed = false;
       screen = result;
     } catch (err) {
       if (current.signal.aborted) return;
-      if (err instanceof RequestError && err.status === 404) {
-        live = false;
-        failed = true;
-        screen = undefined;
-        clearConfirm();
-      } else if (!silent || !screen) {
+      clearConfirm();
+      const ended = err instanceof RequestError && (err.status === 404 || err.expired);
+      if (ended) live = false;
+      if (ended || !silent || !screen) {
         failed = true;
         screen = undefined;
       }
@@ -91,6 +93,9 @@
       void fetchScreen(false);
     } else {
       request?.abort();
+      loading = false;
+      live = false;
+      screen = undefined;
       clearConfirm();
     }
   }
@@ -102,8 +107,9 @@
   }
 
   async function onInterrupt() {
-    if (interrupting) return;
-    if (!confirmInterrupt) {
+    if (interrupting || !open || hidden || !screen || loading || destroyed) return;
+    if (!confirmInterrupt || performance.now() >= confirmUntil) {
+      confirmUntil = performance.now() + 5000;
       confirmInterrupt = true;
       interruptStatus = "";
       onToggle();
@@ -129,7 +135,7 @@
       if (open && !hidden) void fetchScreen(true);
     } catch (err) {
       if (destroyed) return;
-      if (err instanceof RequestError && err.status === 404) {
+      if (err instanceof RequestError && (err.status === 404 || err.expired)) {
         live = false;
         failed = true;
         screen = undefined;
@@ -158,14 +164,14 @@
       <div class="peek-bar">
         <span class="peek-meta">{meta}</span>
         <div class="peek-actions">
-          <button type="button" class="peek-btn" class:live-on={live} aria-pressed={live} onclick={toggleLive}>
+          <button type="button" class="peek-btn" class:live-on={live} disabled={interrupting} aria-pressed={live} onclick={toggleLive}>
             {tr("mini.peek_live")}
           </button>
-          <button type="button" class="peek-btn" disabled={loading} onclick={() => { onToggle(); void fetchScreen(false); }}>
+          <button type="button" class="peek-btn" disabled={loading || interrupting} onclick={() => { onToggle(); void fetchScreen(false); }}>
             {tr("mini.refresh")}
           </button>
           {#if screen}
-            <button type="button" class="peek-btn peek-danger" class:interrupt-arm={confirmInterrupt} disabled={interrupting} onclick={onInterrupt}>
+            <button type="button" class="peek-btn peek-danger" class:interrupt-arm={confirmInterrupt} disabled={interrupting || loading} onclick={onInterrupt}>
               {tr(confirmInterrupt ? "mini.peek_interrupt_confirm" : "mini.peek_interrupt")}
             </button>
           {/if}
@@ -207,19 +213,19 @@
     justify-content: space-between;
     align-items: center;
     gap: 8px;
-    font-size: 12.5px;
+    font-size: 1rem;
     color: var(--text-2);
   }
 
   .stop-line strong {
     color: var(--text);
     font-weight: 560;
-    font-size: 12.5px;
+    font-size: 1rem;
   }
 
   .stop-mono {
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: .875rem;
     color: var(--muted);
     white-space: nowrap;
     flex-shrink: 0;
@@ -246,12 +252,10 @@
 
   .peek-meta {
     font-family: var(--mono);
-    font-size: 10.5px;
+    font-size: .875rem;
     color: var(--muted);
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
   .peek-actions {
@@ -267,11 +271,11 @@
     background: var(--surface-2);
     color: var(--text-2);
     border-radius: 6px;
-    font: 500 12px var(--sans);
+    font: 600 .875rem var(--sans);
     min-height: 44px;
     padding: 5px 10px;
     cursor: pointer;
-    flex-shrink: 0;
+    max-width: 100%;
   }
 
   .peek-btn.live-on {
@@ -280,23 +284,24 @@
   }
 
   .peek-btn.peek-danger {
-    margin-left: 14px;
+    margin-left: auto;
     border-color: var(--fault);
     color: var(--fault-text);
   }
 
   .peek-btn.interrupt-arm {
-    background: var(--fault);
-    color: var(--bg, #fff);
+    background: var(--fault-text);
+    color: var(--paper);
   }
 
   .peek-btn:disabled {
-    opacity: 0.6;
+    color: var(--secondary);
+    background: var(--inset);
     cursor: default;
   }
 
   .peek-status {
-    font-size: 11.5px;
+    font-size: .875rem;
     color: var(--text-2);
   }
 </style>

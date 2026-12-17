@@ -290,3 +290,56 @@ body :is(textarea, input, select) {
   border-left: 1.5px solid currentColor;
   content: "";
 }
+
+/* Shared reader chrome for parcel and Inbox panes. */
+.reader-pane {
+  background: var(--paper);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@media (min-width: 821px) {
+  .reader-pane {
+    border: 1px solid var(--border);
+    border-radius: 16px;
+  }
+}
+.pane-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.reader-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 8px 16px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--fault);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 1rem;
+  flex-shrink: 0;
+}
+button.telegram-action {
+  background: var(--btn);
+  color: var(--accent-ink);
+  border: 0;
+  border-radius: 10px;
+  padding: 8px 12px;
+  font: 600 1rem / 1.35 var(--sans);
+  cursor: pointer;
+}
+button.telegram-action:disabled {
+  cursor: default;
+}
+.reader-pane textarea::placeholder {
+  color: var(--secondary);
+  opacity: 1;
+}

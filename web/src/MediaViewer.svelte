@@ -28,6 +28,7 @@
     addNote,
     writing = false,
     noteOpen = $bindable(false),
+    retry,
     onClose,
     onStep,
   }: {
@@ -39,6 +40,7 @@
     addNote?: (text: string) => Promise<boolean>;
     writing?: boolean;
     noteOpen?: boolean;
+    retry: () => void;
     onClose: () => void;
     onStep: (step: number) => void;
   } = $props();
@@ -132,7 +134,7 @@
   });
 
   $effect(() => {
-    const key = `${index}:${item.hash}`;
+    const key = `${item.note_seq}:${item.hash}`;
     if (key === lastItemKey) return;
     lastItemKey = key;
     resetZoom();
@@ -195,7 +197,9 @@
     const formatted = formatMediaNote(item, noteText);
     if (!formatted) return;
     noteError = false;
+    const sentFor = lastItemKey;
     const ok = await addNote(formatted);
+    if (sentFor !== lastItemKey || !dialog?.open) return;
     if (ok) {
       noteText = "";
       noteOpen = false;
@@ -468,7 +472,7 @@
       onClose();
     }
   }}
-  onclose={() => onClose()}
+  onclose={() => { if (dialog?.isConnected) onClose(); }}
   onkeydown={moveWithKey}
   ontouchstart={handleTouchStart}
   ontouchmove={handleTouchMove}
@@ -531,7 +535,10 @@
         {/if}
       {/key}
     {:else}
-      <span role="status">{tr(asset === "failed" ? "mini.media_unavailable" : "mini.loading")}</span>
+      <div class="unavailable" role="status">
+        {tr(asset === "failed" ? "mini.media_unavailable" : "mini.loading")}
+        {#if asset === "failed"}<button type="button" class="ctl" onclick={retry}>{tr("mini.retry")}</button>{/if}
+      </div>
     {/if}
   </div>
 
@@ -578,7 +585,7 @@
     <form
       id="media-feedback-sheet"
       class="feedback-sheet"
-      style:bottom={keyboardOffset > 0 ? `${keyboardOffset}px` : undefined}
+      style:--keyboard={`${keyboardOffset}px`}
       onsubmit={submitFeedback}
     >
       <div class="sheet-context" title={contextTag}>{contextTag}</div>
@@ -633,14 +640,14 @@
     margin: 0;
     padding: var(--sa-t) var(--sa-r) var(--sa-b) var(--sa-l);
     border: 0;
-    background: #0c0d10;
-    color: #f0f1f4;
+    background: var(--paper);
+    color: var(--main);
     overscroll-behavior: contain;
   }
 
   dialog[open] {
     display: grid;
-    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(140px, 1fr) auto;
   }
 
   header,
@@ -651,19 +658,20 @@
     justify-content: space-between;
     gap: 10px;
     padding: 10px 12px;
-    background: #16181d;
+    background: var(--bar-bg);
   }
 
-  @media (max-width: 400px) {
-    .caption {
+  footer { max-height: 36dvh; overflow: auto; }
+  @media (max-width: 600px) {
+    footer .caption {
       flex-basis: 100%;
       order: -1;
     }
   }
 
   header {
-    font: 12px var(--mono);
-    color: #b9bdc8;
+    font: .875rem/1.5 var(--mono);
+    color: var(--secondary);
   }
 
   .header-actions {
@@ -673,26 +681,41 @@
   }
 
   button {
-    flex: none;
+    max-width: 100%;
     min-width: 44px;
     min-height: 44px;
-    border: 1px solid #3b3f49;
+    border: 1px solid var(--border);
     border-radius: 8px;
-    background: #23262e;
-    color: #f0f1f4;
+    background: var(--inset);
+    color: var(--main);
     font: 24px/1 var(--sans);
+    cursor: pointer;
   }
 
   .reset-btn {
     padding: 0 11px;
-    font: 600 12px var(--mono);
+    font: 600 .875rem/1.4 var(--mono);
   }
 
   button:disabled {
-    opacity: 0.38;
+    background: transparent;
+    color: var(--secondary);
+    border-style: dashed;
+  }
+
+  .unavailable {
+    display: grid;
+    gap: 12px;
+    padding: 16px;
+    color: var(--main);
+    background: var(--paper);
+    border-radius: 12px;
   }
 
   .stage {
+    background: #191919;
+    color: white;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
     display: grid;
     place-items: center;
     overflow: hidden;
@@ -732,7 +755,7 @@
   }
 
   .caption {
-    flex: 1;
+    flex: 1 1 16rem;
     min-width: 0;
     display: grid;
     gap: 4px;
@@ -741,12 +764,13 @@
   }
 
   small {
-    color: #b9bdc8;
+    color: var(--secondary);
+    font-size: .875rem;
   }
 
   .note-btn {
     padding: 0 11px;
-    font: 600 12.5px var(--sans);
+    font: 600 .875rem/1.4 var(--sans);
   }
 
   .viewer-toast {
@@ -758,35 +782,35 @@
     pointer-events: none;
     padding: 8px 12px;
     border-radius: 8px;
-    border: 1px solid #3b3f49;
-    background: #23262ef0;
-    color: #f0f1f4;
-    font: 500 12.5px var(--sans);
+    border: 1px solid var(--border);
+    background: var(--inset);
+    color: var(--main);
+    font: 500 .875rem/1.4 var(--sans);
     text-align: center;
   }
 
   .feedback-sheet {
-    max-height: calc(100% - 60px);
+    max-height: calc(100% - var(--keyboard) - var(--sa-t) - 8px);
     overflow-y: auto;
     position: absolute;
-    inset-inline: 0;
-    bottom: 0;
+    inset-inline: var(--sa-l) var(--sa-r);
+    max-width: 42rem;
+    margin-inline: auto;
+    bottom: var(--keyboard);
     z-index: 2;
     display: grid;
     gap: 8px;
     padding: 12px 12px calc(12px + var(--sa-b));
-    border-top: 1px solid #3b3f49;
+    border-top: 1px solid var(--border);
     border-radius: 14px 14px 0 0;
-    background: #16181d;
+    background: var(--bar-bg);
     box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.55);
   }
 
   .sheet-context {
-    font: 500 11px var(--mono);
-    color: #b9bdc8;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    font: 500 .875rem/1.5 var(--mono);
+    color: var(--secondary);
+    overflow-wrap: anywhere;
   }
 
   .chip-row {
@@ -796,11 +820,11 @@
   }
 
   .chip-btn {
-    min-width: 0;
+    min-width: 44px;
     min-height: 44px;
     padding: 6px 12px;
     border-radius: 999px;
-    font: 500 12px var(--sans);
+    font: 500 .875rem/1.4 var(--sans);
   }
 
   .feedback-sheet textarea {
@@ -808,36 +832,38 @@
     box-sizing: border-box;
     min-height: 58px;
     padding: 8px 10px;
-    border: 1px solid #3b3f49;
+    border: 1px solid var(--border);
     border-radius: 8px;
-    background: #0c0d10;
-    color: #f0f1f4;
-    font: 500 16px var(--sans);
+    background: var(--paper);
+    color: var(--main);
+    font: 1rem/1.5 var(--sans);
+    min-width: 0;
     resize: vertical;
   }
 
   .sheet-error {
     margin: 0;
-    color: #ff9c92;
-    font: 500 12px var(--sans);
+    color: var(--fault-text);
+    font: 500 .875rem/1.4 var(--sans);
   }
 
   .sheet-actions {
     display: flex;
+    flex-wrap: wrap;
     justify-content: flex-end;
     gap: 8px;
   }
 
   .sheet-btn {
-    min-width: 0;
+    min-width: 44px;
     min-height: 44px;
     padding: 0 13px;
-    font: 550 12.5px var(--sans);
+    font: 550 .875rem/1.4 var(--sans);
   }
 
-  .sheet-send {
-    border-color: rgba(211, 96, 47, 0.65);
-    background: rgba(211, 96, 47, 0.24);
-    color: #ffd7c6;
+  .sheet-send:enabled {
+    border-color: var(--btn);
+    background: var(--btn);
+    color: var(--accent-ink);
   }
 </style>

@@ -27,7 +27,6 @@ describe("parcel detail frame", () => {
   let vite;
   let render;
   let Detail;
-  let noteInActions;
 
   before(async () => {
     globalThis.window ??= {};
@@ -39,7 +38,6 @@ describe("parcel detail frame", () => {
       server: { middlewareMode: true, hmr: false },
     });
     ({ render } = await vite.ssrLoadModule("svelte/server"));
-    ({ noteInActions } = await vite.ssrLoadModule("/src/api.ts"));
     Detail = (await vite.ssrLoadModule("/src/ParcelDetail.svelte")).default;
   });
 
@@ -107,21 +105,36 @@ describe("parcel detail frame", () => {
     assert.match(out, /mini\.timeline_show\{"n":3\}/);
     assert.doesNotMatch(out, /<strong[^>]*>b<\/strong>/);
     assert.match(out, /<strong[^>]*>f<\/strong>/);
-    assert.match(out, /mini\.note_btn/);
   });
 
-  test("note joins Hold/More only while an ask is open; asks are numbered when several", () => {
-    assert.equal(noteInActions({ ...base, asks: [ask(1)] }), true);
-    assert.equal(
-      noteInActions({ ...base, asks: [ask(1)], status: "closed" }),
-      false,
+  test("management follows pending warnings, recent defaults lose countdowns and Note stays in chrome", () => {
+    const out = html({
+      asks: [
+        ask(2, {
+          default_at: new Date(60000).toISOString(),
+          answered_at: new Date(0).toISOString(),
+        }),
+        ask(1, {
+          default_at: new Date(60000).toISOString(),
+          weighty: true,
+          weight_lines: ["warning"],
+        }),
+      ],
+      moves: [{ kind: "advance", label: "Start", to: "build" }],
+    });
+    assert.match(
+      out,
+      /mini.pending_defaults.*q1.*warning.*mini.move_tag.*mini.more_actions.*mini.recent_defaults.*q2.*mini.change_default/s,
     );
-    assert.equal(
-      noteInActions({ ...base, asks: [ask(1, { default_at: "x" })] }),
-      false,
+    assert.doesNotMatch(
+      out.slice(out.indexOf("mini.recent_defaults")),
+      /<strong/,
     );
-    assert.match(html({ asks: [ask(1)] }), /mini\.note_btn/);
-    assert.doesNotMatch(html({}), /mini\.note_btn/);
+    assert.doesNotMatch(out, /mini.note_btn|mini.hold|mini.cancel_bead/);
+    assert.doesNotMatch(html({ status: "closed" }), /mini.more_actions/);
+  });
+
+  test("multiple asks are numbered and a lone ask only uses the footer", () => {
     const two = html({ asks: [ask(1), ask(2)] });
     assert.match(two, /mini\.open_ask_num\{"n":1\}/);
     assert.match(two, /mini\.open_ask_num\{"n":2\}/);
@@ -177,6 +190,19 @@ describe("parcel detail frame", () => {
     assert.doesNotMatch(out, /expert-match/);
     assert.match(out, /landing-fail/);
     assert.match(out, /gate-stale/);
+    assert.match(out, /<code[^>]*>x<\/code>/);
+    assert.match(
+      html({ expert_review: { status: "match", verdict: "accepted", sha } }),
+      /expert-match.*✓/s,
+    );
+    assert.match(
+      html({ expert_review: { status: "match", sha } }),
+      /expert-unknown/,
+    );
+    assert.match(
+      html({ gate: { status: "unknown", sha, exact_head: true } }),
+      /gate-unknown/,
+    );
     assert.match(
       html({ head_sha: sha, diff_stat: "1 file" }),
       /^(?!.*(expert-pill|landing-pill|gate-pill))/s,

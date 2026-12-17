@@ -306,6 +306,34 @@ describe("MiniState SSE catch-up", () => {
     }
   });
 
+  test("worker interrupt is bound to the shown live parcel and never retries after refusal", async () => {
+    const state = new MiniState();
+    const calls = [];
+    globalThis.fetch = async (path, init) => {
+      calls.push([
+        path,
+        init.method,
+        init.headers.get("X-Telegram-Init-Data") === state.initData,
+      ]);
+      if (calls.length === 1) return jsonResponse({ ok: true });
+      return jsonResponse({}, calls.length === 2 ? 200 : 403);
+    };
+    state.detailID = "b1";
+    state.detail = { id: "b1", working: true };
+    const { interruptSession } = state.actionsFor("b1");
+    await assert.rejects(interruptSession("b2"));
+    await interruptSession("b1");
+    await assert.rejects(interruptSession("b1")); // Missing acknowledgement.
+    state.detail.working = false;
+    await assert.rejects(interruptSession("b1"));
+    state.detail.working = true;
+    await assert.rejects(interruptSession("b1"));
+    assert.equal(state.issue, "expired");
+    await assert.rejects(interruptSession("b1"));
+    const write = ["/mini/api/beads/b1/interrupt", "POST", true];
+    assert.deepEqual(calls, [write, write, write]);
+  });
+
   test("retains toast undo while writing and runs once write finishes", () => {
     const state = new MiniState();
     let ran = 0;

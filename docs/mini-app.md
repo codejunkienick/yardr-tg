@@ -240,17 +240,20 @@ returning to a visible page refreshes it again.
   hidden behind a mode.
 - **Asks stay in chat.** An open ask gives the question and reason,
   flags high-impact decisions and lists the options with their consequences.
-  The numbered options are read-only. `Open Ask in Chat` resurfaces the
-  existing native card in Telegram (`open-ask`); it answers nothing. `Ask
+  The numbered options are read-only. `Open ask in Telegram` resurfaces the
+  existing card without answering. With multiple asks, each has a numbered
+  button and the footer names the first ask. Scheduled defaults show their
+  countdown separately from recent default choices. `Ask
   yardmaster` opens a chat with the bot, prefilled with the bead id for you to
   send, or copies the id when Telegram cannot open the link.
-- **Actions.** `Move` (the moves the detail offers, each reviewed with its
-  `from → to`, a required note when the move asks for one and a terminal-stage
-  warning), `Note`, `Hold` / `Unhold` (with an `Undo` toast) and, under
-  `More`, `Release` (only when the parcel has an assignment) and `Cancel bead`
-  (reason required, permanent). Every change is a deliberate tap through a
-  review panel and carries the revision shown as `rev <id>`; if the bead
-  changed meanwhile the app says so and asks you to check it first.
+- **Actions.** Use `Note` in the reader header even on closed parcels.
+  `Send note` posts the draft. `Move` shows the offered transitions for
+  review, including `from → to`, any required note and permanent effects.
+  Under `More`, `Hold` / `Unhold` take effect on tap with a five-second
+  `Undo` while the parcel stays open. `Release` (assigned parcels only) and
+  `Cancel bead` (permanent, reason required) need confirmation. These management actions use the
+  displayed revision. A change to the revision or available actions closes
+  the review panel.
 - **History.** The timeline pins the first and last stop, every stop that is
   not a clean completion (an error, a fault or other non-done tone, a terminal
   stop) and the latest completion before the current stop. Each run of two or
@@ -272,7 +275,8 @@ returning to a visible page refreshes it again.
   shown as unknown, never as a pass.
 - **Media.** Visual attachments open in a gallery and viewer (`←` / `→` step,
   `0` resets zoom). `Compare latest 2`, or `Select two` to pick any pair, opens
-  a `Slider` or `Side by side` comparison. Quick feedback chips and the note
+  a `Slider` or `Side by side` comparison. Narrow screens stack the two
+  images in numbered order. In the viewer, `Feedback` chips and the note
   field only prepare text; nothing is sent until `Send note`.
 - **Terminal views.** On the current stop of a parcel with a live worker,
   `Terminal peek` reads one snapshot of that worker's screen. `Live` is

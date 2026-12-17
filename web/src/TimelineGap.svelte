@@ -19,7 +19,7 @@
 </li>
 
 <style>
-  .gap { display: grid; grid-template-columns: 18px 1fr; gap: 9px; }
+  .gap { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 9px; }
   .rail-col { display: flex; justify-content: center; }
   .rail-line.dotted { border-left: 1.5px dotted var(--border-strong); width: 0; min-height: 44px; }
   .gap-btn {
@@ -29,9 +29,9 @@
     border: 0;
     border-radius: 6px;
     background: transparent;
-    color: var(--text-2);
+    color: var(--accent);
     font: inherit;
-    font-size: 12px;
+    font-size: 1rem;
     text-align: left;
     cursor: pointer;
     display: flex;
@@ -40,5 +40,5 @@
     gap: 8px;
   }
   .gap-text { min-width: 0; overflow-wrap: anywhere; }
-  .gap-range { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-left: 4px; }
+  .gap-range { font-family: var(--mono); font-size: .875rem; color: var(--muted); margin-left: 4px; }
 </style>

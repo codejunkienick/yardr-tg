@@ -33,7 +33,7 @@
   {#if !hasDetails}{tr("mini.no_notes")}{/if}
 {/snippet}
 
-<li class="stop" class:last>
+<li class="stop" class:last aria-current={current ? "step" : undefined}>
   <div class="rail-col" aria-hidden="true">
     <i class={["rail-node", nodeTone]}></i>
     {#if !last}<div class="rail-line" class:dotted={current || upcoming}></div>{/if}
@@ -46,6 +46,7 @@
         <span class="stop-mono">{tr(stop.terminal ? "mini.final_stop" : "mini.upcoming")}</span>
       </div>
     {:else if current}
+      <span class="current">{tr("mini.current_step")}</span>
       <div class="stop-line">
         <strong>{label}</strong><span class="stop-mono">{meta}</span>
       </div>
@@ -149,21 +150,24 @@
     align-items: center;
   }
 
+  .current { display: block; margin-top: 8px; font-weight: 650; color: var(--accent); }
+
   .stop-line {
     width: 100%;
     min-height: 40px;
     display: flex;
     justify-content: space-between;
     align-items: center;
-    gap: 8px;
-    font-size: 0.875rem;
+    gap: 4px 8px;
+    flex-wrap: wrap;
+    font-size: 1rem;
     color: var(--text-2);
   }
 
   .stop-line strong {
     color: var(--text);
     font-weight: 560;
-    font-size: 0.875rem;
+    font-size: 1rem;
     overflow-wrap: anywhere;
   }
 
@@ -175,35 +179,36 @@
 
   .stop-mono {
     font-family: var(--mono);
-    font-size: 0.8125rem;
+    font-size: 0.875rem;
     color: var(--muted);
     overflow-wrap: anywhere;
   }
 
   .stop-card {
     margin-top: 4px;
-    background: var(--surface-inset);
+    background: var(--inset);
     border: 1px solid var(--border);
     border-radius: 8px;
-    padding: 8px 9px;
+    padding: 12px;
+    color: var(--main);
     font-size: 1rem;
-    color: var(--text-2);
     display: flex;
     flex-direction: column;
     gap: 6px;
   }
 
   .stop-note {
-    line-height: 1.38;
+    line-height: 1.5;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
 
   .stop-note-author {
     font-family: var(--mono);
-    font-size: 0.8125rem;
+    font-size: 0.875rem;
     color: var(--muted);
-    margin-right: 5px;
+    display: block;
+    margin-bottom: 4px;
   }
 
   .stop-err-rail { margin-bottom: 4px; }
@@ -211,8 +216,8 @@
   .stop-err {
     color: var(--fault-text);
     font-family: var(--mono);
-    font-size: 0.8125rem;
-    line-height: 1.38;
+    font-size: 0.875rem;
+    line-height: 1.5;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }

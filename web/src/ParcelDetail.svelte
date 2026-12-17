@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { type BeadAsk, type Detail, defaultCountdown, type Move, noteInActions, type Screen, type Translate } from "./api";
+  import { type BeadAsk, type Detail, defaultCountdown, type Move, type Screen, type Translate } from "./api";
   import BeadActions from "./BeadActions.svelte";
   import MediaGallery from "./MediaGallery.svelte";
   import StatusDot from "./StatusDot.svelte";
@@ -10,6 +10,7 @@
 
   let {
     detail,
+    expired = false,
     tr,
     reduceMotion,
     onToggle,
@@ -33,6 +34,7 @@
     mediaNoteOpen = $bindable(false),
     composingNote = $bindable(false),
   }: {
+    expired?: boolean;
     detail: Detail; tr: Translate; reduceMotion: boolean; onToggle: () => void;
     loadMedia: (bead: string, hash: string, signal: AbortSignal) => Promise<Blob>;
     loadScreen: (bead: string, signal: AbortSignal) => Promise<Screen>;
@@ -64,8 +66,12 @@
   // Escape, which a focused field keeps from closing the reader) works at once.
   $effect(() => {
     if (!composingNote || !noteArea) return;
-    noteArea.scrollIntoView({ block: "center", behavior: reduceMotion ? "auto" : "smooth" });
+    const form = noteArea.form;
+    const reveal = () => requestAnimationFrame(() => form?.scrollIntoView({ block: "center" }));
+    reveal();
     noteArea.focus({ preventScroll: true });
+    window.visualViewport?.addEventListener("resize", reveal);
+    return () => window.visualViewport?.removeEventListener("resize", reveal);
   });
 
   $effect(() => {
@@ -105,14 +111,15 @@
   async function submitNote(event: SubmitEvent) {
     event.preventDefault();
     if (writing || !noteText.trim()) return;
-    if (await addNote(noteText)) {
+    if (await addNote(noteText) && noteArea?.isConnected) {
       noteText = "";
       composingNote = false;
     }
   }
   const openAsks = $derived(detail.asks?.filter((item) => !item.default_at && !item.answered_at) ?? []);
-  const defaults = $derived(detail.asks?.filter((item) => item.default_at ||
-    (item.answered_at && now - Date.parse(item.answered_at) <= 72 * 60 * 60 * 1000)) ?? []);
+  const pending = $derived(detail.asks?.filter((item) => item.default_at && !item.answered_at) ?? []);
+  const recent = $derived(detail.asks?.filter((item) => item.answered_at &&
+    now - Date.parse(item.answered_at) <= 72 * 60 * 60 * 1000) ?? []);
   const stops = $derived(detail.stops ?? []);
   const rows = $derived(timelineRows(stops, detail.id));
   // Expanded history gaps, by boundary key: kept across same-key refreshes,
@@ -133,13 +140,15 @@
     detail.eta ? tr("mini.eta", { value: detail.eta }) : detail.late,
   ].filter(Boolean).join(" · "));
   const showActions = $derived(!!detail.revision && detail.status !== "closed");
-  const noteBeside = $derived(noteInActions(detail));
   const commitsOpen = $derived(commitsExpanded ?? !simple);
   const gateState = $derived.by(() => {
     const gate = detail.gate;
     if (!gate) return undefined;
-    const sha = gate.sha.slice(0, 7);
-    if (!gate.exact_head) {
+    const sha = gate.sha?.slice(0, 7);
+    if (!sha || (gate.status !== "pass" && gate.status !== "fail")) {
+      return { kind: "unknown" as const, glyph: "?", label: tr("mini.gate_unknown"), line: gate.line };
+    }
+    if (gate.exact_head !== true) {
       return { kind: "stale" as const, glyph: "!", label: tr("mini.gate_stale", { sha }), line: gate.line };
     }
     if (gate.status === "fail") {
@@ -165,13 +174,11 @@
         title: rev.author ? `${rev.author} · ${rev.sha}` : rev.sha,
       };
     }
-    if (rev.status === "match" && sha) {
+    if (rev.status === "match" && sha && rev.verdict === "accepted") {
       return {
         kind: "match" as const,
         glyph: "✓",
-        label: verdict
-          ? tr("mini.expert_match", { verdict, sha })
-          : tr("mini.expert_match_sha", { sha }),
+        label: tr("mini.expert_match", { verdict, sha }),
         title: rev.author ? `${rev.author} · ${rev.sha}` : rev.sha,
       };
     }
@@ -283,30 +290,6 @@
   <h2>{detail.title || detail.id}</h2>
 </div>
 
-{#each openAsks as item (item.card_id)}
-  <div class="ask-banner" class:ask-banner-weighty={item.weighty}>
-    <div class="ask-banner-body">
-      <div class="ask-banner-meta">
-        <StatusDot reason="ask" />
-        <span>{[tr("mini.needs_answer"), tr("mini.ask_label", { n: item.ask }), item.asker].filter(Boolean).join(" · ")}</span>
-      </div>
-      {#if item.question}<h3 class="ask-question">{item.question}</h3>{/if}
-      {@render askPreview(item)}
-    </div>
-    {#if openAsks.length > 1}
-      <button type="button" class="ask-open-btn" disabled={openingAsk} onclick={() => openAsk(item.card_id)}>
-        {tr(openingCardID === item.card_id ? "mini.opening_ask" : "mini.open_ask_num", { n: item.ask })}
-      </button>
-    {/if}
-  </div>
-{/each}
-
-{#if showActions}
-  <BeadActions stage={detail.stage} revision={detail.revision ?? ""} hold={!!detail.hold} moves={detail.moves ?? []}
-    canRelease={!!detail.can_release} busy={writing} submit={writeBead} {toggleHold} {cancelBead} {tr}
-    onNote={noteBeside ? () => { composingNote = !composingNote; } : undefined} noteOpen={composingNote} />
-{/if}
-
 {#if composingNote}
   <div class="note-box">
     <form class="note-form" onsubmit={submitNote}>
@@ -323,26 +306,53 @@
   </div>
 {/if}
 
-{#if defaults.length || children.length}
-<div class="flow">
-{#each defaults as item (item.card_id)}
-  {@const countdown = item.default_at ? defaultCountdown(item.default_at, now, lang) : ""}
-  {@const pendingDefault = !item.answered_at && !!item.default_at}
-  {@const rich = pendingDefault && !!(item.options?.length || item.why || item.weighty)}
-  <div class="quiet-ask" class:quiet-ask-rich={rich} class:ask-banner-weighty={rich && item.weighty}>
-    <div class="quiet-ask-body">
-      <span class="quiet-tag">{tr(item.answered_at ? "mini.taken_default" : "mini.will_default")}{countdown ? ` · ${countdown}` : ""}</span>
-      {#if item.question}<div class="quiet-question">{item.question}</div>{/if}
-      {#if pendingDefault}
-        {@render askPreview(item)}
-      {/if}
+{#each openAsks as item (item.card_id)}
+  <div class="ask-banner" class:ask-banner-weighty={item.weighty}>
+    <div class="ask-banner-body">
+      <div class="ask-banner-meta">
+        <StatusDot reason="ask" />
+        <span>{[tr("mini.needs_answer"), tr("mini.ask_label", { n: item.ask }), item.asker].filter(Boolean).join(" · ")}</span>
+      </div>
+      {#if item.question}<h3 class="ask-question">{item.question}</h3>{/if}
+      {@render askPreview(item)}
     </div>
-    <button type="button" class="outline-action" disabled={openingAsk} onclick={() => openAsk(item.card_id)}>
-      {tr(openingCardID === item.card_id ? "mini.opening_ask" : item.answered_at ? "mini.change_default" : "mini.open_ask")}
-    </button>
+    {#if openAsks.length > 1}
+      <button type="button" class="ask-open-btn telegram-action" disabled={openingAsk} onclick={() => openAsk(item.card_id)}>
+        {tr(openingCardID === item.card_id ? "mini.opening_ask" : "mini.open_ask_num", { n: item.ask })}
+      </button>
+    {/if}
   </div>
 {/each}
 
+{#snippet defaultGroup(asks: BeadAsk[], scheduled: boolean)}
+  {#if asks.length}
+    <section class="defaults">
+      <h3 class="region-head">{tr(scheduled ? "mini.pending_defaults" : "mini.recent_defaults")}</h3>
+      {#each asks as item (item.card_id)}
+        {@const countdown = scheduled && item.default_at ? defaultCountdown(item.default_at, now, lang) : ""}
+        <div class="quiet-ask" class:ask-banner-weighty={scheduled && item.weighty}>
+          <div class="quiet-tag">
+            {tr(scheduled ? "mini.will_default" : "mini.taken_default")}
+            {#if countdown}<strong>{countdown}</strong>{/if}
+          </div>
+          {#if item.question}<div class="quiet-question">{item.question}</div>{/if}
+          {#if scheduled}{@render askPreview(item)}{/if}
+          <button type="button" class="outline-action" disabled={openingAsk} onclick={() => openAsk(item.card_id)}>
+            {tr(openingCardID === item.card_id ? "mini.opening_ask" : scheduled ? "mini.open_ask" : "mini.change_default")}
+          </button>
+        </div>
+      {/each}
+    </section>
+  {/if}
+{/snippet}
+
+{@render defaultGroup(pending, true)}
+{#if showActions}
+  <BeadActions stage={detail.stage} revision={detail.revision ?? ""} hold={!!detail.hold} moves={detail.moves ?? []}
+    canRelease={!!detail.can_release} busy={writing} submit={writeBead} {toggleHold} {cancelBead} {tr} />
+{/if}
+
+{@render defaultGroup(recent, false)}
 {#if children.length}
   <section class="children-card" aria-label={tr("mini.children_heading")}>
     <div class="children-head">
@@ -353,9 +363,9 @@
       {#each children as child (child.id)}
         <li>
           <button type="button" class="child-row" class:child-done={child.status === "closed"} onclick={() => openDetail(child.id)}>
-            <StatusDot tone={child.state} {tr} />
             <span class="child-main">
               <span class="child-top">
+                <StatusDot tone={child.state} {tr} />
                 <code class="child-id">{child.id}</code>
                 {#if child.stage}<span class="child-stage">{child.stage}</span>{/if}
               </span>
@@ -368,18 +378,14 @@
     </ul>
   </section>
 {/if}
-</div>
-{/if}
 
-{#if stops.length || hasChangeCard || detail.media?.length}
-<div class="panes">
 {#if stops.length}
 <section class="timeline-region" aria-label={tr("mini.timeline_heading")}>
   <h3 class="region-head">{tr("mini.timeline_heading")}</h3>
   <ol class="timeline">
     {#snippet stopItem(row: StopRow)}
       <TimelineStop stop={row.stop} {tr} {reduceMotion} {onToggle} {loadScreen} {interruptSession}
-        bead={detail.id} live={detail.working ?? false} last={row.index === stops.length - 1} />
+        bead={detail.id} live={!!detail.working && !expired} last={row.index === stops.length - 1} />
     {/snippet}
     {#each rows as row (row.key)}
       {#if row.kind === "gap"}
@@ -397,29 +403,28 @@
 {#if hasChangeCard || detail.media?.length}
 <section class="evidence-region" aria-label={tr("mini.evidence_heading")}>
 {#if hasChangeCard}
+  <h3 class="region-head">{tr("mini.evidence_heading")}</h3>
   <section class="change-card" aria-label={tr("mini.diff_summary")}>
     {#if expertState || landingState || gateState || detail.head_sha}
       <div class="change-meta">
-        {#if expertState}
-          <span class={["expert-pill", `expert-${expertState.kind}`]} title={expertState.title || undefined}>
-            <span aria-hidden="true">{expertState.glyph}</span>
-            {expertState.label}
+        {#if detail.head_sha}<code class="head-sha">@{detail.head_sha}</code>{/if}
+        {#if gateState}
+          <span class={["gate-pill", `gate-${gateState.kind}`]}>
+            <span aria-hidden="true">{gateState.glyph}</span> {gateState.label}
           </span>
+          {#if gateState.line}<code>{gateState.line}</code>{/if}
+        {/if}
+        {#if expertState}
+          <span class={["expert-pill", `expert-${expertState.kind}`]}>
+            <span aria-hidden="true">{expertState.glyph}</span> {expertState.label}
+          </span>
+          {#if expertState.title}<code>{expertState.title}</code>{/if}
         {/if}
         {#if landingState}
-          <span class={["landing-pill", `landing-${landingState.kind}`]} title={landingState.line || undefined}>
-            <span aria-hidden="true">{landingState.glyph}</span>
-            {landingState.label}
+          <span class={["landing-pill", `landing-${landingState.kind}`]}>
+            <span aria-hidden="true">{landingState.glyph}</span> {landingState.label}
           </span>
-        {/if}
-        {#if gateState}
-          <span class={["gate-pill", `gate-${gateState.kind}`]} title={gateState.line}>
-            <span aria-hidden="true">{gateState.glyph}</span>
-            {gateState.label}
-          </span>
-        {/if}
-        {#if detail.head_sha}
-          <code class="head-sha">@{detail.head_sha.slice(0, 7)}</code>
+          {#if landingState.line}<code>{landingState.line}</code>{/if}
         {/if}
       </div>
     {/if}
@@ -467,8 +472,6 @@
   <MediaGallery bead={detail.id} items={detail.media} {tr} {loadMedia} {addNote} {writing} bind:index={mediaIndex} bind:comparePair={mediaCompare} bind:noteOpen={mediaNoteOpen} />
 {/if}
 </section>
-{/if}
-</div>
 {/if}
 
 <style>
@@ -549,377 +552,123 @@
   .ask-opt-label { font-weight: 650; font-size: 1.0625rem; }
   .ask-rec-pill { color: var(--wait-text); font-size: .8125rem; font-weight: 650; }
   .ask-opt-consequence { grid-column: 2; }
-  .ask-open-btn {
-    min-height: 44px;
-    border: 0;
-    border-radius: 8px;
-    padding: 8px 12px;
-    background: var(--btn);
-    color: var(--accent-ink);
-    font: 600 1rem var(--sans);
-    cursor: pointer;
+  .defaults, .children-card, .change-card, .evidence-region, .note-form, .change-meta {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
   }
-  .ask-open-btn:disabled { cursor: default; }
-
-  .quiet-ask, .change-card, .children-card {
-    min-width: 0;
-    padding: 10px 12px;
-    border: 1px solid var(--border-dim);
-    border-radius: 11px;
-    background: var(--surface);
+  .quiet-ask, .note-form, .change-card {
+    padding: 16px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--paper);
   }
-
-  .quiet-ask {
+  .quiet-tag, .children-head, .child-top, .commits-toggle {
     display: flex;
     flex-wrap: wrap;
-    align-items: center;
+    align-items: baseline;
     justify-content: space-between;
-    gap: 8px;
-    overflow-wrap: anywhere;
+    gap: 4px 8px;
   }
-
-  .quiet-ask-rich {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .quiet-ask-body {
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-
-  .quiet-tag { color: var(--text-2); font: 600 .875rem var(--sans); }
-  .quiet-question { margin-top: 4px; font-size: 1rem; }
-
+  .quiet-tag { color: var(--secondary); font-size: .875rem; }
+  .quiet-tag strong { color: var(--wait-text); }
+  .quiet-question { margin-top: 4px; font-weight: 600; }
   .outline-action {
     display: inline-flex;
     align-items: center;
-    min-height: 44px;
-    padding: 8px 11px;
+    justify-content: center;
+    min-width: var(--ctl);
+    min-height: var(--ctl);
+    max-width: 100%;
+    padding: 8px 12px;
     border: 1px solid var(--border);
     border-radius: 8px;
-    background: transparent;
-    color: var(--text);
-    font: 550 .875rem var(--sans);
-    max-width: 100%;
+    background: var(--paper);
+    color: var(--accent);
+    font: 600 .875rem/1.5 var(--sans);
     text-decoration: none;
     cursor: pointer;
-    flex-shrink: 0;
   }
-
-  .outline-action:disabled { opacity: 0.6; cursor: default; }
-
-  .note-box {
-    display: flex;
-    flex-direction: column;
-  }
-
-  .note-trigger {
-    align-self: flex-start;
-    color: var(--text-2);
-  }
-
-  .note-form {
-    display: grid;
-    gap: 8px;
-    padding: 10px;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background: var(--surface);
-  }
-
+  .quiet-ask .outline-action { margin-top: 12px; }
+  .note-form { background: var(--inset); }
   .note-form textarea {
     width: 100%;
-    min-height: 54px;
-    padding: 8px 10px;
-    border: 1px solid var(--border);
+    padding: 8px 12px;
+    border: 1px solid var(--border-strong);
     border-radius: 8px;
-    background: var(--surface-2);
-    color: var(--text);
-    font: 500 1rem/1.5 var(--sans);
+    background: var(--paper);
+    color: var(--main);
+    font: 1rem/1.5 var(--sans);
     resize: vertical;
   }
-
-  .note-actions {
+  .note-actions, .link-chips {
     display: flex;
-    justify-content: flex-end;
+    flex-wrap: wrap;
     gap: 8px;
   }
-
-  .note-send {
-    border-color: rgba(211, 96, 47, 0.55);
-    background: rgba(211, 96, 47, 0.16);
-    color: var(--wait-text);
+  .note-actions { justify-content: flex-end; }
+  .note-send:enabled { background: var(--btn); color: var(--accent-ink); }
+  .outline-action:disabled { color: var(--secondary); cursor: default; }
+  .children-head h3, .region-head { margin: 4px 0 0; font-size: 1.25rem; }
+  .children-progress, .child-stage, code, pre {
+    font: .875rem/1.5 var(--mono);
+    color: var(--secondary);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
-
-  .children-card {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .children-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 8px;
-  }
-
-  .children-head h3 {
-    margin: 0;
-    font-size: 13px;
-    font-weight: 600;
-  }
-
-  .children-progress {
-    font: 500 11px var(--mono);
-    color: var(--text-2);
-  }
-
-  .child-list {
-    list-style: none;
+  .child-list, .timeline, .commit-list {
     margin: 0;
     padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
+    list-style: none;
   }
-
   .child-row {
     width: 100%;
-    min-height: 44px;
-    padding: 7px 9px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--surface-2);
-    color: var(--text);
+    padding: 12px 4px;
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 12px;
+    border: 0;
+    border-top: 1px solid var(--border);
+    background: transparent;
+    color: var(--main);
+    font: 550 1rem/1.5 var(--sans);
     text-align: left;
     cursor: pointer;
   }
-
-  .child-row.child-done {
-    opacity: 0.72;
+  .child-row:hover { background: var(--inset); }
+  .child-top { justify-content: flex-start; margin-bottom: 4px; }
+  .child-stage { margin-left: auto; }
+  .child-main { flex: 1; min-width: 0; }
+  .child-done, .child-chevron { color: var(--secondary); }
+  .child-chevron { font-size: 1.25rem; }
+  .timeline { margin-top: 8px; }
+  .change-card h3 { margin: 0; font-size: 1rem; }
+  .change-meta { gap: 4px; }
+  .change-meta > span {
+    margin-top: 8px;
+    font-weight: 650;
+    color: var(--secondary);
   }
-
-  .child-main {
-    min-width: 0;
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .child-top {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 6px;
-  }
-
-  .child-id {
-    font: 500 11px var(--mono);
-    color: var(--text-2);
-    white-space: nowrap;
-  }
-
-  .child-stage {
-    font: 500 10.5px var(--mono);
-    color: var(--muted);
-    white-space: nowrap;
-  }
-
-  .child-title {
-    font: 550 12.5px/1.3 var(--sans);
-    color: var(--text);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .child-chevron {
-    color: var(--muted);
-    font-size: 15px;
-    flex-shrink: 0;
-  }
-
-  .change-card {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-
-  .change-card h3 { margin: 0; font-size: 13px; font-weight: 600; }
-
-  .change-meta {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .gate-pill, .expert-pill, .landing-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 3px 8px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    font: 600 11px var(--mono);
-    line-height: 1.25;
-  }
-
-  .landing-pill {
-    border-radius: 6px;
-  }
-
-  .gate-pass, .expert-match, .landing-pass {
-    border-color: rgba(76, 195, 138, 0.5);
-    background: rgba(76, 195, 138, 0.14);
-    color: var(--text);
-  }
-
-  .gate-stale, .expert-stale {
-    border-color: rgba(211, 96, 47, 0.5);
-    background: rgba(211, 96, 47, 0.16);
-    color: var(--wait-text);
-  }
-
-  .gate-fail, .landing-fail, .expert-findings {
-    border-color: rgba(229, 103, 90, 0.55);
-    background: rgba(229, 103, 90, 0.16);
-    color: var(--fault-text);
-  }
-
-  .expert-unknown, .landing-unknown {
-    border-color: var(--border);
-    background: var(--surface-2);
-    color: var(--text-2);
-  }
-
-  .head-sha {
-    font: 500 11px var(--mono);
-    color: var(--text-2);
-  }
-
-  .commits-block {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
+  .change-meta :is(.gate-pass, .expert-match, .landing-pass) { color: var(--run-text); }
+  .change-meta :is(.gate-stale, .expert-stale) { color: var(--wait-text); }
+  .change-meta :is(.gate-fail, .landing-fail, .expert-findings) { color: var(--fault-text); }
   .commits-toggle {
     width: 100%;
-    min-height: 44px;
-    padding: 4px 0;
-    border: 0;
-    background: transparent;
-    color: var(--text);
-    font: 600 12.5px var(--sans);
-    display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    cursor: pointer;
-    text-align: left;
-  }
-
-  .commits-caret {
-    font-family: var(--mono);
-    font-size: 11px;
-    color: var(--muted);
-  }
-
-  .commit-list {
-    list-style: none;
-    margin: 0;
     padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
+    border: 0;
+    border-top: 1px solid var(--border);
+    color: var(--main);
+    background: transparent;
+    font: 600 1rem/1.5 var(--sans);
+    cursor: pointer;
   }
-
-  .commit-list li {
-    display: flex;
-    align-items: baseline;
-    gap: 7px;
-    padding: 5px 7px;
-    border-radius: 7px;
-    background: var(--surface-2);
-    font-size: 11.5px;
-    line-height: 1.35;
-  }
-
-  .commit-sha {
-    font: 500 11px var(--mono);
-    color: var(--text-2);
-    flex-shrink: 0;
-  }
-
-  .commit-subject {
-    color: var(--text);
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-
-  .links-block {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .link-chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .link-chip {
-    min-height: 44px;
-    padding: 6px 10px;
-    font-size: 11.5px;
-    max-width: 100%;
-    overflow-wrap: anywhere;
-  }
-
+  .commit-list li { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 8px; }
+  .link-chips { margin-top: 8px; }
   pre {
     margin: 0;
-    padding: 7px 8px;
-    max-height: 10rem;
-    overflow: auto;
-    border-radius: 7px;
-    background: var(--surface-2);
-    color: var(--text-2);
-    font: 11px/1.5 var(--mono);
-  }
-
-
-  .flow, .evidence-region { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
-
-  .panes {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 7px;
-    align-items: start;
-  }
-
-  .timeline-region { min-width: 0; }
-  .region-head { margin: 4px 0 8px; font-size: 1.25rem; font-weight: 600; }
-
-  .timeline {
-    list-style: none;
-    margin: 0;
-    background: var(--surface);
-    border: 1px solid var(--border-dim);
-    border-radius: 11px;
-    padding: 11px 12px;
-    display: flex;
-    flex-direction: column;
-  }
-
-  @media (min-width: 1260px) {
-    .panes:has(.timeline-region):has(.evidence-region) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+    padding: 12px;
+    border-radius: 8px;
+    background: var(--inset);
   }
 </style>

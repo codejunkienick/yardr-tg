@@ -242,6 +242,7 @@ describe("media compare and zoom helpers", () => {
     });
     assert.equal((body.match(/class="[^"]*\bname\b/g) ?? []).length, 3);
     assert.match(body, /a-very-long-recording-name-that-must-wrap\.mp4/);
+    assert.match(body, /aria-label="2 of 3 · dup-before.png"/);
     assert.match(body, /Compare latest 2/);
     assert.match(body, /Select two/);
     assert.doesNotMatch(body, /Pick 2 images/);

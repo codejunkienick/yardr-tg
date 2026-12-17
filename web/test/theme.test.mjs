@@ -112,9 +112,16 @@ describe("mini app theme tokens", () => {
   });
 
   test("primary controls share the Telegram button pair", () => {
+    assert.match(
+      read("App.svelte"),
+      /class="action-btn ask-wait telegram-action"/,
+    );
+    assert.match(
+      read("ParcelDetail.svelte"),
+      /class="ask-open-btn telegram-action"/,
+    );
     for (const [file, selector] of [
-      ["App.svelte", ".action-btn.ask-wait {"],
-      ["ParcelDetail.svelte", ".ask-open-btn {"],
+      ["base.css", "button.telegram-action {"],
       ["InboxDetail.svelte", ".next-btn {"],
       ["MediaGallery.svelte", ".action-btn.primary {"],
     ]) {

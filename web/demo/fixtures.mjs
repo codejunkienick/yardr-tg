@@ -1,3 +1,4 @@
+import { readerData } from "./reader.mjs";
 // Shared synthetic data. Nothing under demo/ is imported by Vite.
 export const now = Date.UTC(2026, 10, 2, 12);
 const ago = (minutes) => new Date(now - minutes * 60000).toISOString();
@@ -170,7 +171,14 @@ export function fixtures(lang) {
       { stage: "Build", attempt: 1, status: "upcoming" },
     ],
   };
-  return { home, empty, detail };
+  return {
+    home,
+    empty,
+    detail,
+    reader: readerData(detail, lang, ago),
+    // Two seconds of synthetic color bars, VP8 in a WebM container.
+    clip: "GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwH/////////EU2bdKtNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHLTbuMU6uEElTDZ1OsggEZ7AEAAAAAAABoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmpSrXsYMPQkBNgIxMYXZmNjMuMS4xMDJXQYxMYXZmNjMuMS4xMDIWVK5rya4BAAAAAAAAQNeBAXPFiKls/skoGf4ynIEAIrWcg3VuZIiBAIaFVl9WUDiDgQEj44OEHc1lAOCRsIIBQLqBtJqBAlWwhFW5gQESVMNn1nNzn2PAgGfImUWjh0VOQ09ERVJEh4xMYXZmNjMuMS4xMDJzc7FjwItjxYipbP7JKBn+MmfIoEWjh0VOQ09ERVJEh5NMYXZjNjMuMS4xMDIgbGlidnB4H0O2dUEV54EAo0DRgQAAgNASAJ0BKkABtAAARwiFhYiFhIgCAgMgdQv4D+KumB/AGVAbj/u1X9AQzSp8ENVSa7iHVUmu4h1VJruIdVSa7iHVUmu4h1VJruIdVSa7iHVUmu4h1VJruIdVSa7iHVUmu4h1VJruIdVNhVyzq5UpBVo8PeI3lx9jrKJczahcNVSa7iHVUmu4h1VJruIdVSa7iHVUmu4h1VJruIdVSa7iG8D+/udXitRBZvDW5znOfsub//w4iY5/4HxuikMZVnIBX8BRF5oPgfG4yrxlWACjnYEB9ACxAgAFEKwAGAAYWC/0AAiABDNfrXJPlYAAo52BA+gAsQIABRCsABgAGFgv9AAIgAQzX61yT5WAAB9DtnWj54IF3KOdgQAAALECAAUQrAAYABhYL/QACIAEM1+tck+VgAA=",
+  };
 }
 
 // Runs in the intercepted SDK response. No real Telegram session or transport.
@@ -203,6 +211,7 @@ export function install({
   Date.now = () => now;
   const demo = { reads: [], writes: [], blocked: 0, mode };
   window.demo = demo;
+  demo.readerData = data.reader;
   window.Telegram = {
     WebApp: {
       themeParams,
@@ -228,6 +237,12 @@ export function install({
     "/home": data.home,
     "/inbox?scope=mine": { items: [], limited: [], unavailable: [] },
     "/beads/mx-101": data.detail,
+    ...Object.fromEntries(
+      data.reader.children.map((child) => [
+        `/beads/${child.id}`,
+        { ...child, asks: [], stops: [] },
+      ]),
+    ),
     "/beads/mx-109": { ...data.home.parcels.at(-1), asks: [], stops: [] },
   };
   window.fetch = async (url, init = {}) => {
@@ -238,6 +253,35 @@ export function install({
     ) {
       if ((init.method ?? "GET") === "GET") {
         demo.reads.push(path);
+        if (path === "/beads/mx-101" && demo.variant)
+          return Response.json(data.reader[demo.variant]);
+        if (path === "/beads/mx-101/screen")
+          return demo.ended
+            ? Response.json({}, { status: 404 })
+            : Response.json(data.reader.screen);
+        if (path === "/media/mx-101/missing" && !demo.recovered)
+          return Response.json({}, { status: 404 });
+        if (path === "/media/mx-101/video")
+          return new Response(Uint8Array.fromBase64(data.clip), {
+            headers: { "Content-Type": "video/webm" },
+          });
+        if (
+          ["before", "after", "missing"].some(
+            (name) => path === `/media/mx-101/${name}`,
+          )
+        ) {
+          const warm = path.endsWith("after");
+          const art = `<svg xmlns="http://www.w3.org/2000/svg" width="720" height="720" viewBox="0 0 720 720">
+            <rect width="720" height="720" fill="${warm ? "#edb87a" : "#84b7bc"}"/>
+            <circle cx="410" cy="324" r="181" fill="${warm ? "#f36040" : "#ffe9b6"}"/>
+            <path d="M0 467 Q170 343 359 436 T720 390 V720 H0" fill="${warm ? "#a04c40" : "#317687"}"/>
+            <path d="M0 487 Q171 561 352 489 T720 465 V720 H0" fill="#183250"/>
+            <g font-family="sans-serif" font-weight="bold"><text x="46" y="105" font-size="72" fill="#183250">LOW TIDE</text>
+            <text x="48" y="654" font-size="32" letter-spacing="9" fill="#ffefd6">PACIFIC / 08</text></g></svg>`;
+          return new Response(art, {
+            headers: { "Content-Type": "image/svg+xml" },
+          });
+        }
         if (path === "/media/mx-101/cover") {
           const art =
             '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"><rect width="400" height="400" fill="#153450"/><circle cx="200" cy="200" r="160" fill="#77baff"/></svg>';

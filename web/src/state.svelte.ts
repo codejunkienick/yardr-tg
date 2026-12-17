@@ -22,6 +22,7 @@ import {
   LineReader,
   TimersActivity,
 } from "./linesActivity.svelte";
+import { isImageItem, remapSelection } from "./media";
 import { haptic, parseStartBead, webApp } from "./telegram";
 
 export type Tab = "parcels" | "lines";
@@ -489,6 +490,7 @@ export class MiniState {
 
   #markExpired() {
     this.#eventsExpired = true;
+    this.#clearToast();
     this.#homeRequest?.abort();
     this.#detailRequest?.abort();
     this.homeLoading = false;
@@ -752,6 +754,7 @@ export class MiniState {
   // Ends the open parcel context: no request, timer, media or child history
   // of it survives, so the next view never shows its fields.
   #closeDetail() {
+    this.#clearToast();
     clearTimeout(this.#detailRefreshTimer);
     this.#detailRefreshTimer = undefined;
     this.#detailRefreshDeadline = 0;
@@ -904,6 +907,7 @@ export class MiniState {
     this.mediaIndex = refresh ? this.mediaIndex : undefined;
     this.mediaCompare = refresh ? this.mediaCompare : undefined;
     if (!refresh) this.mediaNoteOpen = false;
+    if (this.detailID && this.detailID !== id) this.#clearToast();
     this.detailID = id;
     this.#syncCrew();
     this.detailLoading = true;
@@ -920,6 +924,28 @@ export class MiniState {
       if (request.signal.aborted) return;
       if (result?.id !== id)
         throw new Error("Invalid Mini App detail response");
+      // Rebind open overlays before publishing the new list, including when
+      // every attachment disappears and the gallery itself unmounts.
+      if (refresh && (this.mediaIndex !== undefined || this.mediaCompare)) {
+        const before = this.detail?.media ?? [];
+        const after = result.media ?? [];
+        if (this.mediaIndex !== undefined) {
+          [this.mediaIndex] = remapSelection(
+            [this.mediaIndex],
+            before,
+            after,
+            () => true,
+          );
+          if (this.mediaIndex === undefined) this.mediaNoteOpen = false;
+        }
+        if (this.mediaCompare) {
+          const pair = remapSelection(this.mediaCompare, before, after, (i) =>
+            isImageItem(after[i]),
+          );
+          this.mediaCompare =
+            pair.length === 2 ? [pair[0], pair[1]] : undefined;
+        }
+      }
       this.detail = result;
       this.detailUpdatedAt = Date.now();
     } catch (err) {
@@ -960,7 +986,8 @@ export class MiniState {
   // shown they refuse without a request, so an armed control never lands on
   // another ID; the server still checks the revision.
   actionsFor(id: string) {
-    const live = () => this.detailID === id && this.detail?.id === id;
+    const live = () =>
+      !this.#eventsExpired && this.detailID === id && this.detail?.id === id;
     return {
       writeBead: (move?: Move, note?: string, revision?: string) =>
         live() ? this.writeBead(move, note, revision) : undefined,
@@ -969,6 +996,16 @@ export class MiniState {
         live() ? this.toggleHold(hold, revision, id) : undefined,
       cancelBead: (reason: string, revision?: string) =>
         live() ? this.cancelBead(reason, revision) : undefined,
+      interruptSession: async (bead: string) => {
+        if (!live() || bead !== id || !this.detail?.working)
+          throw new RequestError(404);
+        try {
+          await this.api.interrupt(id);
+        } catch (err) {
+          if (err instanceof RequestError && err.expired) this.#markExpired();
+          throw err;
+        }
+      },
       openAsk: (cardID: string) =>
         live() ? this.openAskFor(id, cardID) : undefined,
     };
@@ -1181,18 +1218,19 @@ export class MiniState {
     this.toast = message;
     this.toastAction = action;
     clearTimeout(this.#toastTimer);
-    this.#toastTimer = setTimeout(() => {
-      this.toast = "";
-      this.toastAction = undefined;
-    }, durationMs);
+    this.#toastTimer = setTimeout(() => this.#clearToast(), durationMs);
+  }
+
+  #clearToast() {
+    this.toast = "";
+    this.toastAction = undefined;
+    clearTimeout(this.#toastTimer);
   }
 
   runToastAction = () => {
     const action = this.toastAction;
     if (!action || this.writing) return;
-    this.toast = "";
-    this.toastAction = undefined;
-    clearTimeout(this.#toastTimer);
+    this.#clearToast();
     action.run();
   };
 
@@ -1289,7 +1327,8 @@ export class MiniState {
 
   writeBead = async (move?: Move, note = "", expectedRevision?: string) => {
     const revision = expectedRevision || this.detail?.revision;
-    if (!this.detail || !revision || this.writing) return;
+    if (this.#eventsExpired || !this.detail || !revision || this.writing)
+      return;
     const { id } = this.detail;
     this.writing = true;
     try {
@@ -1314,7 +1353,8 @@ export class MiniState {
 
   addNote = async (text: string): Promise<boolean> => {
     const trimmed = text.trim();
-    if (!this.detail || !trimmed || this.writing) return false;
+    if (this.#eventsExpired || !this.detail || !trimmed || this.writing)
+      return false;
     const { id } = this.detail;
     this.writing = true;
     try {
@@ -1341,7 +1381,14 @@ export class MiniState {
   ) => {
     const id = beadID || this.detail?.id;
     const revision = expectedRevision || this.detail?.revision;
-    if (!id || !revision || this.writing) return;
+    if (
+      this.#eventsExpired ||
+      !id ||
+      this.detailID !== id ||
+      !revision ||
+      this.writing
+    )
+      return;
     this.writing = true;
     try {
       const res = await this.#post<{
@@ -1354,8 +1401,8 @@ export class MiniState {
       const nextRev = res.revision;
       void this.loadHome();
       if (this.detailID === id) await this.#loadDetail(id, true);
-      const undoRev =
-        nextRev || (this.detailID === id ? this.detail?.revision : undefined);
+      if (this.detailID !== id || this.#eventsExpired) return;
+      const undoRev = nextRev || this.detail?.revision;
       const message = this.tr(nextHold ? "mini.bead_held" : "mini.bead_unheld");
       if (allowUndo && undoRev) {
         this.showToast(
@@ -1379,7 +1426,14 @@ export class MiniState {
   cancelBead = async (reason: string, expectedRevision?: string) => {
     const trimmed = reason.trim();
     const revision = expectedRevision || this.detail?.revision;
-    if (!this.detail || !revision || !trimmed || this.writing) return;
+    if (
+      this.#eventsExpired ||
+      !this.detail ||
+      !revision ||
+      !trimmed ||
+      this.writing
+    )
+      return;
     const { id } = this.detail;
     this.writing = true;
     try {

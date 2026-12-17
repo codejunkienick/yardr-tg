@@ -21,7 +21,7 @@ const {
     suite: { type: "string", default: "all" },
   },
 });
-const suites = { parcels };
+const suites = { parcels, reader };
 assert.match(base, /^[0-9a-f]{40}$/);
 assert(suite === "all" || Object.hasOwn(suites, suite));
 const git = (...args) =>
@@ -132,6 +132,8 @@ const wait = (condition) =>
   );
 const click = (selector) => dom(`q('${selector}').click()`);
 const files = [];
+let textContrast = 21,
+  focusContrast = 21;
 let prefix, width, height, before;
 async function size(w, h) {
   width = w;
@@ -162,11 +164,20 @@ async function shot(name, selector) {
   );
   if (!before) {
     const issues =
-      await dom(`return [...document.querySelectorAll('main, nav, button, .rows, .reader-body, dialog, .toolbar, .ask-banner')].filter(el=>{
+      await dom(`return [...document.querySelectorAll('main, nav, button, .reader a, .reader textarea, .rows, .reader-body, dialog, .toolbar, .ask-banner')].filter(el=>{
     const r=el.getBoundingClientRect();
-    return r.width && (el.scrollWidth>el.clientWidth+1 || (el.matches('button') && (r.width<44 || r.height<44 || r.left<0 || r.right>innerWidth+1)));
+    return r.width && (el.scrollWidth>el.clientWidth+1 || (el.matches('button, .reader a, .reader textarea') && (r.width<44 || r.height<44 || r.left<0 || r.right>innerWidth+1)));
    }).map(el=>el.className)`);
     assert.deepEqual(issues, [], `${prefix} ${name} ${issues}`);
+    if (prefix.startsWith("reader-")) {
+      const [text, focus] = await dom(`return (${readerContrast})()`);
+      textContrast = Math.min(textContrast, text);
+      focusContrast = Math.min(focusContrast, focus);
+      assert(
+        text >= 4.5 && focus >= 3,
+        `${prefix} ${name} contrast ${text} / ${focus}`,
+      );
+    }
   }
   const path = `${out}/${prefix}-${name}.png`;
   const png = Buffer.from(
@@ -179,7 +190,12 @@ async function shot(name, selector) {
   files.push(path);
 }
 
-const key = (key) => send("Input.dispatchKeyEvent", { type: "keyDown", key });
+const key = (key) =>
+  send("Input.dispatchKeyEvent", {
+    type: "keyDown",
+    key,
+    windowsVirtualKeyCode: key === "Escape" ? 27 : 0,
+  });
 const turn = () =>
   dom(
     `[...document.querySelectorAll('.fbtn')].find(b=>b.textContent.includes(${JSON.stringify(scenario.strings["mini.chip.your_turn"])})).click()`,
@@ -300,6 +316,249 @@ async function parcels() {
     scenario.strings["mini.session_expired"],
   );
 }
+// Measure computed ink on opaque chrome. Photo overlays and the two-tone
+// handle need visual inspection against the actual images.
+function readerContrast() {
+  const luminance = (rgb) => {
+    const [r, g, b] = rgb.match(/\d+/g).map((n) => {
+      const x = Number(n) / 255;
+      return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  function ratio(ink, el) {
+    let bg = getComputedStyle(el).backgroundColor;
+    while (bg === "rgba(0, 0, 0, 0)" && el.parentElement) {
+      el = el.parentElement;
+      bg = getComputedStyle(el).backgroundColor;
+    }
+    if (bg.startsWith("rgba")) return 21;
+    const a = luminance(ink),
+      b = luminance(bg);
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  }
+  let text = 21,
+    focus = 21;
+  for (const el of document.querySelectorAll(".reader *")) {
+    if (!el.getClientRects().length) continue;
+    const css = getComputedStyle(el);
+    if (
+      el.matches("textarea") ||
+      [...el.childNodes].some(
+        (node) => node.nodeType === 3 && node.textContent.trim(),
+      )
+    )
+      text = Math.min(text, ratio(css.color, el));
+    if (el.matches(":focus-visible") && css.outlineStyle !== "none")
+      focus = Math.min(focus, ratio(css.outlineColor, el.parentElement));
+  }
+  return [text, focus];
+}
+
+async function reader() {
+  await launch();
+  if (width === 320)
+    await dom("document.documentElement.style.fontSize='125%'");
+  const open = async (variant) => {
+    await dom(`demo.variant='${variant}';q('.parcel[data-id=mx-101]').click()`);
+    await wait("q('.detail-head')");
+    if (!before) await wait("q('.reader-bar .note-trigger')");
+  };
+  const back = async () => {
+    await dom("demo.back()");
+    await wait("!q('.reader')");
+  };
+  const view = async (name, selector, block = "start") => {
+    await wait(`q('${selector}')`);
+    await dom(`q('${selector}').scrollIntoView({block:'${block}'})`);
+    await shot(name, selector);
+  };
+  const refresh = () => click(".reader-bar .icon-btn, .tabbar .icon-btn");
+  const input = (selector, value) =>
+    dom(
+      `const el=q('${selector}');el.focus();el.value=${JSON.stringify(value)};el.dispatchEvent(new Event('input',{bubbles:true}))`,
+    );
+  const ru = scenario.lang === "ru";
+  const keyboard = async (show) => {
+    if (width > 390) return;
+    await dom(
+      show
+        ? `
+      const kb=document.createElement("div");
+      kb.id="demo-keyboard";
+      kb.style.cssText="position:fixed;z-index:99;inset:auto 0 0 0;height:270px;display:grid;place-content:center;gap:10px;background:var(--surface-2);color:var(--text);font:16px system-ui";
+      for(const row of ${JSON.stringify(ru ? ["йцукенгшщзх", "фывапролдж", "ячсмитьбю", " "] : ["qwertyuiop", "asdfghjkl", "zxcvbnm", " "])}){
+        const line=document.createElement("div");line.style="display:flex;justify-content:center;gap:4px";
+        for(const letter of row){const cap=document.createElement("span");cap.textContent=letter;cap.style="width:"+(letter===" "?"42":"7")+"vw;padding:10px 0;text-align:center;border-radius:5px;background:var(--surface)";line.append(cap)}
+        kb.append(line);
+      }
+      (q("dialog[open]")||document.body).append(kb);
+      Object.defineProperty(visualViewport,"height",{value:innerHeight-270,configurable:true});
+      visualViewport.dispatchEvent(new Event("resize"));
+    `
+        : `q("#demo-keyboard").remove();delete visualViewport.height;visualViewport.dispatchEvent(new Event("resize"))`,
+    );
+  };
+
+  await open("");
+  await shot("single", ".ask-wait");
+  if (!before)
+    await wait(
+      "!q('.ask-open-btn') && document.querySelectorAll('.reader .telegram-action').length===1",
+    );
+  await back();
+  await open("multiple");
+  await shot("weighty", ".ask-weighty");
+  await view(
+    "multiple",
+    ".ask-banner:last-of-type .ask-open-btn, .ask-banner + .ask-banner",
+    "center",
+  );
+  if (!before) {
+    assert.equal(
+      await dom("return document.querySelectorAll('.ask-open-btn').length"),
+      2,
+    );
+    assert.match(await dom("return q('.ask-wait').textContent"), /1/);
+  }
+  await back();
+  await open("defaults");
+  await shot("defaults", ".quiet-ask");
+  await back();
+  await open("work");
+  await click(before ? ".actionbar button[aria-expanded]" : ".note-trigger");
+  await wait("q('.note-form textarea:focus')");
+  await input(
+    ".note-form textarea",
+    ru ? "Проверьте обложки перед выпуском." : "Check artwork before release.",
+  );
+  await keyboard(true);
+  await shot("note", ".note-send");
+  if (!before && width <= 390)
+    await wait(
+      "q('.note-send').getBoundingClientRect().bottom<=q('.actionbar').getBoundingClientRect().top",
+    );
+  await keyboard(false);
+  await click(".note-actions button");
+  await click(".reader-body .actions button:first-child");
+  await wait("q('.review-panel textarea') && q('.confirm-btn').disabled");
+  await view("review", ".review-panel", "nearest");
+  await click(".review-panel .actions button");
+  const more = ".reader-body .actions button:last-child";
+  await click(more);
+  await view("more", ".picker", "nearest");
+  await click(".picker button:not(.secondary-btn,.danger-btn)");
+  await view("release", ".review-panel", "nearest");
+  await click(".review-panel .actions button");
+  await click(more);
+  await click(".danger-btn");
+  await wait("q('.terminal-panel textarea') && q('.confirm-btn').disabled");
+  await view("cancel", ".terminal-panel", "nearest");
+  if (!before) {
+    await input(".terminal-panel textarea", "draft");
+    await dom("demo.readerData.work.revision='deaf42'");
+    await refresh();
+    await wait(
+      "!q('.picker') && q('.detail-meta').textContent.includes('deaf42')",
+    );
+    await dom("demo.readerData.work.revision='ac75df4'");
+    await refresh();
+    await wait("q('.detail-meta').textContent.includes('ac75df')");
+    await click(more);
+    await click(".danger-btn");
+  }
+  await view("children", ".children-card");
+  await click(".child-row");
+  await wait(
+    "q('.detail-meta')?.textContent.includes('mx-201') && !q('.review-panel')",
+  );
+  await shot("child", ".detail-head");
+  if (!before) await wait("q('.note-trigger') && !q('.reader-body .actions')");
+  await dom("demo.back()");
+  await wait("q('.children-card') && !q('.picker')");
+  await view("history", ".timeline-region");
+  await click(".gap-btn");
+  await wait("q('.gap-btn[aria-expanded=true]')");
+  await click(".gap-btn");
+  await click(".peek-toggle");
+  await view("worker", ".peek-card .term-screen", "center");
+  if (!before) {
+    await click(".peek-danger");
+    await wait("q('.interrupt-arm')");
+    await dom("demo.readerData.screen.session='replacement'");
+    await click(".peek-actions button:nth-child(2)");
+    await wait(
+      "!q('.interrupt-arm') && q('.peek-meta').textContent.includes('replacement')",
+    );
+    await click(".peek-danger");
+    await dom("demo.ended=true");
+    await click(".peek-actions button:nth-child(2)");
+    await wait("!q('.peek-danger') && !q('.term-screen') && q('.peek-status')");
+  }
+  await click(".peek-toggle");
+  await view("evidence", ".evidence-region");
+  await dom("q('#media-heading').scrollIntoView()");
+  await wait("q('.tile:first-child .state')");
+  await dom("q('.tile:last-child').scrollIntoView({block:'end'})");
+  await wait(
+    "q('.tile[data-i=\"1\"] img')?.naturalWidth && q('.tile[data-i=\"2\"] img')?.naturalWidth && q('.tile video')?.readyState>=1",
+  );
+  await view("gallery", "#media-heading");
+  await dom("demo.recovered=true;q('.tile').click()");
+  await wait("q('.tile img')?.naturalWidth && q('.tile:first-child img')");
+  await click('.tile[data-i="1"]');
+  await wait("q('dialog img')?.naturalWidth");
+  await dom(
+    "q('dialog img').dispatchEvent(new MouseEvent('dblclick',{bubbles:true,clientX:innerWidth/2,clientY:innerHeight/2}))",
+  );
+  await shot("zoom", ".reset-btn");
+  await key("0");
+  await wait("!q('.reset-btn')");
+  await click(".note-btn");
+  await click(".chip-btn");
+  await wait("q('.feedback-sheet textarea:focus')?.value");
+  await keyboard(true);
+  await shot("feedback", ".feedback-sheet");
+  if (!before && width <= 390)
+    await wait(
+      "q('.sheet-send').getBoundingClientRect().bottom<=visualViewport.height",
+    );
+  await keyboard(false);
+  await dom("demo.back()");
+  await wait("q('.note-btn:focus')");
+  await key("Escape");
+  await wait("!q('dialog') && q('.tile:focus')");
+  await dom("await new Promise(requestAnimationFrame)");
+  await click('.tile[data-i="3"]');
+  await wait("q('dialog video[controls]')?.readyState>=2");
+  await shot("video", "dialog video");
+  await dom("demo.back()");
+  await wait("!q('dialog')");
+  await click(".heading-row .primary");
+  await wait(
+    "q('.layer-before')?.naturalWidth && q('.layer-after')?.naturalWidth",
+  );
+  await dom("q('.divider').focus()");
+  await key("ArrowRight");
+  await shot("slider", '.divider[aria-valuenow="55"]');
+  await click(".mode-btn:last-child");
+  await shot("side", ".two-up img");
+  await dom("demo.back()");
+  await wait("!q('dialog') && q('.heading-row .primary:focus')");
+  await click(".heading-row .action-btn:last-child");
+  await click('.tile[data-i="1"]');
+  await view("selection", "#media-heading");
+  await click('.tile[data-i="2"]');
+  await wait("q('.divider')");
+  if (!before) {
+    await dom("demo.readerData.work.media.splice(1,1)");
+    await refresh();
+    await wait("!q('dialog') && q('.tile[data-i=\"1\"]:focus')");
+  }
+  assert.equal(await dom("return demo.writes.length + demo.blocked"), 0);
+  console.log(prefix, "reader, 0 POST");
+}
+
 let scenario;
 try {
   const { targetInfos } = await send("Target.getTargets");
@@ -308,6 +567,7 @@ try {
     flatten: true,
   }));
   await send("Fetch.enable");
+  await send("Emulation.setTimezoneOverride", { timezoneId: "UTC" });
   await send("Emulation.setFocusEmulationEnabled", { enabled: true });
   await send("Emulation.setEmulatedMedia", {
     features: [{ name: "prefers-reduced-motion", value: "reduce" }],
@@ -350,6 +610,8 @@ try {
     assert(paths.has(file.replace("-before-", "-after-")));
   }
   writeFileSync(`${out}/${suite}.txt`, `${files.sort().join("\n")}\n`);
+  if (textContrast < 21)
+    console.log("Reader minimum contrast", { textContrast, focusContrast });
   console.log(files.length, "PNGs", out);
 } finally {
   if (browser.exitCode === null) browser.kill();

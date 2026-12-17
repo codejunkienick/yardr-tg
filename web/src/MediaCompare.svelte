@@ -9,6 +9,7 @@
     beforeAsset,
     afterAsset,
     tr,
+    retry,
     onClose,
   }: {
     beforeItem: MediaItem;
@@ -16,6 +17,7 @@
     beforeAsset: MediaEntry;
     afterAsset: MediaEntry;
     tr: Translate;
+    retry: () => void;
     onClose: () => void;
   } = $props();
 
@@ -94,7 +96,7 @@
     event.preventDefault();
     onClose();
   }}
-  onclose={() => onClose()}
+  onclose={() => { if (dialog?.isConnected) onClose(); }}
 >
   <header>
     <fieldset class="mode-switch" aria-label={tr("mini.media_compare")}>
@@ -195,24 +197,29 @@
         </div>
       {/if}
     {:else if beforeAsset === "failed" || afterAsset === "failed"}
-      <span role="status">{tr("mini.media_unavailable")}</span>
+      <div class="unavailable" role="status">
+        {tr("mini.media_unavailable")}
+        <button type="button" class="ctl" onclick={retry}>{tr("mini.retry")}</button>
+      </div>
     {:else}
       <span role="status">{tr("mini.loading")}</span>
     {/if}
   </div>
 
-  <footer>
-    <div class="meta-pair">
-      <div class="meta-col">
-        <span class="pane-tag">{beforeBadge}</span>
-        <strong>{beforeLabel}</strong>
+  {#if layout === "slider" || typeof beforeAsset !== "object" || typeof afterAsset !== "object"}
+    <footer>
+      <div class="meta-pair">
+        <div class="meta-col">
+          <span class="pane-tag">{beforeBadge}</span>
+          <strong>{beforeLabel}</strong>
+        </div>
+        <div class="meta-col right">
+          <strong>{afterLabel}</strong>
+          <span class="pane-tag">{afterBadge}</span>
+        </div>
       </div>
-      <div class="meta-col right">
-        <strong>{afterLabel}</strong>
-        <span class="pane-tag">{afterBadge}</span>
-      </div>
-    </div>
-  </footer>
+    </footer>
+  {/if}
 </dialog>
 
 <style>
@@ -226,14 +233,14 @@
     margin: 0;
     padding: var(--sa-t) var(--sa-r) var(--sa-b) var(--sa-l);
     border: 0;
-    background: #0c0d10;
-    color: #f0f1f4;
+    background: var(--paper);
+    color: var(--main);
     overscroll-behavior: contain;
   }
 
   dialog[open] {
     display: grid;
-    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(140px, 1fr) auto;
   }
 
   header,
@@ -243,47 +250,60 @@
     justify-content: space-between;
     gap: 10px;
     padding: 10px 12px;
-    background: #16181d;
+    background: var(--bar-bg);
   }
 
   .mode-switch {
+    min-width: 0;
     display: inline-flex;
     gap: 4px;
     margin: 0;
     padding: 3px;
-    border: 1px solid #30343d;
+    border: 1px solid var(--border);
     border-radius: 9px;
-    background: #101216;
+    background: var(--paper);
   }
 
   .mode-btn {
     min-height: 44px;
-    padding: 0 11px;
+    padding: 4px 8px;
     border: 1px solid transparent;
     border-radius: 6px;
     background: transparent;
-    color: #b9bdc8;
-    font: 600 12px var(--sans);
+    color: var(--secondary);
+    font: 600 .875rem/1.4 var(--sans);
   }
 
   .mode-btn[aria-pressed="true"] {
-    border-color: #4b505d;
-    background: #272b34;
-    color: #f0f1f4;
+    border-color: var(--accent);
+    background: var(--selected);
+    color: var(--main);
   }
 
   .close-btn {
     flex: none;
     min-width: 44px;
     min-height: 44px;
-    border: 1px solid #3b3f49;
+    border: 1px solid var(--border);
     border-radius: 8px;
-    background: #23262e;
-    color: #f0f1f4;
+    background: var(--inset);
+    color: var(--main);
     font: 24px/1 var(--sans);
   }
 
+  .unavailable {
+    display: grid;
+    gap: 12px;
+    padding: 16px;
+    color: var(--main);
+    background: var(--paper);
+    border-radius: 12px;
+  }
+
   .stage {
+    background: #191919;
+    color: white;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
     display: grid;
     place-items: center;
     overflow: hidden;
@@ -316,9 +336,9 @@
     padding: 3px 7px;
     border-radius: 5px;
     background: #0c0d10cc;
-    border: 1px solid #3b3f49;
-    color: #f0f1f4;
-    font: 600 11px var(--mono);
+    border: 1px solid var(--border);
+    color: white;
+    font: 600 .875rem var(--mono);
     pointer-events: none;
   }
 
@@ -363,13 +383,14 @@
     border: 1.5px solid #ffffffdd;
     border-radius: 999px;
     background: #16181de6;
-    color: #f0f1f4;
+    color: white;
     font: 600 14px/1 var(--mono);
     box-shadow: 0 2px 8px #00000088;
   }
 
   .divider:focus-visible .handle {
-    outline: 2px solid var(--focus-ring);
+    outline: 3px solid white;
+    box-shadow: 0 0 0 7px black;
     outline-offset: 2px;
   }
 
@@ -402,13 +423,14 @@
     padding: 6px;
     border: 1px solid #262932;
     border-radius: 8px;
-    background: #121419;
+    background: var(--paper);
   }
 
   .pane img {
     width: 100%;
     height: 100%;
     object-fit: contain;
+    background: #191919;
     min-height: 0;
   }
 
@@ -416,9 +438,11 @@
     display: flex;
     align-items: flex-start;
     gap: 6px;
+    max-height: 10em;
+    overflow: auto;
     min-width: 0;
-    font: 12px var(--mono);
-    color: #b9bdc8;
+    font: .875rem/1.5 var(--mono);
+    color: var(--secondary);
   }
 
   .pane-name {
@@ -429,11 +453,13 @@
     flex: none;
     padding: 2px 6px;
     border-radius: 4px;
-    background: #23262e;
-    border: 1px solid #3b3f49;
-    color: #f0f1f4;
-    font: 600 10px var(--mono);
+    background: var(--inset);
+    border: 1px solid var(--border);
+    color: var(--main);
+    font: 600 .875rem var(--mono);
   }
+
+  footer { max-height: 32dvh; overflow: auto; align-items: flex-start; }
 
   .meta-pair {
     display: flex;
@@ -449,7 +475,7 @@
     align-items: center;
     gap: 6px;
     min-width: 0;
-    font-size: 12px;
+    font-size: .875rem;
   }
 
   .meta-col.right {

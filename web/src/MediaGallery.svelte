@@ -125,6 +125,7 @@
     if (next.pair) {
       comparePair = next.pair;
       comparing = false;
+      remember(event, i);
     }
   }
 
@@ -164,6 +165,9 @@
     const before = prevItems;
     prevItems = items;
     untrack(() => {
+      if (openerIndex >= 0 && before !== items) {
+        openerIndex = remapSelection([openerIndex], before, items, () => true)[0] ?? -1;
+      }
       if (compareSelected.length === 0) return;
       compareSelected = remapSelection(compareSelected, before, items, (i) =>
         isImageItem(items[i], assets.get(items[i].hash)),
@@ -204,7 +208,7 @@
         const target = opener?.isConnected
           ? opener
           : (grid?.querySelector<HTMLElement>(`[data-i="${openerIndex}"]`) ??
-            section?.querySelector<HTMLElement>(".action-btn"));
+            section?.querySelector<HTMLElement>(".action-btn, .tile"));
         target?.focus();
       });
     }
@@ -271,7 +275,8 @@
         data-i={i}
         disabled={comparing && !isImage}
         aria-pressed={comparing ? pickIndex >= 0 : undefined}
-        aria-label={item.name || tr("mini.media_position", { current: i + 1, count: items.length })}
+        aria-label={[tr("mini.media_position", { current: i + 1, count: items.length }), item.name,
+          asset === "failed" && !comparing && tr("mini.retry")].filter(Boolean).join(" · ")}
         onclick={(event) => onTileClick(event, i, isImage)}
       >
         <span class="thumb">
@@ -290,11 +295,11 @@
             <img src={asset.url} alt="" />
           {/if}
         {:else if asset === "failed"}
-          <span class="state">{tr("mini.media_unavailable")} · ↻ {tr("mini.retry")}</span>
+          <span class="state">{tr("mini.media_unavailable")}{#if !comparing} · ↻ {tr("mini.retry")}{/if}</span>
         {:else}
           <span class="state">{tr("mini.loading")}</span>
         {/if}
-        {#if tag}
+        {#if tag && typeof asset === "object" && !asset.video}
           <span class="tag-pill" aria-hidden="true">{tag}</span>
         {/if}
         {#if pickIndex >= 0}
@@ -310,6 +315,7 @@
 {#if selected && index !== undefined}
   <MediaViewer
     item={selected}
+    retry={() => { if (selected) void load(selected.hash, selected.type, true); }}
     asset={assets.get(selected.hash)}
     {index}
     count={items.length}
@@ -329,6 +335,9 @@
 
 {#if compareItems}
   <MediaCompare
+    retry={() => {
+      for (const item of compareItems ?? []) void load(item.hash, item.type, true);
+    }}
     beforeItem={compareItems[0]}
     afterItem={compareItems[1]}
     beforeAsset={assets.get(compareItems[0].hash)}
@@ -345,7 +354,7 @@
     background: var(--surface);
     border: 1px solid var(--border-dim);
     border-radius: 11px;
-    padding: 11px 12px 12px;
+    padding: 16px;
   }
 
   .heading-row {
@@ -360,7 +369,7 @@
   h3 {
     margin: 0;
     color: var(--text);
-    font: 600 12px var(--mono);
+    font: 600 1.125rem var(--sans);
   }
 
   .actions {
@@ -386,20 +395,21 @@
     border-radius: 6px;
     background: var(--surface-2);
     color: var(--text);
-    font: 500 13px var(--sans);
-    white-space: nowrap;
+    font: 600 .875rem/1.4 var(--sans);
+    max-width: 100%;
+    cursor: pointer;
   }
 
   .pick-hint {
     margin: 0 0 8px;
     color: var(--text-2);
-    font-size: 12px;
+    font-size: 1rem;
   }
 
   .grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 104px), 1fr));
-    gap: 8px;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 8rem), 1fr));
+    gap: 12px;
   }
 
   .tile {
@@ -407,14 +417,15 @@
     grid-template-rows: auto auto;
     align-content: start;
     gap: 4px;
-    min-width: 0;
+    min-width: var(--ctl);
+    cursor: pointer;
     min-height: 44px;
     padding: 3px;
     border: 1px solid var(--border-dim);
     border-radius: 8px;
     background: var(--bg);
     color: var(--text-2);
-    font-size: 11px;
+    font: .875rem/1.5 var(--sans);
     text-align: left;
   }
 
@@ -422,6 +433,7 @@
     position: relative;
     display: grid;
     place-items: center;
+    width: 100%;
     aspect-ratio: 4 / 3;
     overflow: hidden;
     border-radius: 6px;
@@ -430,14 +442,14 @@
   }
 
   .state {
-    padding: 4px;
-    line-height: 1.25;
+    padding: 8px;
+    line-height: 1.4;
   }
 
   .name {
     padding: 0 2px 2px;
     color: var(--text);
-    font: 500 12px/1.3 var(--sans);
+    font: 500 .875rem/1.5 var(--sans);
     overflow-wrap: anywhere;
   }
 
@@ -447,7 +459,8 @@
   }
 
   .tile.dimmed {
-    opacity: 0.4;
+    cursor: default;
+    border-style: dashed;
   }
 
   img,
@@ -482,7 +495,7 @@
     border-radius: 4px;
     background: #0c0d10cc;
     color: #f0f1f4;
-    font: 600 10.5px var(--mono);
+    font: 600 .8125rem var(--mono);
     pointer-events: none;
   }
 
@@ -495,9 +508,9 @@
     width: 24px;
     height: 24px;
     border-radius: 999px;
-    background: var(--focus-ring);
-    color: #0c0d10;
-    font: 700 11px/1 var(--mono);
+    background: var(--btn);
+    color: var(--accent-ink);
+    font: 700 .875rem/1 var(--mono);
     pointer-events: none;
   }
 </style>
