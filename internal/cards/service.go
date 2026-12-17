@@ -234,7 +234,10 @@ func (s *Service) Reconcile(ctx context.Context) error {
 	}
 	var first error
 	keep := func(err error) {
-		if err != nil && first == nil {
+		if err == nil {
+			return
+		}
+		if first == nil || (!isRetryableReconcileErr(first) && isRetryableReconcileErr(err)) {
 			first = err
 		}
 	}
@@ -357,8 +360,42 @@ func (s *Service) expire(ctx context.Context) {
 	}
 }
 
+const (
+	defaultReconcileRetry = time.Second
+	maxReconcileRetry     = 60 * time.Second
+	maxReconcileAttempts  = 5
+)
+
+// isRetryableReconcileErr reports whether err is a proven non-delivery or a
+// transient read failure that is safe to retry automatically on a quiet stream.
+// Unconfirmed Telegram sends are never retried.
+func isRetryableReconcileErr(err error) bool {
+	if err == nil || tg.IsUnconfirmed(err) || errors.Is(err, ErrUnconfirmed) {
+		return false
+	}
+	var rl *tg.RateLimitError
+	return errors.As(err, &rl) || tg.IsNotSent(err) ||
+		errors.Is(err, yard.ErrUnavailable) || errors.Is(err, yard.ErrReplacing) || errors.Is(err, yard.ErrAmbiguous)
+}
+
+func reconcileRetryDelay(err error, attempt int, base time.Duration) (time.Duration, bool) {
+	if attempt >= maxReconcileAttempts || !isRetryableReconcileErr(err) {
+		return 0, false
+	}
+	if base <= 0 {
+		base = defaultReconcileRetry
+	}
+	backoff := min(base<<min(attempt, 6), maxReconcileRetry)
+	var rl *tg.RateLimitError
+	if errors.As(err, &rl) {
+		return max(rl.RetryAfter, backoff), true
+	}
+	return backoff, true
+}
+
 // Run holds the yard's cards lock, shared for filtered bridges, until ctx
-// ends. It arms or disarms Push, reconciles after each event of stream and
+// ends. It arms or disarms Push, reconciles after each event of stream,
+// schedules bounded retries for proven non-delivery and transient reads, and
 // expires second steps. The caller runs stream.
 func (s *Service) Run(ctx context.Context, stream *yard.Stream, lockDir, home string) error {
 	lockCards := yard.LockCards
@@ -388,18 +425,45 @@ func (s *Service) Run(ctx context.Context, stream *yard.Stream, lockDir, home st
 	defer sub.Close()
 	tick := time.NewTicker(max(s.opts.ConfirmFor/4, time.Second))
 	defer tick.Stop()
-	reconcile := func() {
-		if err := s.Reconcile(ctx); err != nil && ctx.Err() == nil {
-			s.opts.Log.Warn("cards: reconcile", "err", err)
+	var retryTimer *time.Timer
+	var retryC <-chan time.Time
+	retryAttempts := 0
+	stopRetry := func() {
+		if retryTimer != nil {
+			retryTimer.Stop()
+			retryTimer, retryC = nil, nil
 		}
 	}
-	reconcile()
+	defer stopRetry()
+	reconcile := func(fromRetry bool) {
+		stopRetry()
+		if !fromRetry {
+			retryAttempts = 0
+		}
+		err := s.Reconcile(ctx)
+		if err == nil {
+			retryAttempts = 0
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		s.opts.Log.Warn("cards: reconcile", "err", err)
+		if delay, ok := reconcileRetryDelay(err, retryAttempts, s.opts.RetryBackoff); ok {
+			retryAttempts++
+			retryTimer = time.NewTimer(delay)
+			retryC = retryTimer.C
+		}
+	}
+	reconcile(false)
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-kick:
-			reconcile()
+			reconcile(false)
+		case <-retryC:
+			reconcile(true)
 		case <-tick.C:
 			s.expire(ctx)
 		}

@@ -79,8 +79,11 @@ func (s *Store) EditChecklist(ctx context.Context, c Checklist, tap *ChecklistTa
 	})
 }
 
-func (s *Store) DeleteChecklist(ctx context.Context, mid int64) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM checklists WHERE message_id = ?`, mid)
+// RetireChecklist disables a checklist's interactive UI while keeping its
+// routing row and any pending webhook batches until they deliver (GC removes
+// the row once no batches remain).
+func (s *Store) RetireChecklist(ctx context.Context, mid int64, now time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE checklists SET interactive = 0, button_token = '', updated_at = ? WHERE message_id = ?`, ms(now), mid)
 	return err
 }
 
@@ -146,7 +149,8 @@ func (s *Store) NextChecklistBatch(ctx context.Context) (ChecklistBatch, bool, e
 	var due int64
 	err := s.db.QueryRowContext(ctx, `SELECT b.id, b.message_id, c.conversation_id, c.thread_id, b.title, b.changes, b.due_at
 		FROM checklist_batches b JOIN checklists c ON c.message_id = b.message_id
-		ORDER BY b.due_at LIMIT 1`).Scan(&b.ID, &b.MessageID, &b.ConversationID, &b.ThreadID, &b.Title, &raw, &due)
+		WHERE b.rowid = (SELECT min(b2.rowid) FROM checklist_batches b2 WHERE b2.message_id = b.message_id)
+		ORDER BY b.due_at, b.rowid LIMIT 1`).Scan(&b.ID, &b.MessageID, &b.ConversationID, &b.ThreadID, &b.Title, &raw, &due)
 	if err == nil && json.Unmarshal([]byte(raw), &b.Changes) != nil {
 		err = errors.New("store: checklist batch changes do not decode")
 	}

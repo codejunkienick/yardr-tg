@@ -179,7 +179,7 @@ func (s *Server) apiPoll(ctx context.Context, req request, keyHeader string) (an
 	fp := fingerprint(map[string]any{"conversation": conv, "question": question, "options": options,
 		"quiz": quiz, "correct": p.CorrectOptionID, "explanation": p.Explanation, "multiple": multiple,
 		"anonymous": p.IsAnonymous, "open": p.OpenPeriod, "silent": p.DisableNotification, "effect": p.MessageEffectID})
-	r, _, _ := s.deliverThroughLedger(ctx, ledgerDelivery{
+	r, _ := s.deliverThroughLedger(ctx, ledgerDelivery{
 		key:    key,
 		fp:     fp,
 		route:  rt,

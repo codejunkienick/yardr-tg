@@ -179,6 +179,23 @@ func TestAwarenessRestoreAndDedup(t *testing.T) {
 	if ts := fresh.threads[7]; ts == nil || len(ts.turns) != 1 || ts.turns[0].mid != 62 {
 		t.Fatalf("fresh restore = %+v", ts)
 	}
+	// TurnSent without reply_to persists completion for that conversation only; hook-only turns expire past ReadStateTTL.
+	tr.st.LogMessage(ctx, store.Message{ConversationID: "2", Direction: store.DirectionIn, MessageID: "64", Text: "other conv", At: tr.now})
+	tr.r.aware.Landed(ctx, Route{Conversation: "1", Crew: "c"}, 7, 63, 6, "second")
+	tr.r.aware.Landed(ctx, Route{Conversation: "2", Crew: "c"}, 8, 64, 7, "other conv")
+	tr.r.TurnSent("1", 0)
+	fresh2 := newAwareness(tr.r, nil)
+	fresh2.Restore(ctx)
+	_, s1 := fresh2.ThreadState(7)
+	_, s2 := fresh2.ThreadState(8)
+	if len(s1) != 0 || len(s2) != 1 || s2[0] != `"other conv"` {
+		t.Fatalf("after TurnSent(0): conv1=%q conv2=%q", s1, s2)
+	}
+	tr.now = tr.now.Add(store.ReadStateTTL)
+	fresh2.Expire(tr.now)
+	if _, s2 = fresh2.ThreadState(8); len(s2) != 0 {
+		t.Fatalf("hook-only turn survived past ReadStateTTL: %q", s2)
+	}
 }
 
 func TestStatusPinResumesRefresh(t *testing.T) {

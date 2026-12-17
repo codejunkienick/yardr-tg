@@ -138,8 +138,10 @@ func (r *Relay) editChecklist(ctx context.Context, c store.Checklist, tap *store
 	})
 	var api *tg.APIError
 	if errors.As(err, &api) && api.Code == 400 && strings.Contains(strings.ToLower(api.Description), "message to edit not found") {
-		if err := r.st.DeleteChecklist(ctx, c.MessageID); err != nil {
-			return err
+		save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if rerr := r.st.RetireChecklist(save, c.MessageID, at); rerr != nil {
+			return rerr
 		}
 		return store.ErrNotFound
 	}

@@ -90,31 +90,33 @@ type ledgerDelivery struct {
 // deliverThroughLedger runs the shared ledger-backed send lifecycle:
 // ReserveDeliveryIn -> optional prepare -> LockThreadPost -> send ->
 // WithoutCancel(5s) finalization -> OutboundPosted -> beforeCommit ->
-// commit / afterSend.
+// commit / afterSend. A store finalization failure after send returns an
+// explicit reconciliation receipt retaining any known message id while
+// keeping the ledger row pending so automatic retries never resend.
 // When lockBeforeReserve is set, LockThreadPost is acquired before
 // ReserveDeliveryIn and held through finalization.
-func (s *Server) deliverThroughLedger(ctx context.Context, ld ledgerDelivery) (receipt, bool, error) {
+func (s *Server) deliverThroughLedger(ctx context.Context, ld ledgerDelivery) (receipt, bool) {
 	conv := ld.route.Conversation
 	if ld.lockBeforeReserve {
 		// Hold the thread's draft gate before reserving so overlapping retries wait and replay.
 		unlock, err := s.relay.LockThreadPost(ctx, ld.route.Thread)
 		if err != nil {
-			return receipt{Conversation: conv, Reason: reasonNotSent, FailureKind: transient}, false, nil
+			return receipt{Conversation: conv, Reason: reasonNotSent, FailureKind: transient}, false
 		}
 		defer unlock()
 	}
 	d, reserved, err := s.st.ReserveDeliveryIn(ctx, ld.key, ld.fp, conv, s.now())
 	if errors.Is(err, store.ErrFingerprintMismatch) {
-		return receipt{Conversation: conv, Reason: "idempotency_key_conflict", FailureKind: permanent}, true, nil
+		return receipt{Conversation: conv, Reason: "idempotency_key_conflict", FailureKind: permanent}, true
 	}
 	if err != nil {
 		s.log.Warn("httpapi: delivery reservation failed", "method", ld.method, "err", err)
-		return receipt{Conversation: conv, Reason: reasonNotSent, FailureKind: transient}, false, nil
+		return receipt{Conversation: conv, Reason: reasonNotSent, FailureKind: transient}, false
 	}
 	if !reserved {
 		r := ledgerReceipt(d, nil)
 		r.Conversation = conv
-		return r, true, nil
+		return r, true
 	}
 	if ld.prepare != nil {
 		cleanup, reason := ld.prepare(ctx)
@@ -125,7 +127,7 @@ func (s *Server) deliverThroughLedger(ctx context.Context, ld ledgerDelivery) (r
 			save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
 			_ = s.st.FinishDelivery(save, ld.key, store.DeliveryFailed, "", s.now())
-			return receipt{Conversation: conv, Reason: reason, FailureKind: permanent}, false, nil
+			return receipt{Conversation: conv, Reason: reason, FailureKind: permanent}, false
 		}
 	}
 	var receiptID string
@@ -147,15 +149,14 @@ func (s *Server) deliverThroughLedger(ctx context.Context, ld ledgerDelivery) (r
 	defer cancel()
 	if err != nil {
 		if ferr := s.st.FinishDelivery(save, ld.key, statusOf(err), "", s.now()); ferr != nil {
-			if ld.commit != nil {
-				return receipt{}, false, ferr
-			}
-			s.log.Error("httpapi: delivery outcome not recorded", "err", ferr)
+			s.log.Error("httpapi: delivery outcome not recorded", "method", ld.method, "err", ferr)
+			return receipt{Conversation: conv, Reason: reasonAmbiguous, FailureKind: permanent}, false
 		}
 		r := telegramReceipt(err)
 		r.Conversation = conv
-		return r, false, nil
+		return r, false
 	}
+	firstID, _, _ := strings.Cut(receiptID, ",")
 	if !ld.skipOutboundPosted {
 		s.relay.OutboundPosted(ld.route.Thread, conv)
 	}
@@ -163,18 +164,20 @@ func (s *Server) deliverThroughLedger(ctx context.Context, ld ledgerDelivery) (r
 	if ld.beforeCommit != nil {
 		ld.beforeCommit(save, receiptID)
 	}
+	var cerr error
 	if ld.commit != nil {
-		if cerr := ld.commit(save, receiptID); cerr != nil {
-			return receipt{}, false, cerr
-		}
-	} else if ferr := s.st.FinishDelivery(save, ld.key, store.DeliverySent, receiptID, s.now()); ferr != nil {
-		s.log.Error("httpapi: delivery outcome not recorded", "err", ferr)
+		cerr = ld.commit(save, receiptID)
+	} else {
+		cerr = s.st.FinishDelivery(save, ld.key, store.DeliverySent, receiptID, s.now())
+	}
+	if cerr != nil {
+		s.log.Error("httpapi: delivery outcome not recorded", "method", ld.method, "msg", firstID, "err", cerr)
+		return receipt{MessageID: firstID, Conversation: conv, Reason: reasonAmbiguous, FailureKind: permanent}, false
 	}
 	if ld.afterSend != nil {
 		ld.afterSend(save, receiptID)
 	}
-	firstID, _, _ := strings.Cut(receiptID, ",")
-	return receipt{Delivered: true, MessageID: firstID, Conversation: conv}, false, nil
+	return receipt{Delivered: true, MessageID: firstID, Conversation: conv}, false
 }
 
 // replaceThroughLedger is deliverThroughLedger for ld's edit of the existing
@@ -202,11 +205,7 @@ func (s *Server) replaceThroughLedger(ctx context.Context, ld ledgerDelivery, mi
 	ld.commit = func(save context.Context, _ string) error {
 		return s.st.FinishReplacement(save, ld.key, mid, asks, s.now())
 	}
-	r, replayed, err := s.deliverThroughLedger(ctx, ld)
-	if err != nil {
-		s.log.Error("httpapi: replacement outcome not recorded", "msg", mid, "err", err)
-		return receipt{Conversation: ld.route.Conversation, Reason: reasonAmbiguous, FailureKind: permanent}, false
-	}
+	r, replayed := s.deliverThroughLedger(ctx, ld)
 	r.Replaced = r.Delivered
 	return r, replayed
 }
@@ -376,7 +375,7 @@ func (s *Server) send(ctx context.Context, o outbound) receipt {
 				}
 			}
 		}
-		r, replayed, _ = s.deliverThroughLedger(ctx, ld)
+		r, replayed = s.deliverThroughLedger(ctx, ld)
 	}
 	if !r.Delivered {
 		return r

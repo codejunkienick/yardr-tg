@@ -214,6 +214,7 @@ func (r *Relay) carouselPick(ctx context.Context, q *tg.CallbackQuery, c store.C
 	defer cancel()
 	if _, cerr := r.st.CloseCarousel(save, c.ID, value, r.now()); cerr != nil {
 		r.log.Warn("relay: carousel close not saved", "carousel", c.ID, "err", cerr)
+		return cerr
 	}
 	r.closeCarouselMessage(ctx, c, page, label)
 	r.answer(ctx, q, "✓ "+label, false)

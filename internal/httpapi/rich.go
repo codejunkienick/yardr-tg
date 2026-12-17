@@ -141,7 +141,7 @@ func (s *Server) apiRich(ctx context.Context, req request, keyHeader string) (an
 		what["attachments"] = paths
 	}
 	fp := fingerprint(what)
-	r, _, _ := s.deliverThroughLedger(ctx, ledgerDelivery{
+	r, _ := s.deliverThroughLedger(ctx, ledgerDelivery{
 		key:                key,
 		fp:                 fp,
 		route:              rt,

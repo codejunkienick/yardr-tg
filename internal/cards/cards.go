@@ -67,11 +67,12 @@ type Options struct {
 	// Push sends each card opened after it was armed to PushThread (0 for
 	// the chat's General), of the PushKinds config words (decision, run,
 	// move; none for decision and run). It is cards_push, beside cards = true.
-	Push       bool
-	PushThread int64
-	PushKinds  []string
-	Filter     config.CardFilter
-	ConfirmFor time.Duration
+	Push         bool
+	PushThread   int64
+	PushKinds    []string
+	Filter       config.CardFilter
+	ConfirmFor   time.Duration
+	RetryBackoff time.Duration // base delay for bounded reconcile retries; zero uses 1 s
 	// SystemPrefix leads the bridge's plain notices ([telegram]
 	// system_prefix).
 	SystemPrefix string

@@ -207,15 +207,28 @@ func (a *Awareness) OnSend(conv string, replyTo int64) {
 	if conv != "" {
 		a.clearTypingLocked(conv)
 	}
+	var settledIDs []int64
 	touched := a.dropTurnsLocked(func(t turn) bool {
+		match := t.mid == replyTo && (conv == "" || t.conv == conv)
 		if replyTo == 0 {
-			return conv != "" && t.conv == conv
+			match = conv != "" && t.conv == conv
 		}
-		return t.mid == replyTo && (conv == "" || t.conv == conv)
+		if match {
+			settledIDs = append(settledIDs, t.mid)
+		}
+		return match
 	}, true)
+	restored := a.restored
 	a.mu.Unlock()
-	if replyTo > 0 {
+	switch {
+	case replyTo > 0:
 		a.r.reads.settleDoneLocked(conv, replyTo)
+	case conv != "" && !restored:
+		a.r.reads.settleConvDoneLocked(conv)
+	case conv != "":
+		for _, mid := range settledIDs {
+			a.r.reads.settleDoneLocked(conv, mid)
+		}
 	}
 	a.r.reads.mu.Unlock()
 	a.notify(touched)
@@ -389,9 +402,11 @@ func (a *Awareness) CrewWorking(crew string) bool {
 	return a.crews[crew]
 }
 
-// Expire drops stale turns for idle crews past typingMax.
+// Expire drops stale turns: past typingMax for idle crews with a yard stream,
+// or past store.ReadStateTTL in hook-only mode (matching read_states GC).
 func (a *Awareness) Expire(now time.Time) {
 	if a.yard == nil {
+		a.dropTurns(func(t turn) bool { return !now.Before(t.landedAt.Add(store.ReadStateTTL)) }, true)
 		return
 	}
 	a.dropTurns(func(t turn) bool { return !a.crews[t.crew] && !now.Before(t.landedAt.Add(typingMax)) }, true)

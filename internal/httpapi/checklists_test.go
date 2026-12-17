@@ -134,6 +134,14 @@ func TestChecklistDebounce(t *testing.T) {
 		ans["conversation"] != "1001:topic:77" || b.tg.Message(int64(mid)).Text != "<b>Shipped</b>\n☑ Build\n☐ Vet\n☐ Ship" {
 		t.Fatalf("topic edit: %d %v", code, ans)
 	}
+	// Losing the message during debounce retires the UI without dropping the owed hook.
+	b.tg.Updates <- []map[string]any{topicTap(35, 0, chatID)}
+	b.drained(t, 35)
+	b.tg.Forget(int64(mid))
+	if code, _ := b.post(t, "/v1/checklist-edit", secret, map[string]any{"message_id": mid, "title": "Gone"}); code != 400 {
+		t.Fatalf("missing message edit: %d", code)
+	}
+	testutil.Wait(t, "owed hook after missing message", func() bool { return len(b.called("hook")) == 2 })
 }
 
 func TestChecklistAndCarouselConcurrentRetry(t *testing.T) {
@@ -146,13 +154,8 @@ func TestChecklistAndCarouselConcurrentRetry(t *testing.T) {
 		body       map[string]any
 		carousel   bool
 	}{
-		{"checklist", "/v1/checklist", map[string]any{
-			"title": "Build", "key": "cl-race",
-			"tasks": []map[string]any{{"id": "a", "text": "Vet"}},
-		}, false},
-		{"carousel", "/v1/carousel", map[string]any{
-			"pages": []map[string]any{{"text": "Slide 1"}, {"text": "Slide 2"}}, "key": "car-race",
-		}, true},
+		{"checklist", "/v1/checklist", map[string]any{"title": "Build", "key": "cl-race", "tasks": []map[string]any{{"id": "a", "text": "Vet"}}}, false},
+		{"carousel", "/v1/carousel", map[string]any{"pages": []map[string]any{{"text": "Slide 1"}, {"text": "Slide 2"}}, "key": "car-race"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -180,14 +183,9 @@ func TestChecklistAndCarouselConcurrentRetry(t *testing.T) {
 			close(release)
 			r1, r2 := <-ch1, <-ch2
 			if r1.code != 200 || r2.code != 200 || r1.ans["delivered"] != true || r2.ans["delivered"] != true ||
-				r1.ans["message_id"] == "" || r1.ans["message_id"] != r2.ans["message_id"] {
-				t.Fatalf("first=%d %v second=%d %v", r1.code, r1.ans, r2.code, r2.ans)
-			}
-			if tc.carousel && (r1.ans["carousel_id"] == "" || r1.ans["carousel_id"] != r2.ans["carousel_id"]) {
-				t.Fatalf("carousel_id mismatch: first=%v second=%v", r1.ans, r2.ans)
-			}
-			if got := len(b.called("sendMessage")); got != 1 {
-				t.Fatalf("sendMessage count = %d, want 1", got)
+				r1.ans["message_id"] == "" || r1.ans["message_id"] != r2.ans["message_id"] || len(b.called("sendMessage")) != 1 ||
+				tc.carousel && (r1.ans["carousel_id"] == "" || r1.ans["carousel_id"] != r2.ans["carousel_id"]) {
+				t.Fatalf("first=%d %v second=%d %v sends=%d", r1.code, r1.ans, r2.code, r2.ans, len(b.called("sendMessage")))
 			}
 		})
 	}

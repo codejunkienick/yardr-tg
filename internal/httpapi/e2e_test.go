@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"yardr-tg/internal/httpapi"
 	"yardr-tg/internal/store"
 	"yardr-tg/internal/testutil"
 	"yardr-tg/internal/tg"
@@ -522,6 +523,69 @@ func TestCancelledSendRecordsAmbiguity(t *testing.T) {
 		if err != nil || !ok || d.Status != store.DeliveryAmbiguous || len(b.called("sendMessage")) != 1 {
 			t.Fatalf("%s cancelled ledger: %v, %v, %v", tc.path, d, ok, err)
 		}
+	}
+	// Finalization failure propagates as reconciliation with message_id and prevents resend.
+	bf := start(t)
+	testutil.ExecSQL(t, filepath.Join(bf.cfg.StateDir, "yardr-tg.sqlite3"),
+		`CREATE TRIGGER fail_sent BEFORE UPDATE OF status ON deliveries WHEN NEW.status = 'sent' BEGIN SELECT RAISE(ABORT, 'fail'); END`)
+	const amb = "ambiguous_delivery_requires_manual_reconciliation"
+	for _, tc := range []struct {
+		path, method, key string
+		body              map[string]any
+	}{
+		{"/v1/send", "sendMessage", "fin-s", map[string]any{"text": "hi", "key": "fin-s"}},
+		{"/v1/poll", "sendPoll", "fin-p", map[string]any{"question": "Q?", "options": []string{"A", "B"}, "key": "fin-p"}},
+		{"/v1/rich", "sendRichMessage", "fin-r", map[string]any{"rich_message": map[string]any{"blocks": []any{map[string]any{"type": "paragraph"}}}, "key": "fin-r"}},
+		{"/v1/carousel", "sendMessage", "fin-c", map[string]any{"pages": []map[string]any{{"text": "A"}, {"text": "B"}}, "key": "fin-c"}},
+		{"/v1/checklist", "sendMessage", "fin-l", map[string]any{"title": "T", "tasks": []map[string]any{{"id": "a", "text": "A"}}, "key": "fin-l"}},
+	} {
+		before := len(bf.called(tc.method))
+		code, ans := bf.post(t, tc.path, secret, tc.body)
+		_, rep := bf.post(t, tc.path, secret, tc.body)
+		d, _, _ := bf.st.Delivery(t.Context(), tc.key)
+		if code != 200 || ans["delivered"] != false || ans["message_id"] == "" || ans["reason"] != amb || ans["failure_kind"] != "permanent" ||
+			rep["delivered"] != false || rep["reason"] != amb || d.Status != store.DeliveryPending || len(bf.called(tc.method))-before != 1 {
+			t.Fatalf("%s finalization: code=%d ans=%v rep=%v d=%+v calls=%d", tc.path, code, ans, rep, d, len(bf.called(tc.method))-before)
+		}
+	}
+	// Shutdown cancels a blocked send after grace and joins its finalizer before return.
+	inSend, release := make(chan struct{}), make(chan struct{})
+	bs := startWith(t, "", func(f *fakes) {
+		f.tg.Reply = func(w http.ResponseWriter, c testutil.Call) bool {
+			if c.Method != "sendMessage" {
+				return false
+			}
+			close(inSend)
+			<-release
+			testutil.JSON(w, 200, map[string]any{"ok": true, "result": map[string]any{"message_id": 99}})
+			return true
+		}
+	})
+	srv, _ := httpapi.New(httpapi.Options{Config: bs.cfg, Secret: secret, Bot: bs.bot, Store: bs.st, Relay: bs.relay, ShutdownGrace: 30 * time.Millisecond})
+	ln, _ := httpapi.Listen("127.0.0.1:0", false)
+	sctx, scancel := context.WithCancel(context.Background())
+	serveDone, reqDone := make(chan error, 1), make(chan struct{})
+	go func() { serveDone <- srv.Serve(sctx, ln) }()
+	go func() {
+		defer close(reqDone)
+		req, _ := http.NewRequest(http.MethodPost, "http://"+ln.Addr().String()+"/v1/send", strings.NewReader(`{"text":"slow","key":"shut-k"}`))
+		req.Header.Set("Authorization", "Bearer "+secret)
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	<-inSend
+	scancel()
+	if err := <-serveDone; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Serve after grace: %v", err)
+	}
+	if d, ok, err := bs.st.Delivery(t.Context(), "shut-k"); err != nil || !ok || d.Status != store.DeliveryAmbiguous {
+		t.Fatalf("after Serve return: %+v ok=%v err=%v", d, ok, err)
+	}
+	close(release)
+	<-reqDone
+	if d, _, _ := bs.st.Delivery(t.Context(), "shut-k"); d.Status != store.DeliveryAmbiguous {
+		t.Fatalf("write happened after Serve return: %+v", d)
 	}
 }
 

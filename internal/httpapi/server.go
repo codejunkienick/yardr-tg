@@ -51,6 +51,8 @@ type Options struct {
 
 	// SendRetryBackoff sets the first ordinary send retry delay. Zero uses one second.
 	SendRetryBackoff time.Duration
+	// ShutdownGrace sets how long Serve waits for active requests before cancelling them. Zero uses 5 s.
+	ShutdownGrace time.Duration
 }
 
 // Server answers /v1/* and dispatches /mini requests.
@@ -67,6 +69,7 @@ type Server struct {
 	log              *slog.Logger
 	now              func() time.Time
 	sendRetryBackoff time.Duration
+	shutdownGrace    time.Duration
 
 	pinMu sync.Mutex
 	pins  map[string]*sync.Mutex
@@ -89,8 +92,11 @@ func New(o Options) (*Server, error) {
 	if o.SendRetryBackoff <= 0 {
 		o.SendRetryBackoff = time.Second
 	}
+	if o.ShutdownGrace <= 0 {
+		o.ShutdownGrace = 5 * time.Second
+	}
 	return &Server{cfg: o.Config, secret: o.Secret, bot: o.Bot, st: o.Store, relay: o.Relay, cards: o.Cards, yard: o.Yard, hubs: o.Hubs, mini: o.Mini,
-		log: o.Log, now: o.Now, sendRetryBackoff: o.SendRetryBackoff, pins: map[string]*sync.Mutex{}}, nil
+		log: o.Log, now: o.Now, sendRetryBackoff: o.SendRetryBackoff, shutdownGrace: o.ShutdownGrace, pins: map[string]*sync.Mutex{}}, nil
 }
 
 // Listen binds addr, which must be a loopback address unless
@@ -106,24 +112,67 @@ func Listen(addr string, allowNonLoopback bool) (net.Listener, error) {
 	return net.Listen("tcp", addr)
 }
 
-// Serve answers on ln until ctx ends, then shuts down within 5 s.
+// Serve answers on ln until ctx ends, then shuts down within ShutdownGrace
+// (5 s by default), cancels any remaining requests, and joins every active
+// handler (including its store finalizer) before returning.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
-	hs := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second,
+	reqCtx, cancelReqs := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelReqs()
+	var (
+		mu      sync.Mutex
+		closing bool
+		active  sync.WaitGroup
+	)
+	base := s.Handler()
+	hs := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			if closing {
+				mu.Unlock()
+				answer(w, http.StatusServiceUnavailable, map[string]string{"error": "shutting down"}, nil)
+				return
+			}
+			active.Add(1)
+			mu.Unlock()
+			defer active.Done()
+			base.ServeHTTP(w, r)
+		}),
+		BaseContext:       func(net.Listener) context.Context { return reqCtx },
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: 120 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 64 << 10,
-		ErrorLog: slog.NewLogLogger(s.log.Handler(), slog.LevelWarn)}
+		ErrorLog: slog.NewLogLogger(s.log.Handler(), slog.LevelWarn),
+	}
+	serveDone := make(chan struct{})
 	done := make(chan struct{})
+	var shutdownErr error
 	go func() {
 		defer close(done)
-		<-ctx.Done()
-		s.mini.Close()
-		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		_ = hs.Shutdown(sctx)
+		select {
+		case <-ctx.Done():
+			s.mini.Close()
+			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.shutdownGrace)
+			shutdownErr = hs.Shutdown(sctx)
+			cancel()
+			if shutdownErr != nil {
+				s.log.Warn("httpapi: shutdown deadline exceeded; cancelling remaining requests", "err", shutdownErr)
+				cancelReqs()
+				_ = hs.Close()
+			}
+		case <-serveDone:
+			s.mini.Close()
+			cancelReqs()
+			_ = hs.Close()
+		}
+		mu.Lock()
+		closing = true
+		mu.Unlock()
+		active.Wait()
 	}()
 	err := hs.Serve(ln)
+	close(serveDone)
+	<-done
 	if errors.Is(err, http.ErrServerClosed) {
-		<-done
-		return nil
+		return shutdownErr
 	}
 	return err
 }

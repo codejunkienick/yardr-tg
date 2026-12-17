@@ -103,7 +103,7 @@ func (s *Server) apiCarousel(ctx context.Context, req request, keyHeader string)
 		PickLabel:      pickLabel,
 		Actions:        actions,
 	}
-	r, replayed, err := s.deliverThroughLedger(ctx, ledgerDelivery{
+	r, replayed := s.deliverThroughLedger(ctx, ledgerDelivery{
 		key:               key,
 		fp:                fp,
 		route:             rt,
@@ -159,9 +159,6 @@ func (s *Server) apiCarousel(ctx context.Context, req request, keyHeader string)
 			s.logSent(save, rt.Conversation, midStr, visible0, loggedFiles, false)
 		},
 	})
-	if err != nil {
-		return nil, err
-	}
 	out := carouselReceipt{
 		Delivered: r.Delivered, MessageID: r.MessageID, Conversation: rt.Conversation,
 		Reason: r.Reason, FailureKind: r.FailureKind,

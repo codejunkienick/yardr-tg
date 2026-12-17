@@ -337,3 +337,21 @@ func (rs *ReadStates) settleDoneLocked(conv string, mid int64) bool {
 	rs.stepLocked(ctx, row, store.ReadDone, "readstates.offer.done")
 	return true
 }
+
+// settleConvDoneLocked marks every open read_states row of conv done; rs.mu is held.
+func (rs *ReadStates) settleConvDoneLocked(conv string) {
+	if rs.r.st == nil || conv == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	rows, err := rs.r.st.OpenReadStates(ctx)
+	if err != nil {
+		return
+	}
+	for _, row := range rows {
+		if row.ConversationID == conv {
+			rs.stepLocked(ctx, row, store.ReadDone, "readstates.offer.done")
+		}
+	}
+}

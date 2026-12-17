@@ -42,7 +42,7 @@ func (s *Server) apiChecklist(ctx context.Context, req request, keyHeader string
 	body, visible, keyboard := relay.RenderChecklist(c)
 	fp := fingerprint(map[string]any{"route": "checklist", "conversation": c.ConversationID,
 		"title": c.Title, "tasks": c.Tasks, "interactive": c.Interactive, "silent": silent})
-	r, _, err := s.deliverThroughLedger(ctx, ledgerDelivery{
+	r, _ := s.deliverThroughLedger(ctx, ledgerDelivery{
 		key:               key,
 		fp:                fp,
 		route:             rt,
@@ -69,9 +69,6 @@ func (s *Server) apiChecklist(ctx context.Context, req request, keyHeader string
 			s.logSent(save, c.ConversationID, mid, visible, nil, false)
 		},
 	})
-	if err != nil {
-		return nil, err
-	}
 	return r, nil
 }
 

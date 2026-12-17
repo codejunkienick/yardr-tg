@@ -38,6 +38,20 @@ func TestPinSlot(t *testing.T) {
 	if a := pin("v3"); a["message_id"] == "1" || len(b.called("sendMessage")) != 2 {
 		t.Fatalf("pin after unpin %v", a)
 	}
+	// Cut first send leaves slot ambiguous on blind retry; explicit unpin recovers it.
+	b.tg.Cut.Store(true)
+	_, cut := b.post(t, "/v1/pin", secret, map[string]any{"slot": "rec", "text": "a"})
+	b.tg.Cut.Store(false)
+	_, blind := b.post(t, "/v1/pin", secret, map[string]any{"slot": "rec", "text": "a"})
+	if cut["reason"] != "ambiguous_delivery_requires_manual_reconciliation" || blind["reason"] != cut["reason"] || len(b.called("sendMessage")) != 3 {
+		t.Fatalf("ambiguous pin: cut=%v blind=%v sends=%d", cut, blind, len(b.called("sendMessage")))
+	}
+	if _, u := b.post(t, "/v1/unpin", secret, map[string]any{"slot": "rec"}); u["delivered"] != true {
+		t.Fatalf("recovery unpin: %v", u)
+	}
+	if _, ok := b.post(t, "/v1/pin", secret, map[string]any{"slot": "rec", "text": "b"}); ok["delivered"] != true || len(b.called("sendMessage")) != 4 {
+		t.Fatalf("repin after recovery: %v sends=%d", ok, len(b.called("sendMessage")))
+	}
 }
 
 // A topic's pin is its own slot: sent into the thread silently, edited in

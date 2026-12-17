@@ -330,7 +330,9 @@ func (r *Relay) gcLoop(ctx context.Context) {
 	t := time.NewTicker(GCEvery)
 	defer t.Stop()
 	for {
-		if res, err := r.st.RunGC(ctx, r.now()); err != nil && ctx.Err() == nil {
+		now := r.now()
+		r.aware.Expire(now)
+		if res, err := r.st.RunGC(ctx, now); err != nil && ctx.Err() == nil {
 			r.log.Warn("relay: store gc", "err", err)
 		} else if err == nil {
 			r.log.Info("relay: store gc", "deliveries", res.Deliveries, "cards", res.Cards, "buttons", res.Buttons,

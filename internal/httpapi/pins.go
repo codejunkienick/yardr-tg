@@ -261,7 +261,8 @@ func (s *Server) pinOnce(ctx context.Context, key string, mid int64) (bool, erro
 	return true, err
 }
 
-// unpin unpins the slot's live message; the next pin is a new generation.
+// unpin unpins the slot's live message, or advances an unresolved generation
+// after explicit operator reconciliation; the next pin is a new generation.
 func (s *Server) unpin(ctx context.Context, slot string, thread int64) receipt {
 	slot = pinKey(slot, thread)
 	l := s.slotLock(slot)
@@ -271,22 +272,39 @@ func (s *Server) unpin(ctx context.Context, slot string, thread int64) receipt {
 	if err != nil {
 		return telegramReceipt(err)
 	}
-	if !ok || p.MessageID == 0 {
-		return receipt{Delivered: true}
+	gen := max(p.Generation, 1)
+	mid := p.MessageID
+	if !ok || mid == 0 {
+		key := "pin:" + slot + ":g" + strconv.FormatInt(gen, 10) + ":message"
+		d, dok, err := s.st.Delivery(ctx, key)
+		if err != nil {
+			return telegramReceipt(err)
+		}
+		if !dok || d.Status == store.DeliveryFailed {
+			return receipt{Delivered: true}
+		}
+		if d.Status == store.DeliverySent {
+			if parsed, perr := strconv.ParseInt(d.Receipt, 10, 64); perr == nil && parsed > 0 {
+				mid = parsed
+			}
+		}
 	}
-	err = s.bot.UnpinChatMessage(ctx, s.cfg.Bot.ChatID, p.MessageID)
-	mid := strconv.FormatInt(p.MessageID, 10)
-	if err != nil && !isNotFound(err, "not found") {
-		r := telegramReceipt(err)
-		r.MessageID = mid
-		return r
+	midStr := ""
+	if mid > 0 {
+		midStr = strconv.FormatInt(mid, 10)
+		err = s.bot.UnpinChatMessage(ctx, s.cfg.Bot.ChatID, mid)
+		if err != nil && !isNotFound(err, "not found") {
+			r := telegramReceipt(err)
+			r.MessageID = midStr
+			return r
+		}
 	}
 	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if err := s.st.PutPin(save, store.Pin{Slot: slot, Generation: max(p.Generation, 1) + 1}, s.now()); err != nil {
+	if err := s.st.PutPin(save, store.Pin{Slot: slot, Generation: gen + 1}, s.now()); err != nil {
 		return telegramReceipt(err)
 	}
-	return receipt{Delivered: true, MessageID: mid}
+	return receipt{Delivered: true, MessageID: midStr}
 }
 
 // PinTopic is the status pin's hand on the ledger-backed pin: text in
