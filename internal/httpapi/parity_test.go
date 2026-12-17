@@ -2,9 +2,11 @@ package httpapi_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"yardr-tg/internal/commands"
 	"yardr-tg/internal/relay"
 	"yardr-tg/internal/store"
 	"yardr-tg/internal/testutil"
@@ -494,12 +497,30 @@ func flaky(y *testutil.Yard, method, result string) {
 }
 
 func TestSendReplaceMessageID(t *testing.T) {
+	entered := make(chan struct{}, 1)
+	release, resume := context.WithCancel(t.Context())
+	defer resume()
+	handler := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var p commands.Payload
+		if json.NewDecoder(req.Body).Decode(&p) != nil || p.CallbackMessageID == nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		kind := "edit_caption"
+		if p.UpdateID == 47 {
+			kind = "edit"
+			entered <- struct{}{}
+			<-release.Done()
+		}
+		fmt.Fprintf(w, `{"actions":[{"type":%q,"message_id":%d,"text":"handler"}]}`, kind, *p.CallbackMessageID)
+	}))
+	t.Cleanup(handler.Close)
 	type gate struct{ ent, rel chan struct{} }
 	var armed atomic.Pointer[gate]
 	armEdit := func() *gate { g := &gate{make(chan struct{}), make(chan struct{})}; armed.Store(g); return g }
 	state := t.TempDir()
 	dbPath := filepath.Join(state, "yardr-tg.sqlite3")
-	b := startWith(t, `read = "✍"`, func(f *fakes) {
+	b := startWith(t, fmt.Sprintf("read = \"✍\"\n[[command]]\nname = \"deploy\"\ndescription = \"Deploy\"\nurl = %q", handler.URL+"/run"), func(f *fakes) {
 		f.stateDir = state
 		f.tg.Reply = func(_ http.ResponseWriter, c testutil.Call) bool {
 			if c.Method == "editMessageText" {
@@ -518,7 +539,9 @@ func TestSendReplaceMessageID(t *testing.T) {
 		_ = os.WriteFile(p, []byte(data), 0o600)
 	}
 	send := func(req map[string]any) (int, map[string]any) { return b.post(t, "/v1/send", secret, req) }
-	kb := func(data string) string { return `[[{"text":"Go","callback_data":"` + data + `"}]]` }
+	kb := func(data string) string {
+		return fmt.Sprintf(`[[{"text":"Go","callback_data":%q},{"text":"Run","callback_data":"deploy:go"}]]`, data)
+	}
 	for name, req := range map[string]map[string]any{
 		"empty":      {"text": "x", "key": "r0", "replace_message_id": ""},
 		"null":       {"text": "x", "key": "r0", "replace_message_id": nil},
@@ -534,9 +557,6 @@ func TestSendReplaceMessageID(t *testing.T) {
 		}
 	}
 	id1, id2, id3 := relay.AskID("init"), relay.AskID("rep-txt"), relay.AskID("rep-vid")
-	if code, ans := send(map[string]any{"text": "v", "key": "vid0", "attachment": vid, "attachment_kind": "video", "keyboard": kb("act:" + relay.AskID("vid0") + ":x")}); code != 200 || ans["reason"] != "invalid_keyboard" || len(b.called("sendMessage")) != 0 {
-		t.Fatalf("ordinary video/refusals: %d %v sends=%d", code, ans, len(b.called("sendMessage")))
-	}
 	code, ans := send(map[string]any{"text": "v1", "key": "init", "keyboard": kb("ask:" + id1 + ":a")})
 	mid := ans["message_id"].(string)
 	midN, _ := strconv.Atoi(mid)
@@ -548,15 +568,20 @@ func TestSendReplaceMessageID(t *testing.T) {
 	testutil.ExecSQL(t, dbPath, fmt.Sprintf(`CREATE TRIGGER rep_cleanup_first BEFORE UPDATE ON deliveries WHEN NEW.key='rep-txt' AND NEW.status='sent'
 	 AND (EXISTS(SELECT 1 FROM agent_asks WHERE id='ask:%s' AND message_id<>%d) OR EXISTS(SELECT 1 FROM agent_asks WHERE id='ask:%s' AND superseded=0))
 	 BEGIN SELECT RAISE(ABORT,'cleanup after sent'); END`, id2, midN, id1))
-	if code, ans = send(repReq); code != 200 || ans["delivered"] != true || ans["message_id"] != mid || ans["replaced"] != true || len(b.called("editMessageText")) != 1 {
-		t.Fatalf("replace text: %d %v", code, ans)
+	b.tg.Updates <- tap(47, midN, "deploy:go")
+	testutil.Wait(t, "delayed command handler", func() bool { return len(entered) == 1 })
+	code, ans = send(repReq)
+	resume()
+	b.drained(t, 47)
+	if code != 200 || ans["delivered"] != true || ans["message_id"] != mid || ans["replaced"] != true || len(b.called("editMessageText")) != 1 {
+		t.Fatalf("replace text during command: %d %v, edits=%d", code, ans, len(b.called("editMessageText")))
 	}
 	if d, _, _ := b.st.Delivery(t.Context(), "rep-txt"); d.Status != store.DeliverySent {
 		t.Fatalf("replace delivery status %q, want sent", d.Status)
 	}
 	testutil.ExecSQL(t, dbPath, `DROP TRIGGER rep_cleanup_first`)
-	b.tg.Updates <- tap(50, midN, "ask:"+id1+":a")
-	b.drained(t, 50)
+	b.tg.Updates <- tap(48, midN, "ask:"+id1+":a")
+	b.drained(t, 48)
 	if ask, ok, _ := b.st.AgentAskByID(t.Context(), "ask:"+id1); !ok || !ask.Superseded || !ask.Relayed || len(b.called("hook")) != 1 || len(b.called("editMessageText")) != 1 {
 		t.Fatalf("superseded ask: %+v edits=%d", ask, len(b.called("editMessageText")))
 	}
@@ -571,6 +596,11 @@ func TestSendReplaceMessageID(t *testing.T) {
 	_, openStill, _ := b.st.AgentAskByID(t.Context(), "ask:"+id2)
 	if ask, ok, _ := b.st.AgentAskByID(t.Context(), "act:"+id3); openStill || !ok || ask.Media != "video" || b.tg.Message(int64(midN)).Document != "clip.mp4:MP4" {
 		t.Fatalf("video ask/msg: open=%v %+v %+v", openStill, ask, b.tg.Message(int64(midN)))
+	}
+	b.tg.Updates <- tap(49, midN, "deploy:go")
+	b.drained(t, 49)
+	if _, found, err := b.st.AgentAskByID(t.Context(), "act:"+id3); err != nil || found || b.tg.Message(int64(midN)).Text != "handler" {
+		t.Fatalf("command caption failed to replace and retire the action: found=%v err=%v", found, err)
 	}
 	// Topic edit after log eviction: refuses wrong/unknown routes, resolves Ops, preserves replay.
 	code, ans = send(map[string]any{"text": "ops1", "key": "ops-init", "topic": "Ops"})

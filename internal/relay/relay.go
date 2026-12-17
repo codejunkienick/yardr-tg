@@ -96,6 +96,9 @@ type Relay struct {
 
 	editMu sync.Mutex
 	edits  map[int64]*msgLock
+	// The poll runs one command at a time. Keep replacement targets only
+	// while that command can still return edits.
+	commandReplacements map[int64]struct{}
 
 	lastPoll atomic.Int64 // unix ms of the last good getUpdates
 }
@@ -105,8 +108,8 @@ type msgLock struct {
 	refs int
 }
 
-// LockMessageEdit serializes Telegram edits and ask state updates for mid
-// across HTTP replacements and callback redraws.
+// LockMessageEdit serializes Telegram edits and control state updates for mid
+// across replacements and callback redraws.
 func (r *Relay) LockMessageEdit(mid int64) func() {
 	r.editMu.Lock()
 	if r.edits == nil {
@@ -128,6 +131,16 @@ func (r *Relay) LockMessageEdit(mid int64) func() {
 			delete(r.edits, mid)
 		}
 		r.editMu.Unlock()
+	}
+}
+
+// NoteMessageReplacement records an HTTP edit that may have changed mid.
+// The caller holds mid's edit lock until the replacement outcome is recorded.
+func (r *Relay) NoteMessageReplacement(mid int64) {
+	r.editMu.Lock()
+	defer r.editMu.Unlock()
+	if r.commandReplacements != nil {
+		r.commandReplacements[mid] = struct{}{}
 	}
 }
 

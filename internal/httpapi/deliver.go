@@ -183,6 +183,14 @@ func (s *Server) deliverThroughLedger(ctx context.Context, ld ledgerDelivery) (r
 // Telegram confirmed and the store did not is answered as ambiguous: its key
 // stays pending, so a retry never edits again and old taps stay fenced off.
 func (s *Server) replaceThroughLedger(ctx context.Context, ld ledgerDelivery, mid int64, asks []store.AgentAsk) (receipt, bool) {
+	send := ld.send
+	ld.send = func(ctx context.Context) (string, error) {
+		id, err := send(ctx)
+		if err == nil || tg.IsUnconfirmed(err) {
+			s.relay.NoteMessageReplacement(mid)
+		}
+		return id, err
+	}
 	ld.prepare = func(ctx context.Context) (func(), string) {
 		unlock := s.relay.LockMessageEdit(mid)
 		if err := s.st.BeginReplacement(ctx, ld.key, mid, asks, s.now()); err != nil {
