@@ -142,10 +142,16 @@ func (s *Server) apiRich(ctx context.Context, req request, keyHeader string) (an
 	}
 	fp := fingerprint(what)
 	r, _, _ := s.deliverThroughLedger(ctx, ledgerDelivery{
-		key:    key,
-		fp:     fp,
-		route:  rt,
-		method: "sendRichMessage",
+		key:                key,
+		fp:                 fp,
+		route:              rt,
+		method:             "sendRichMessage",
+		skipOutboundPosted: true,
+		afterSend: func(context.Context, string) {
+			if s.relay != nil {
+				s.relay.TurnSent(conv, 0)
+			}
+		},
 		send: func(ctx context.Context) (string, error) {
 			m, err := s.bot.SendRichMessage(ctx, p)
 			if err == nil && m.MessageID == 0 {
