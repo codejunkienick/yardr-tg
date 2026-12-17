@@ -208,6 +208,12 @@ async function parcels() {
   await launch();
   if (width === 320)
     await dom("document.documentElement.style.fontSize='125%'");
+  // A nonzero global transition can leave the previous theme’s ink on a new surface at launch.
+  if (!before)
+    assert.equal(
+      await dom("return getComputedStyle(q('.parcels h1')).transitionDuration"),
+      "0s",
+    );
   await shot("queue", ".parcel");
   assert.equal(
     await dom(

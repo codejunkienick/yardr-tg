@@ -104,7 +104,7 @@
     /* biome-ignore lint/complexity/noImportantStyles: reduced motion must beat component rules */
     animation-iteration-count: 1 !important;
     /* biome-ignore lint/complexity/noImportantStyles: reduced motion must beat component rules */
-    transition-duration: 0.01ms !important;
+    transition: none !important;
   }
 }
 
