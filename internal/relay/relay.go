@@ -507,18 +507,6 @@ func (r *Relay) message(ctx context.Context, update int64, m *tg.Message) error 
 			return nil
 		}
 	}
-	if !forwarded && m.ReplyToMessage != nil {
-		handled, err := r.hubs.HandleReply(ctx, m)
-		if !handled && err != nil {
-			return err
-		}
-		if handled {
-			if err != nil {
-				r.log.Warn("relay: nudge reply", "update", update, "err", err)
-			}
-			return nil
-		}
-	}
 	att, hasFile := media.ExtractAttachment(m)
 	if !forwarded && !hasFile {
 		if c, args, ok := commands.Match(r.cfg, m.Text); ok { // a command goes to its handler, never the yard

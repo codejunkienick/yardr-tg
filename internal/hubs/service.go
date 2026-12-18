@@ -1,5 +1,5 @@
 // Package hubs is the operator's native commands over yard.sock: /yard (a
-// tabbed status hub with bead controls), /crew (model switches), /nudge and
+// tabbed status hub with bead controls), /crew (model switches) and
 // /quota. Every open and every tap reads the yard again; nothing drawn is
 // trusted past the tap that names it, and a write is checked only against
 // the live state of what it names.
@@ -38,26 +38,24 @@ type Bot interface {
 
 // Options configure a Service.
 type Options struct {
-	Config   *config.Config
-	Yard     *yard.Client
-	Bot      Bot
-	BotToken string
-	Store    *store.Store
-	Log      *slog.Logger
-	Now      func() time.Time
+	Config *config.Config
+	Yard   *yard.Client
+	Bot    Bot
+	Store  *store.Store
+	Log    *slog.Logger
+	Now    func() time.Time
 }
 
 // Service answers the hub commands and taps. Hub work is serialised.
 type Service struct {
-	cfg   *config.Config
-	yard  *yard.Client
-	bot   Bot
-	token string
-	st    *store.Store
-	cat   *i18n.Catalog
-	log   *slog.Logger
-	now   func() time.Time
-	tz    *time.Location
+	cfg  *config.Config
+	yard *yard.Client
+	bot  Bot
+	st   *store.Store
+	cat  *i18n.Catalog
+	log  *slog.Logger
+	now  func() time.Time
+	tz   *time.Location
 
 	mu sync.Mutex
 }
@@ -84,17 +82,7 @@ func New(o Options) (*Service, error) {
 	if tz == nil {
 		tz = time.UTC
 	}
-	return &Service{cfg: o.Config, yard: o.Yard, bot: o.Bot, token: o.BotToken, st: o.Store, cat: cat, log: o.Log, now: o.Now, tz: tz}, nil
-}
-
-func (s *Service) botToken() string {
-	if s.token != "" {
-		return s.token
-	}
-	if c, ok := s.bot.(*tg.Client); ok {
-		return c.Token
-	}
-	return ""
+	return &Service{cfg: o.Config, yard: o.Yard, bot: o.Bot, st: o.Store, cat: cat, log: o.Log, now: o.Now, tz: tz}, nil
 }
 
 func (s *Service) t(key string, args map[string]any) string { return s.cat.T(key, args) }
@@ -106,7 +94,7 @@ func (s *Service) notice(text string) string { return config.Notice(s.cfg.Telegr
 
 // natives are the hub commands in menu order, with their menu text key.
 var natives = []struct{ name, menu string }{
-	{"yard", "yard.menu"}, {"crew", "crew.menu"}, {"nudge", "nudge.menu"}, {"quota", "quota.menu"},
+	{"yard", "yard.menu"}, {"crew", "crew.menu"}, {"quota", "quota.menu"},
 }
 
 // Serves reports whether the hub answers /name: /crew needs a switchable
@@ -167,8 +155,6 @@ func (s *Service) HandleCommand(ctx context.Context, m *tg.Message, name, args s
 		v = s.yardTab(ctx, tabFor(args))
 	case "crew":
 		v = s.crewOpen(ctx, strings.TrimSpace(args))
-	case "nudge":
-		v = s.nudgePicker(ctx)
 	case "quota":
 		v = s.quotaView(ctx)
 	}
@@ -242,10 +228,8 @@ type handler func(ctx context.Context, m *tg.Message, b store.CardButton) (strin
 func (s *Service) verbs() map[string]handler {
 	return map[string]handler{
 		verbYardTab: s.tapYardTab, verbYardBead: s.tapYardBead, verbYardAct: s.tapYardAct,
-		verbYardConfirm: s.tapYardConfirm, verbYardNudge: s.tapYardNudge,
-		verbCrewList: s.tapCrewList, verbCrewOpen: s.tapCrewOpen, verbCrewPick: s.tapCrewPick,
-		verbNudgeList: s.tapNudgeList, verbNudgePick: s.tapNudgePick, verbNudgeSend: s.tapNudgeSend,
-		verbNudgeWords: s.tapNudgeWords, verbNudgeCancel: s.tapNudgeCancel,
+		verbYardConfirm: s.tapYardConfirm,
+		verbCrewList:    s.tapCrewList, verbCrewOpen: s.tapCrewOpen, verbCrewPick: s.tapCrewPick,
 		verbQuota: s.tapQuota, verbSidingFold: s.tapSidingFold, verbSidingLeave: s.tapSidingLeave,
 	}
 }

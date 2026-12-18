@@ -108,7 +108,6 @@ With `enabled = true`, the bridge serves the Telegram Mini App shell at `GET <ba
 - **Operator hubs** (with `[yardr] home` + `operator`):
   - `/yard` — a tabbed yard status hub with bead controls, re-read from the yard on every open and tap.
   - `/crew` — switch a crew's model from `[yardr.switch_model]` / `[[yardr.switch_crews]]` picks (saves crew config and mails a handoff notice).
-  - `/nudge` — pick a session and nudge it.
   - `/quota` — quota windows from the yard's native `Limits` call (`[yardr.quota]`).
 - **Native cards and `/decide`** (with `[yardr] cards = true`). Cards are drawn from the yard's own card JSON, with no per-kind list: asks, stage asks, runs, setup and secret requests, depot pushes, identity and pairing cards, moves, previews and outcomes all go through one renderer. Weighty actions take a second **Confirm** tap (or a reply with the ask's number) within 60 s, and every write is an `ActCard` carrying the guard (turn, held count, revision) the card was drawn at. `cards_push` (true by default with `cards = true`, `false` for pull-only `/decide`) posts new cards unprompted, optionally into `cards_push_topic`.
 - **Media and voice.** Inbound files and albums are saved owner-only under `state_dir`; outbound attachments (one file or an album) pass the protected-path policy. With `[transcribe] enabled = true`, voice notes are relayed first and their transcript second, through the host-wide whisper FIFO queue; `method = "auto"` tries the GPU and falls back to the CPU, and pending transcripts resume after a restart.

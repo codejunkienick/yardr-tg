@@ -18,7 +18,7 @@ flowchart LR
     subgraph D["yardr-tg serve"]
         direction TB
         relay["relay<br/>getUpdates poll, allowlist, topics"]
-        hubs["hubs<br/>/yard /crew /nudge /quota"]
+        hubs["hubs<br/>/yard /crew /quota"]
         cards["cards<br/>/decide + native cards"]
         commands["commands<br/>[[command]] handlers"]
         media["media<br/>files + transcription"]
@@ -62,7 +62,7 @@ flowchart LR
 | --- | --- |
 | `cmd/yardr-tg` | CLI (`init`, `serve`, `check`, `topics`, `send`, `pin`, `unpin`, `react`) and daemon wiring |
 | `internal/relay` | Inbound half: one `getUpdates` long poll, the private allowlist, forum-topic routing, read states and typing |
-| `internal/hubs` | Operator commands over `yard.sock`: `/yard`, `/crew`, `/nudge`, `/quota` |
+| `internal/hubs` | Operator commands over `yard.sock`: `/yard`, `/crew`, `/quota` |
 | `internal/cards` | Native cards drawn from the yard's `Cards` / `GetCard` JSON; every tap becomes one guarded `ActCard` |
 | `internal/commands` | The user's own `[[command]]` handlers (executable or loopback URL) |
 | `internal/media` | Inbound files, outbound path policy, voice transcription through the shared whisper queue |

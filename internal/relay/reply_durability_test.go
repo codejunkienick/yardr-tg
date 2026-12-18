@@ -133,15 +133,14 @@ func TestReplyAndTapLookupDurability(t *testing.T) {
 	}{
 		{"card reply lookup", "card", "", "1", `ALTER TABLE cards RENAME TO cards_off`, `ALTER TABLE cards_off RENAME TO cards`, "", "", 10, 0, 0, 1, 0, 0, 1},
 		{"card reply cmd text", "card", "", "/yard", `ALTER TABLE cards RENAME TO cards_off`, `ALTER TABLE cards_off RENAME TO cards`, "", "", 11, 0, 0, 0, 0, 0, 0},
-		{"nudge reply lookup", "nudge", "", "check mail", `ALTER TABLE card_buttons RENAME TO cb_off`, `ALTER TABLE cb_off RENAME TO card_buttons`, "", "", 12, 20, 0, 0, 1, 0, 1},
 		{"ask lookup", "ask", AskPrefix + askID, "y", `ALTER TABLE agent_asks RENAME TO aa_off`, `ALTER TABLE aa_off RENAME TO agent_asks`, "", "42:5:ask-" + askID, 13, 30, 0, 0, 0, 1, 1},
 		{"act lookup", "ask", ActPrefix + actID, "go", `ALTER TABLE agent_asks RENAME TO aa_off`, `ALTER TABLE aa_off RENAME TO agent_asks`, "", "42:5:act-14", 14, 31, 0, 0, 0, 1, 0},
 		{"ask bind", "ask-unbound", AskPrefix + askID, "y", `CREATE TRIGGER f_bind BEFORE UPDATE OF message_id ON agent_asks BEGIN SELECT RAISE(ABORT, 'fail'); END`, `DROP TRIGGER f_bind`, "", "42:5:ask-" + askID, 15, 32, 0, 0, 0, 1, 1},
 		{"ask completion", "ask", AskPrefix + askID, "y", `CREATE TRIGGER f_rel BEFORE UPDATE OF relayed ON agent_asks BEGIN SELECT RAISE(ABORT, 'fail'); END`, `DROP TRIGGER f_rel`, "", "42:5:ask-" + askID, 16, 33, 1, 0, 0, 2, 1},
+		{"retired nudge reply", "nudge", "", "hello", "", "", "", "42:5:512", 12, 20, 0, 0, 0, 1, 0},
 		{"ordinary reply absence", "plain", "", "hello", "", "", "", "42:5:520", 20, 999, 0, 0, 0, 1, 0},
 		{"missing ask absence", "ask-missing", AskPrefix + "0000000000000000", "y", "", "", "", "", 21, 999, 0, 0, 0, 0, 0},
 		{"card reply ack error", "card", "", "???", "", "", "sendMessage", "", 22, 0, 0, 0, 0, 0, 0},
-		{"nudge reply ack error", "nudge", "", "bad\x07words", "", "", "sendMessage", "", 23, 25, 0, 0, 0, 0, 0},
 		{"ask tap ack error", "ask", AskPrefix + askID, "y", "", "", "answerCallbackQuery", "42:5:ask-" + askID, 24, 35, 0, 0, 0, 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

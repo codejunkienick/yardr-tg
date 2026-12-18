@@ -27,7 +27,7 @@
 
 - **One binary, zero glue.** A single static Go daemon talks directly to Telegram and `yard.sock` — no Python, no `curl`, no shell wrappers, and durable SQLite WAL state out of the box.
 - **Private by default.** Strict single-operator allowlist (`bot.chat_id == bot.user_id`), owner-only `0600` secrets, protected-path denylist on outbound files, and safe `NotSent` vs `Unconfirmed` delivery tracking.
-- **Native yard control in Telegram.** Answer decision, run and siding cards right in chat, route forum topics to crews, manage beads and models with `/yard`, `/crew`, `/nudge` and `/quota`, and transcribe voice notes through Whisper.
+- **Native yard control in Telegram.** Answer decision, run and siding cards right in chat, route forum topics to crews, manage beads and models with `/yard`, `/crew` and `/quota`, and transcribe voice notes through Whisper.
 - **Ready in two minutes.** `yardr-tg init` verifies your bot token, auto-pairs your chat, writes locked-down secrets and config, creates the `systemd --user` service (Linux) or `launchd` LaunchAgent (macOS), and prints the exact `yardr` wiring commands.
 
 ## Quickstart

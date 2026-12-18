@@ -19,7 +19,6 @@ const (
 	verbYardBead    = "yard.bead"    // subject: the bead; choice: the tab to go back to
 	verbYardAct     = "yard.act"     // subject, guard: the bead and its revision; choice: the op
 	verbYardConfirm = "yard.confirm" // as yard.act for a cancel; choice: its deadline (unix s)
-	verbYardNudge   = "yard.nudge"   // subject: the bead; guard: its live session
 )
 
 // The tabs, in their row's order.
@@ -383,9 +382,6 @@ func (s *Service) beadView(ctx context.Context, id string, tab int) (view, error
 		if session != "" || b.Session != nil || b.Group != nil {
 			act("yard.bead.button.release", opRelease)
 		}
-		if session != "" && s.Serves("nudge") {
-			ops = append(ops, button{text: s.t("yard.bead.button.nudge", nil), verb: verbYardNudge, subject: b.ID, guard: session})
-		}
 		act("yard.bead.button.cancel", opCancel)
 		for i := 0; i < len(ops); i += 2 {
 			v.rows = append(v.rows, ops[i:min(i+2, len(ops))])
@@ -517,18 +513,4 @@ func (s *Service) beadWrite(ctx context.Context, m *tg.Message, id, revision str
 		toast = s.t("yard.bead.toast.action_failed", map[string]any{"reason": s.unavailable(err)})
 	}
 	return s.inspect(ctx, m, id, tab, toast)
-}
-
-func (s *Service) tapYardNudge(ctx context.Context, m *tg.Message, b store.CardButton) (string, bool) {
-	tab := s.backTab(ctx, m)
-	t := target{id: b.Guard, bead: b.CardID, session: true, title: s.t("nudge.title.session", map[string]any{"target": b.Guard})}
-	if bead, err := s.liveSessionBead(ctx, t); err != nil || bead != b.CardID {
-		return s.inspect(ctx, m, b.CardID, tab, s.t("yard.bead.toast.stale", nil))
-	}
-	v := s.nudgeChoice(t, "")
-	if err := s.send(ctx, m.Chat.ID, m.MessageThreadID, m.MessageID, v); err != nil {
-		s.log.Warn("hubs: nudge card not sent", "err", err)
-		return s.t("yard.toast.edit_failed", nil), false
-	}
-	return s.t("yard.bead.toast.nudge_opened", nil), false
 }

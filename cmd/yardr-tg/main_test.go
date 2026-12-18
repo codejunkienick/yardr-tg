@@ -148,7 +148,7 @@ func TestMenu(t *testing.T) {
 	for _, c := range (&daemon{cfg: cfg, hubs: h}).menu() {
 		got = append(got, c.Command)
 	}
-	if strings.Join(got, " ") != "yard nudge help go" {
+	if strings.Join(got, " ") != "yard help go" {
 		t.Fatalf("menu %v", got)
 	}
 }
