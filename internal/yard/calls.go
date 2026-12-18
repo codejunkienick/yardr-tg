@@ -19,9 +19,15 @@ func (c *Client) Head(ctx context.Context) (uint64, error) {
 	return head, c.Call(ctx, "Head", args{}, &head)
 }
 
-// Settings reads the yard's stored settings.
-func (c *Client) Settings(ctx context.Context) (map[string]string, error) {
-	var out map[string]string
+// Settings retains only the fields used to inspect an existing yard.
+// Unknown settings, including structured values, stay out of the model.
+type Settings struct {
+	Yardmaster string `json:"yardmaster"`
+	HookAddr   string `json:"hook_addr"`
+}
+
+func (c *Client) Settings(ctx context.Context) (Settings, error) {
+	var out Settings
 	return out, c.Call(ctx, "Settings", []any{}, &out)
 }
 
@@ -347,6 +353,19 @@ func (c *Client) SessionScreen(ctx context.Context, session string) (string, err
 		Screen string `json:"screen"`
 	}
 	return out.Screen, c.Call(ctx, "SessionScreen", args{"session": session}, &out)
+}
+
+// ClearNudgeHold lifts a durable stall hold. False means there was no
+// hold. An absent reply cannot confirm either result.
+func (c *Client) ClearNudgeHold(ctx context.Context, session string) (bool, error) {
+	var lifted *bool
+	if err := c.Call(ctx, "ClearNudgeHold", []any{session}, &lifted); err != nil {
+		return false, err
+	}
+	if lifted == nil {
+		return false, errors.New("yard ClearNudgeHold: missing result")
+	}
+	return *lifted, nil
 }
 
 // InterruptSession soft-cancels a session's turn (one Escape, never a kill).

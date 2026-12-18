@@ -260,6 +260,13 @@
     {/if}
   {:else}
     <div class="lines-layout">
+    {#if home.compute && (home.compute.held > 0 || home.compute.waiting > 0)}
+      <section class="compute">
+        <h3>{tr("mini.compute")}</h3>
+        <span>{tr("mini.compute_held", { count: home.compute.held })}</span>
+        <span class:quota-warn={home.compute.waiting > 0}>{tr("mini.compute_waiting", { count: home.compute.waiting })}</span>
+      </section>
+    {/if}
     {#if quota.length > 0}
       <section class="quota-strip" aria-label={tr("mini.quota_title")}>
         <button
@@ -354,9 +361,9 @@
                 <span class="stage-open">{tr("mini.lines_open", { count: stage.open })}</span>
                 {@render badges(stage.badges)}
               </div>
-              {#if stage.flow || stage.group || stage.limit !== undefined}
+              {#if stage.flow || stage.route_name || stage.group || stage.limit !== undefined}
                 <div class="stage-route">
-                  {[stage.flow, stage.group].filter(Boolean).join(" · ")}
+                  {[stage.flow, stage.route_name || stage.group].filter(Boolean).join(" · ")}
                   {#if stage.limit !== undefined}
                     <span class:full={stage.limit === 0 || (stage.taken !== undefined && stage.taken >= stage.limit)}>
                       {stage.taken ?? "—"}/{stage.limit}
@@ -476,12 +483,23 @@
     min-width: 0;
     grid-template-columns: minmax(0, 1fr);
   }
-  .quota-strip, .depot {
+  .compute, .quota-strip, .depot {
     background: var(--paper);
     border: 1px solid var(--border);
     border-radius: 16px;
     padding: 4px 16px;
     min-width: 0;
+  }
+  .compute {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    padding-block: 14px;
+    font-size: .875rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-2);
   }
   .quota-head, .backlog-fold, .landed-fold {
     width: 100%;
@@ -538,6 +556,7 @@
   h2, h3 { margin: 0; line-height: 1.35; }
   h2 { font-size: 1.25rem; }
   h3 { font-size: 1.0625rem; }
+  .compute h3 { margin-right: auto; color: var(--main); }
   .seats, .stage-open, .stage-route, .bead-meta, .landed-newest {
     color: var(--secondary);
     font-size: .875rem;
@@ -555,7 +574,7 @@
   .stage { padding: 12px 0 4px; }
   .stage-head { border-left: 3px solid var(--accent); padding-left: 8px; }
   .manual .stage-head { border-left-style: dashed; }
-  .stage-route { margin-top: 4px; }
+  .stage-route { margin-top: 4px; overflow-wrap: anywhere; }
   .stage-route span { margin-left: 4px; }
   .bead-row {
     display: block;

@@ -189,26 +189,37 @@ type BeadNow struct {
 	} `json:"activity,omitempty"`
 }
 
+// SessionHandle contains runner-specific fields. Only the presence of the
+// durable hold is public, never the handle or the stalled input.
+type SessionHandle map[string]any
+
+func (h SessionHandle) NudgeStalled() bool {
+	at, _ := h["nudge_stalled_at"].(string)
+	return at != ""
+}
+
 // Session is one agent session on a bead.
 type Session struct {
-	ID          string         `json:"id"`
-	Bead        string         `json:"bead"`
-	Group       string         `json:"group"`
-	Stage       string         `json:"stage"`
-	Runner      string         `json:"runner,omitempty"`
-	Kind        string         `json:"kind,omitempty"`
-	Model       string         `json:"model,omitempty"`
-	Provider    string         `json:"provider,omitempty"`
-	State       string         `json:"state"`
-	Handle      map[string]any `json:"handle,omitempty"`
-	SnoozeUntil *time.Time     `json:"snooze_until,omitempty"`
-	Error       *string        `json:"error,omitempty"`
-	Stopped     bool           `json:"stopped"`
-	StartedAt   time.Time      `json:"started_at"`
-	EndedAt     *time.Time     `json:"ended_at,omitempty"`
-	Train       string         `json:"train,omitempty"`
-	Originator  string         `json:"originator,omitempty"`
-	Login       string         `json:"login,omitempty"`
+	ID          string        `json:"id"`
+	Bead        string        `json:"bead"`
+	Group       string        `json:"group"`
+	Stage       string        `json:"stage"`
+	Runner      string        `json:"runner,omitempty"`
+	Kind        string        `json:"kind,omitempty"`
+	Model       string        `json:"model,omitempty"`
+	Provider    string        `json:"provider,omitempty"`
+	State       string        `json:"state"`
+	Handle      SessionHandle `json:"handle,omitempty"`
+	SnoozeUntil *time.Time    `json:"snooze_until,omitempty"`
+	Error       *string       `json:"error,omitempty"`
+	Stopped     bool          `json:"stopped"`
+	StartedAt   time.Time     `json:"started_at"`
+	EndedAt     *time.Time    `json:"ended_at,omitempty"`
+	Train       string        `json:"train,omitempty"`
+	Originator  string        `json:"originator,omitempty"`
+	Login       string        `json:"login,omitempty"`
+	LoginScreen bool          `json:"login_screen,omitempty"`
+	LoginLed    bool          `json:"login_led,omitempty"`
 }
 
 // SessionFilter selects ListSessions' sessions; like BeadFilter it goes by
@@ -223,6 +234,7 @@ type SessionFilter struct {
 
 // Route sends a stage's beads to a group.
 type Route struct {
+	Name                string          `json:"name,omitempty"`
 	ID                  string          `json:"id"`
 	Stage               string          `json:"stage"`
 	Type                *string         `json:"type,omitempty"`
@@ -268,19 +280,19 @@ type CrewMember struct {
 	Identities     map[string]Identity `json:"identities,omitempty"`
 
 	// The session's state (yardr's embedded CrewSession).
-	Generation    string         `json:"session_generation,omitempty"`
-	ContextModel  *string        `json:"context_model,omitempty"`
-	State         string         `json:"state"`
-	Status        string         `json:"status,omitempty"`
-	Handle        map[string]any `json:"handle,omitempty"`
-	StartedAt     *time.Time     `json:"started_at,omitempty"`
-	Failures      int            `json:"failures,omitempty"`
-	RetryAfter    *time.Time     `json:"retry_after,omitempty"`
-	ContextPct    int            `json:"context_pct,omitempty"`
-	ContextWindow int            `json:"context_window,omitempty"`
-	ContextAt     *time.Time     `json:"context_at,omitempty"`
-	Cursor        uint64         `json:"cursor"`
-	Notified      uint64         `json:"notified"`
+	Generation    string        `json:"session_generation,omitempty"`
+	ContextModel  *string       `json:"context_model,omitempty"`
+	State         string        `json:"state"`
+	Status        string        `json:"status,omitempty"`
+	Handle        SessionHandle `json:"handle,omitempty"`
+	StartedAt     *time.Time    `json:"started_at,omitempty"`
+	Failures      int           `json:"failures,omitempty"`
+	RetryAfter    *time.Time    `json:"retry_after,omitempty"`
+	ContextPct    int           `json:"context_pct,omitempty"`
+	ContextWindow int           `json:"context_window,omitempty"`
+	ContextAt     *time.Time    `json:"context_at,omitempty"`
+	Cursor        uint64        `json:"cursor"`
+	Notified      uint64        `json:"notified"`
 
 	Launch      *CrewLaunch `json:"launch,omitempty"`
 	LoginScreen bool        `json:"login_screen,omitempty"`
@@ -371,6 +383,7 @@ type Reaction struct {
 
 // BlobRef is a stored file a mail or note carries.
 type BlobRef struct {
+	PageKind string `json:"page_kind,omitempty"`
 	Hash     string `json:"hash"`
 	Type     string `json:"type"`
 	Bytes    int64  `json:"bytes"`
@@ -482,15 +495,16 @@ type FlowLanding struct {
 // FlowsStage is one stage and its open beads; Fold is set only where the
 // routed group is a siding.
 type FlowsStage struct {
-	Stage    string     `json:"stage"`
-	Group    string     `json:"group"`
-	Human    bool       `json:"human,omitempty"`
-	Lamp     string     `json:"lamp,omitempty"`
-	Terminal bool       `json:"terminal,omitempty"`
-	Limit    *int       `json:"limit,omitempty"`
-	Taken    *int       `json:"taken,omitempty"`
-	Fold     *int       `json:"fold,omitempty"`
-	Beads    []FlowBead `json:"beads"`
+	RouteName string     `json:"route_name,omitempty"`
+	Stage     string     `json:"stage"`
+	Group     string     `json:"group"`
+	Human     bool       `json:"human,omitempty"`
+	Lamp      string     `json:"lamp,omitempty"`
+	Terminal  bool       `json:"terminal,omitempty"`
+	Limit     *int       `json:"limit,omitempty"`
+	Taken     *int       `json:"taken,omitempty"`
+	Fold      *int       `json:"fold,omitempty"`
+	Beads     []FlowBead `json:"beads"`
 }
 
 // FlowBead is one bead of the flows view.

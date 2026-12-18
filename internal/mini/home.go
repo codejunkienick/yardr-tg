@@ -18,12 +18,13 @@ import (
 const defaultLimitsTimeout = 2 * time.Second
 
 type homeResponse struct {
-	Yard             string         `json:"yard"`
-	Counts           homeCounts     `json:"counts"`
-	Parcels          []parcelItem   `json:"parcels"`
-	Lines            []depotLine    `json:"lines"`
-	Quota            []quotaSummary `json:"quota,omitempty"`
-	MovesUnavailable bool           `json:"moves_unavailable,omitempty"`
+	Compute          *yard.ComputeStatus `json:"compute,omitempty"`
+	Yard             string              `json:"yard"`
+	Counts           homeCounts          `json:"counts"`
+	Parcels          []parcelItem        `json:"parcels"`
+	Lines            []depotLine         `json:"lines"`
+	Quota            []quotaSummary      `json:"quota,omitempty"`
+	MovesUnavailable bool                `json:"moves_unavailable,omitempty"`
 }
 
 type homeCounts struct {
@@ -80,6 +81,7 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 
 	var (
 		board       *yard.FlowsBoard
+		routes      []yard.Route
 		flowsErr    error
 		openCards   []yard.Card
 		cardsErr    error
@@ -91,7 +93,15 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 		limitsErr   error
 		wg          sync.WaitGroup
 	)
-	wg.Add(5)
+	wg.Add(6)
+	go func() {
+		defer wg.Done()
+		rctx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		if rows, err := s.yard.Routes(rctx); err == nil {
+			routes = rows
+		}
+	}()
 	go func() {
 		defer wg.Done()
 		board, flowsErr = s.yard.Flows(ctx)
@@ -148,7 +158,11 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("mini: limits read failed", "err", limitsErr)
 		limits = nil
 	}
+	if board != nil && len(routes) != 0 {
+		nameStages(board, routes, s.yard.Actor())
+	}
 	resp := buildHome(s.yardName, board, openCards, waiting, arrivals, s.cardFilter, s.cat)
+	resp.Compute = yard.Compute(ctx)
 	resp.Quota = buildQuota(limits)
 	resp.MovesUnavailable = waitingErr != nil
 	writeJSONWithETag(w, r, resp)

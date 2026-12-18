@@ -31,6 +31,7 @@ export interface Home {
   parcels: Parcel[] | null;
   lines?: DepotLine[] | null;
   quota?: QuotaSummary[] | null;
+  compute?: { held: number; waiting: number };
   moves_unavailable?: boolean;
 }
 
@@ -46,6 +47,7 @@ export interface LineBead {
 }
 
 export interface LineStage {
+  route_name?: string;
   stage: string;
   flow?: string;
   group?: string;
@@ -172,6 +174,11 @@ export interface ChildSummary {
   total_count: number;
 }
 
+export interface KeptPage {
+  name: string;
+  page_kind: "deck" | "board";
+}
+
 export interface Detail {
   id: string;
   title: string;
@@ -198,6 +205,7 @@ export interface Detail {
   landing_test?: LandingTest;
   stops: Stop[] | null;
   media?: MediaItem[];
+  pages?: KeptPage[];
   children?: RelatedBead[];
   child_summary?: ChildSummary;
 }
@@ -242,6 +250,7 @@ export interface MediaItem {
 }
 
 export interface Stop {
+  route_name?: string;
   stage: string;
   attempt: number;
   status: "completed" | "current" | "upcoming";
@@ -263,6 +272,9 @@ export interface CrewMember {
   enabled: boolean;
   state: CrewState;
   status?: CrewStatus;
+  nudge_stalled?: boolean;
+  login_screen?: boolean;
+  login_led?: boolean;
   started_at?: string;
   model?: string;
   model_source?: "live" | "configured";
@@ -301,6 +313,9 @@ export function parseCrewRoster(raw: unknown): CrewRoster {
       !seen.has(m.name) &&
       typeof m.enabled === "boolean" &&
       typeof m.state === "string" &&
+      [m.nudge_stalled, m.login_screen, m.login_led].every(
+        (v) => v === undefined || typeof v === "boolean",
+      ) &&
       [
         m.status,
         m.started_at,
@@ -340,6 +355,9 @@ export function parseCrewRoster(raw: unknown): CrewRoster {
       context_at:
         running && m.context_pct !== undefined ? m.context_at : undefined,
       line_key: running ? m.line_key : undefined,
+      ...(running && m.nudge_stalled && { nudge_stalled: true }),
+      ...(running && m.login_screen && { login_screen: true }),
+      ...(running && m.login_led && { login_led: true }),
     });
   }
   return { members, limited: r.limited, partial };
@@ -447,6 +465,12 @@ export function crewPhase(m: CrewMember): {
   tone: CrewTone;
 } {
   if (m.state === "running") {
+    if (m.nudge_stalled)
+      return { key: "mini.crew_stalled", glyph: "Ⅱ", tone: "fault" };
+    if (m.login_led)
+      return { key: "mini.crew_login_led", glyph: "◷", tone: "wait" };
+    if (m.login_screen)
+      return { key: "mini.crew_login", glyph: "!", tone: "fault" };
     switch (m.status) {
       case "working":
         return { key: "mini.crew_running", glyph: "▶", tone: "run" };
@@ -513,6 +537,7 @@ export interface InboxDelivery {
 // One projected mail of a two-way topic. seq and reply_to are decimal
 // strings; reply_to names a message of the same topic only.
 export interface InboxTopicMessage {
+  pages?: KeptPage[];
   seq: string;
   at: string;
   from?: string;
@@ -537,6 +562,7 @@ export interface InboxTopic {
 }
 
 export interface InboxItem {
+  pages?: KeptPage[];
   key: string;
   kind: InboxKind | string;
   origin: InboxOrigin | string;

@@ -949,7 +949,7 @@ describe("MiniState SSE catch-up", () => {
       status = "blocked";
       tick(2, "crew_status");
       tick(3, "crew_usage");
-      tick(4, "crew_launch_failed");
+      tick(4, "session_stalled");
       await waitFor(() => state.crew.roster?.members[0]?.status === "blocked");
       await sleep(450);
       assert.equal(crewCalls, 2, "burst coalesced into one read");

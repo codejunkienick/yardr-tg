@@ -116,7 +116,8 @@ export function fixtures(lang) {
     blocking_asks: 1,
   };
   const { lines, quota, crew, timers, output } = linesData(ru, ago, parcels);
-  const home = { yard: "Music", counts, parcels, lines, quota };
+  const compute = { held: 3, waiting: 2 };
+  const home = { yard: "Music", counts, parcels, lines, quota, compute };
   const empty = {
     yard: home.yard,
     counts: Object.fromEntries(Object.keys(counts).map((k) => [k, 0])),

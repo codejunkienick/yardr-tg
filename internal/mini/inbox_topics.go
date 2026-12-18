@@ -32,17 +32,18 @@ type inboxTopic struct {
 // message of the same topic only; an answer to anything else (out of the
 // window, pruned, another pair's) is ReplyGone and carries no quote.
 type inboxTopicMessage struct {
-	Seq       string    `json:"seq"`
-	At        time.Time `json:"at"`
-	From      string    `json:"from,omitempty"`
-	To        string    `json:"to,omitempty"`
-	FromA     bool      `json:"from_a"`
-	Origin    string    `json:"origin"`
-	As        string    `json:"as,omitempty"`
-	Excerpt   string    `json:"excerpt,omitempty"`
-	Hidden    bool      `json:"hidden,omitempty"`
-	ReplyTo   string    `json:"reply_to,omitempty"`
-	ReplyGone bool      `json:"reply_unavailable,omitempty"`
+	Pages     []keptPage `json:"pages,omitempty"`
+	Seq       string     `json:"seq"`
+	At        time.Time  `json:"at"`
+	From      string     `json:"from,omitempty"`
+	To        string     `json:"to,omitempty"`
+	FromA     bool       `json:"from_a"`
+	Origin    string     `json:"origin"`
+	As        string     `json:"as,omitempty"`
+	Excerpt   string     `json:"excerpt,omitempty"`
+	Hidden    bool       `json:"hidden,omitempty"`
+	ReplyTo   string     `json:"reply_to,omitempty"`
+	ReplyGone bool       `json:"reply_unavailable,omitempty"`
 }
 
 // mailParty is one exact endpoint: a local crew member or user (one
@@ -151,18 +152,19 @@ func (e *mailEnds) crew(roster map[string]bool, actor string) bool {
 // mailEventData is a mail event's own fields (yardr store sendMail,
 // mailPeer and deliverMail); unknown fields are passed over.
 type mailEventData struct {
-	To         string  `json:"to"`
-	ToPeer     *string `json:"to_peer"`
-	ToMember   string  `json:"to_member"`
-	ToUser     bool    `json:"to_user"`
-	From       string  `json:"from"`
-	FromPeer   string  `json:"from_peer"`
-	FromMember string  `json:"from_member"`
-	Sender     string  `json:"sender"`
-	As         string  `json:"as"`
-	Text       string  `json:"text"`
-	Timer      string  `json:"timer"`
-	Answered   uint64  `json:"answered"`
+	Files      []yard.BlobRef `json:"files,omitempty"`
+	To         string         `json:"to"`
+	ToPeer     *string        `json:"to_peer"`
+	ToMember   string         `json:"to_member"`
+	ToUser     bool           `json:"to_user"`
+	From       string         `json:"from"`
+	FromPeer   string         `json:"from_peer"`
+	FromMember string         `json:"from_member"`
+	Sender     string         `json:"sender"`
+	As         string         `json:"as"`
+	Text       string         `json:"text"`
+	Timer      string         `json:"timer"`
+	Answered   uint64         `json:"answered"`
 	// RefusedFrom, Undelivered and NotTaken mark yard-authored peer
 	// failure mail (yardr mailRefused, undelivered, ask/note/read
 	// given-up); other yard mail carries none of them.
@@ -185,7 +187,7 @@ func mailEvent(e yard.Event, links peerLinks, hasSecret func(string) bool) (yard
 	if member != "" && d.FromPeer != "" && !strings.Contains(member, "@") {
 		sender = member + "@" + d.FromPeer
 	}
-	l := yard.Letter{Seq: e.Seq, At: e.At, From: e.Actor, Sender: sender, To: d.To, Text: d.Text, As: d.As, Timer: d.Timer, Answered: d.Answered}
+	l := yard.Letter{Seq: e.Seq, At: e.At, From: e.Actor, Sender: sender, To: d.To, Text: d.Text, As: d.As, Timer: d.Timer, Answered: d.Answered, Files: d.Files}
 	if d.Timer != "" || e.Actor == "yard" {
 		return l, d, nil, true
 	}
@@ -290,7 +292,7 @@ func topicItem(scope, pair, first string, msgs []inboxItem, clipped, sentGone bo
 	for _, m := range msgs {
 		tm := inboxTopicMessage{
 			Seq: strconv.FormatUint(m.seq, 10), At: m.At, From: m.Sender, To: m.To, FromA: m.ends.from.id() == a.id(),
-			Origin: m.Origin, As: m.As, Excerpt: m.Excerpt, Hidden: m.Hidden,
+			Origin: m.Origin, As: m.As, Excerpt: m.Excerpt, Hidden: m.Hidden, Pages: m.Pages,
 		}
 		if n := m.ends.answered; n != 0 && inTopic[n] && n != m.seq {
 			tm.ReplyTo = strconv.FormatUint(n, 10)

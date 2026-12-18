@@ -60,6 +60,11 @@ func TestNudgeHeldCallback(t *testing.T) {
 		name, action, result string
 		run, fail            bool
 	}{
+		{"rpc", "clear", "✓ Hold lifted.", false, false},
+		{"absent", "clear", "No hold remained.", false, false},
+		{"missing", "clear", "Could not confirm hold release.", false, false},
+		{"refusal", "clear", "Could not confirm hold release.", false, false},
+		{"legacy", "clear", "✓ Draft cleared & delivered.", true, false},
 		{"clear", "clear", "✓ Draft cleared & delivered.", true, false},
 		{"dismiss", "dismiss", "Dismissed.", false, false},
 		{"failed clear", "clear", "Could not confirm draft clearance and delivery.", true, true},
@@ -68,11 +73,27 @@ func TestNudgeHeldCallback(t *testing.T) {
 		{"wrong message", "clear", "This alert is no longer actionable.", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tr, ctx := newTestRelay(t, false), t.Context()
+			tr, ctx := newTestRelay(t, true), t.Context()
 			tr.r.cfg.Yardr = config.Yardr{Bin: "/yardr", Home: "/yard", Operator: "nick"}
-			tr.r.handleEvent(ctx, yard.Event{Seq: 5, Kind: "nudge_held", Data: []byte(`{"crew":"c","pane":"p","reason":"draft"}`)})
+			e := yard.Event{Seq: 5, Kind: "nudge_held", Data: []byte(`{"crew":"c","pane":"p","reason":"draft"}`)}
+			switch tc.name {
+			case "rpc":
+				e.Kind, e.Bead, e.Data = "session_stalled", "b", []byte(`{"session":"s1","what":"mail"}`)
+				tr.yard.Result("GetSession", `{"id":"s1","bead":"b","handle":{"nudge_stalled_at":"2026-12-11T12:00:00Z"}}`)
+				tr.yard.Result("ClearNudgeHold", true)
+			case "legacy", "absent", "refusal", "missing":
+				e.Data = []byte(`{"crew":"c","session":"s1"}`)
+				if tc.name == "refusal" {
+					tr.yard.Refuse("ClearNudgeHold", "error")
+				} else if tc.name == "missing" {
+					tr.yard.Result("ClearNudgeHold", nil)
+				} else if tc.name == "absent" {
+					tr.yard.Result("ClearNudgeHold", false)
+				}
+			}
+			tr.r.handleEvent(ctx, e)
 			m := tr.tg.Last()
-			q := &tg.CallbackQuery{ID: "tap", From: tg.User{ID: 5}, Data: "nh:c:5:" + tc.action,
+			q := &tg.CallbackQuery{ID: "tap", From: tg.User{ID: 5}, Data: strings.TrimSuffix(m.Keyboard[0][0].CallbackData, "clear") + tc.action,
 				Message: &tg.Message{MessageID: m.ID, Date: 1, Chat: tg.Chat{ID: 5, Type: "private"}, Text: "Held."}}
 			switch tc.name {
 			case "unpaired":
@@ -100,7 +121,11 @@ func TestNudgeHeldCallback(t *testing.T) {
 			if (tc.run && runs != 1) || (!tc.run && runs != 0) {
 				t.Fatalf("runner calls = %d", runs)
 			}
-			wantEdit := tc.run || tc.action == "dismiss"
+			rpc := strings.Contains(string(e.Data), `"session"`)
+			if calls := tr.yard.Called("ClearNudgeHold"); (rpc && (len(calls) != 1 || calls[0].Raw != `["s1"]`)) || (!rpc && len(calls) != 0) {
+				t.Fatal("unexpected hold release")
+			}
+			wantEdit := rpc || tc.run || tc.action == "dismiss"
 			if got := tr.tg.Message(m.ID); wantEdit && (got.Text != "Held.\n\n"+tc.result || len(got.Keyboard) != 0) {
 				t.Fatalf("edited message = %+v", got)
 			}

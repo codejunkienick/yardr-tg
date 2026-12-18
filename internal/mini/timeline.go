@@ -13,6 +13,7 @@ import (
 var movedHistoryRE = regexp.MustCompile(`^moved from ([^\s(]+) to ([^\s(]+)(?: \(([^)]+)\))?$`)
 
 type timelineStop struct {
+	RouteName   string     `json:"route_name,omitempty"`
 	Stage       string     `json:"stage"`
 	Label       string     `json:"label"`
 	Attempt     int        `json:"attempt"`
@@ -40,6 +41,7 @@ type stageMove struct {
 }
 
 type visit struct {
+	routeName string
 	stage     string
 	enteredAt time.Time
 	exitedAt  time.Time
@@ -56,6 +58,7 @@ func buildTimeline(
 	sessions []yard.Session,
 	notes []yard.BeadNote,
 	history []localHistory,
+	routes []yard.RouteEvent,
 	blockingAsk bool,
 	working bool,
 	now time.Time,
@@ -123,6 +126,28 @@ func buildTimeline(
 	// Drop leading backlog visit when the bead moved past backlog with no session there.
 	if len(visits) > 1 && visits[0].stage == "backlog" && len(visits[0].sessions) == 0 {
 		visits = visits[1:]
+	}
+
+	// A claim identifies a session. Waits have only the stage and time.
+	// Use the last decision of each visit, including a later unnamed one.
+	for _, r := range routes {
+		idx := -1
+		if r.Session != "" {
+			idx = slices.IndexFunc(visits, func(v visit) bool {
+				return slices.ContainsFunc(v.sessions, func(s yard.Session) bool { return s.ID == r.Session })
+			})
+		} else {
+			// A wait just after a move belongs to the new stage.
+			for i, v := range slices.Backward(visits) {
+				if !r.At.Before(v.enteredAt) || r.At.IsZero() {
+					idx = i
+					break
+				}
+			}
+		}
+		if idx >= 0 && visits[idx].stage == r.Stage {
+			visits[idx].routeName = r.Label()
+		}
 	}
 
 	// Attach plain notes and hold reasons to their visit window, excluding
@@ -196,6 +221,7 @@ func buildTimeline(
 		}
 		stops = append(stops, timelineStop{
 			Stage:       v.stage,
+			RouteName:   v.routeName,
 			Label:       label,
 			Attempt:     att,
 			Status:      status,

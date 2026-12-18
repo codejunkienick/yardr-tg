@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { InboxTopic, InboxTopicMessage, Translate } from "./api";
+  import KeptPages from "./KeptPages.svelte";
 
   interface Props {
     topic: InboxTopic;
@@ -137,6 +138,7 @@
         {:else if m.hidden}
           <p class="text muted">{tr("mini.inbox_hidden_content")}</p>
         {/if}
+        <KeptPages pages={m.pages} {tr} />
       </li>
     {/each}
   </ol>

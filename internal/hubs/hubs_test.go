@@ -4,8 +4,11 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -91,6 +94,7 @@ func TestYardBeadControlsAreRevisionGuarded(t *testing.T) {
 		"revision": "r1", "labels": []string{}, "updated_at": "2026-12-03T08:00:00Z"}
 	h.y.Result("ListBeads", []any{bead, map[string]any{"id": "yt-2", "stage": "new", "status": "open"}})
 	h.y.Result("GetBead", bead)
+	h.y.Result("Events", `[{"kind":"quota_wait","bead":"yt-1","data":{"stage":"decide","route_name":"Check artwork"}}]`)
 	h.y.Result("ListSessions", []any{})
 	h.y.Result("Bead", map[string]any{"notes": []any{map[string]any{"seq": 2, "author": "rev", "text": "<b>late</b>"},
 		map[string]any{"seq": 1, "author": "a", "text": "early"}}})
@@ -100,7 +104,7 @@ func TestYardBeadControlsAreRevisionGuarded(t *testing.T) {
 		t.Fatal("an open bead that waits on no one is listed")
 	}
 	h.tap(msg, "yt-1")
-	h.contains(h.text(), "Latest note (rev)", "&lt;b&gt;late", "decide · open · held")
+	h.contains(h.text(), "Latest note (rev)", "&lt;b&gt;late", "decide · open · held", "Route · Check artwork")
 	h.y.Refuse("SetHold", "conflict")
 	if got := h.tap(msg, "Unhold"); got != "Bead changed; refreshed" {
 		t.Fatalf("stale unhold: %q", got)
@@ -132,6 +136,33 @@ func TestYardBeadControlsAreRevisionGuarded(t *testing.T) {
 
 // A session or bead under a minute old spans "<1m": it must be escaped,
 // or Telegram 400s the whole /yard card on the bogus tag.
+func TestActiveHoldsAndLiveTickets(t *testing.T) {
+	h := newHarness(t, nil)
+	t.Setenv("HOME", t.TempDir())
+	dir := filepath.Join(os.Getenv("HOME"), ".yardr", "compute")
+	for _, name := range []string{"grant.lock", "log.lock", "held/1-a", "waiting/b", "waiting/dead"} {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if name == "held/1-a" || name == "waiting/b" {
+			if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+				t.Fatal(err)
+			}
+			f.WriteString(`{"id":"live","extra":true}`)
+		}
+	}
+	h.y.Result("ListSessions", `[{"bead":"yt-1","stage":"new","handle":{"nudge_stalled_at":"2026-12-03T09:57:00Z"}}]`)
+	h.y.Result("Crew", `[{"name":"c","enabled":true,"state":"running","handle":{"nudge_stalled_at":"2026-12-03T09:58:00Z"}}]`)
+	h.command("yard", "")
+	h.contains(h.text(), "1 active · 1 waiting", "new · 🔴 Nudges on hold", "<code>c</code> · Nudges on hold")
+}
+
 func TestYardRowsEscapeFreshSpan(t *testing.T) {
 	h := newHarness(t, nil)
 	h.y.Result("Depots", []any{})

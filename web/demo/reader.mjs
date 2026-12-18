@@ -108,6 +108,7 @@ export function readerData(detail, lang, ago) {
         status: "current",
         tone: "run",
         model: "Studio",
+        route_name: ru ? "Проверка обложек" : "Artwork review",
         notes: [
           {
             author: "Catalog",
@@ -145,6 +146,10 @@ export function readerData(detail, lang, ago) {
         source: "Catalog",
         url: "https://example.invalid/review/42",
       },
+    ],
+    pages: [
+      { name: "catalog-preview.html", page_kind: "deck" },
+      { name: "album-artwork.html", page_kind: "board" },
     ],
     media,
   };

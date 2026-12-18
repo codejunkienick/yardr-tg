@@ -29,3 +29,16 @@ func TestParseEventRefusesNamingTheField(t *testing.T) {
 		t.Fatalf("event %+v %v", e, err)
 	}
 }
+
+func TestRouteEventLabels(t *testing.T) {
+	for _, tc := range []struct{ kind, data, want string }{
+		{"route_set", `{"was":{"name":"Old"},"is":{"stage":"plan","name":"Intake"}}`, "Intake"},
+		{"route_added", `{"stage":"plan","name":"Names","future":true}`, "Names"},
+		{"claimed", `{"stage":"plan","group":"crew","route":"r1"}`, "crew"},
+		{"quota_wait", `{"stage":"plan","route":"r1"}`, "r1"},
+	} {
+		if r, ok := (Event{Kind: tc.kind, Data: []byte(tc.data)}).RouteEvent(); !ok || r.Label() != tc.want {
+			t.Errorf("%s: missing route label", tc.kind)
+		}
+	}
+}

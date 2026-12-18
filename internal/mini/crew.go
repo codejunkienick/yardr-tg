@@ -31,16 +31,19 @@ type crewResponse struct {
 // crewMember is the allowlisted view of one roster row: never the native
 // config, handle, directory, identities or conversation sessions.
 type crewMember struct {
-	Name        string     `json:"name"`
-	Enabled     bool       `json:"enabled"`
-	State       string     `json:"state"`
-	Status      string     `json:"status,omitempty"`
-	StartedAt   *time.Time `json:"started_at,omitempty"`
-	Model       string     `json:"model,omitempty"`
-	ModelSource string     `json:"model_source,omitempty"`
-	ContextPct  *int       `json:"context_pct,omitempty"`
-	ContextAt   *time.Time `json:"context_at,omitempty"`
-	LineKey     string     `json:"line_key,omitempty"`
+	NudgeStalled bool       `json:"nudge_stalled,omitempty"`
+	LoginScreen  bool       `json:"login_screen,omitempty"`
+	LoginLed     bool       `json:"login_led,omitempty"`
+	Name         string     `json:"name"`
+	Enabled      bool       `json:"enabled"`
+	State        string     `json:"state"`
+	Status       string     `json:"status,omitempty"`
+	StartedAt    *time.Time `json:"started_at,omitempty"`
+	Model        string     `json:"model,omitempty"`
+	ModelSource  string     `json:"model_source,omitempty"`
+	ContextPct   *int       `json:"context_pct,omitempty"`
+	ContextAt    *time.Time `json:"context_at,omitempty"`
+	LineKey      string     `json:"line_key,omitempty"`
 }
 
 // exactLineName reports whether name can select a line exactly: nonempty,
@@ -102,6 +105,8 @@ func (s *Server) projectCrewMember(m yard.CrewMember, unique bool) crewMember {
 	}
 	model, source := m.Model, "configured"
 	if out.State == "running" {
+		out.NudgeStalled = m.Handle.NudgeStalled()
+		out.LoginScreen, out.LoginLed = m.LoginScreen, m.LoginLed
 		out.Status = "unknown"
 		switch m.Status {
 		case "working", "blocked", "idle":

@@ -213,7 +213,7 @@ func inspectYard(ctx context.Context, opts initOptions, getenv func(string) stri
 	if err != nil {
 		return yardInspection{}, fmt.Errorf("init: existing yard at %s is not running or cannot read settings; start it with `yardr --home %s server start` and re-run init", opts.yardHome, opts.yardHome)
 	}
-	if ym := strings.TrimSpace(settings["yardmaster"]); ym != "" {
+	if ym := strings.TrimSpace(settings.Yardmaster); ym != "" {
 		if !initCrewRE.MatchString(ym) {
 			return yardInspection{}, fmt.Errorf("init: yardmaster setting on yard %s is malformed", opts.yardHome)
 		}
@@ -278,7 +278,7 @@ func inspectYard(ctx context.Context, opts initOptions, getenv func(string) stri
 		return res, nil
 	}
 
-	if setAddr := strings.TrimSpace(settings["hook_addr"]); setAddr != "" {
+	if setAddr := strings.TrimSpace(settings.HookAddr); setAddr != "" {
 		norm, ambiguous, ok := parseConcreteLoopback(setAddr)
 		if ambiguous {
 			return yardInspection{}, errors.New("init: yard hook_addr setting uses ambiguous hostname localhost; set a numeric loopback address (e.g. 127.0.0.1 or [::1])")

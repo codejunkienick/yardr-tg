@@ -264,6 +264,9 @@ func projectMail(l yard.Letter, hasSecret func(string) bool) inboxItem {
 		}
 	}
 	item.Hidden = senderWithheld || excerptWithheld
+	if !item.Hidden {
+		item.Pages = keptPages(l.Files, hasSecret)
+	}
 	return item
 }
 

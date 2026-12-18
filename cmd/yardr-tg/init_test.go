@@ -794,7 +794,7 @@ func TestInitYardGuards(t *testing.T) {
 			} else {
 				y := testutil.NewYard(t)
 				yardHome = filepath.Dir(y.Socket)
-				settings := map[string]string{"hook_addr": "127.0.0.1:9877"}
+				settings := map[string]any{"hook_addr": "127.0.0.1:9877", "future": []int{1}}
 				if tc.yardmaster != "" {
 					settings["yardmaster"] = tc.yardmaster
 				}

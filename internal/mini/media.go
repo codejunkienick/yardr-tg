@@ -3,6 +3,7 @@ package mini
 import (
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,6 +17,28 @@ import (
 )
 
 var mediaHashRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// Kept pages are metadata only. HTML is never admitted to the gallery
+// or loaded into the authenticated Mini App.
+type keptPage struct {
+	Name     string `json:"name"`
+	PageKind string `json:"page_kind"`
+}
+
+func keptPages(files []yard.BlobRef, hasSecret func(string) bool) []keptPage {
+	var pages []keptPage
+	for _, f := range files {
+		if f.NotTaken != "" || !mediaHashRE.MatchString(f.Hash) || (f.PageKind != "deck" && f.PageKind != "board") {
+			continue
+		}
+		if typ, _, err := mime.ParseMediaType(f.Type); err != nil || typ != "text/html" {
+			continue
+		}
+		name, _ := sanitizeInboxText(f.Name, 120, false, hasSecret)
+		pages = append(pages, keptPage{Name: name, PageKind: f.PageKind})
+	}
+	return pages
+}
 
 type mediaItem struct {
 	Hash    string    `json:"hash"`

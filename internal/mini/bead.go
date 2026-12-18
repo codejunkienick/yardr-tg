@@ -80,6 +80,7 @@ type beadDetailResponse struct {
 	Fallback     bool           `json:"fallback,omitempty"`
 	Asks         []beadAskItem  `json:"asks"`
 	Stops        []timelineStop `json:"stops"`
+	Pages        []keptPage     `json:"pages,omitempty"`
 	Media        []mediaItem    `json:"media"`
 	Children     []relatedBead  `json:"children,omitempty"`
 	ChildSummary *childSummary  `json:"child_summary,omitempty"`
@@ -121,6 +122,7 @@ func (s *Server) handleBead(w http.ResponseWriter, r *http.Request, id string) {
 
 	var (
 		view          *yard.BeadView
+		routes        []yard.RouteEvent
 		viewErr       error
 		local         *localBeadPage
 		localNotFound bool
@@ -137,7 +139,11 @@ func (s *Server) handleBead(w http.ResponseWriter, r *http.Request, id string) {
 	// Bead identity first: Links, BeadMoves and child beads fly alongside but
 	// join later, so the depot read starts once the bead is known instead of
 	// waiting them out.
-	idWG.Add(2)
+	idWG.Add(3)
+	go func() {
+		defer idWG.Done()
+		routes = s.yard.BeadRoutes(p1Ctx, id)
+	}()
 	go func() {
 		defer idWG.Done()
 		view, viewErr = s.yard.Bead(p1Ctx, id)
@@ -269,10 +275,14 @@ func (s *Server) handleBead(w http.ResponseWriter, r *http.Request, id string) {
 	})
 	var moves []yard.BeadMove
 	var attachments []yard.BeadNote
+	var pages []keptPage
 	if view != nil {
 		moves = view.Moves
 		if viewErr == nil && view.ID == id {
 			attachments = view.Notes
+			for _, n := range attachments {
+				pages = append(pages, keptPages(n.Files, s.hasSecret)...)
+			}
 		}
 		if view.Notes != nil {
 			notes = view.Notes
@@ -282,7 +292,7 @@ func (s *Server) handleBead(w http.ResponseWriter, r *http.Request, id string) {
 		}
 	}
 
-	stops := buildTimeline(bead, route, terminal, moves, sessions, notes, history, blocking, working, now)
+	stops := buildTimeline(bead, route, terminal, moves, sessions, notes, history, routes, blocking, working, now)
 	state := currentBeadState(bead, blocking, working, stops)
 	var actions beadActions
 	var changes beadChanges
@@ -311,6 +321,7 @@ func (s *Server) handleBead(w http.ResponseWriter, r *http.Request, id string) {
 		Asks:         asks,
 		Stops:        stops,
 		Media:        beadMedia(attachments),
+		Pages:        pages,
 		Children:     children,
 		ChildSummary: childSum,
 	})

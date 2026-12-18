@@ -113,6 +113,8 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 	})
 	y.Result("GetBead", bead)
 	y.Result("BeadMoves", yard.WaitingBead{Bead: "yt-loop", Stage: "review", Revision: bead.Revision, Actions: []yard.Move{{Kind: "advance", To: "repair", NoteRequired: true}}})
+	y.Result("Events", `[{"kind":"claimed","bead":"yt-loop","data":{"session":"s2","stage":"review","route_name":"First pass","future":1}},
+		{"kind":"group_wait","bead":"yt-loop","at":"2026-12-10T08:21:00Z","data":{"stage":"review","route_name":"Final pass"}}]`)
 	y.Result("ListSessions", sessions)
 	y.Result("NextStages", yard.NextStages{Bead: "yt-loop", Stage: "review", Stages: []string{"approved", "merged"}})
 	repo, head := beadGitRepo(t, "yt-loop")
@@ -211,7 +213,7 @@ func TestMiniBeadTimelineAndOpenAsk(t *testing.T) {
 			if len(labels) < len(wantPrefix) || strings.Join(labels[:4], ",") != strings.Join(wantPrefix, ",") {
 				t.Fatalf("stops=%v want prefix %v", labels, wantPrefix)
 			}
-			if got.Stops[1].Error != sessErr || got.Stops[3].Status != "current" || got.Stops[3].Tone != "wait" {
+			if got.Stops[1].RouteName != "First pass" || got.Stops[3].RouteName != "Final pass" || got.Stops[1].Error != sessErr || got.Stops[3].Status != "current" || got.Stops[3].Tone != "wait" {
 				t.Fatalf("stop details: [1]=%+v [3]=%+v", got.Stops[1], got.Stops[3])
 			}
 			if tc.m == 0 {
@@ -285,6 +287,7 @@ func TestMiniMedia(t *testing.T) {
 		}
 		note.Files = append(note.Files, yard.BlobRef{Hash: hash(i), Type: sample.mime, Name: "capture", Bytes: int64(len(sample.data))})
 	}
+	note.Files[3].PageKind, note.Files[3].Type = "deck", "text/html; charset=utf-8"
 	note.Files[8] = yard.BlobRef{}
 	note.Files[9].Type, note.Files[9].NotTaken = "image/png", "refused"
 	if err := errors.Join(os.Symlink(filepath.Join(blobs, hash(0)), filepath.Join(blobs, hash(5))),
@@ -315,6 +318,7 @@ func TestMiniMedia(t *testing.T) {
 	w := miniReqTag(s, "/mini/api/beads/parcel", hdr, "")
 	var detail beadDetailResponse
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &detail) != nil || len(detail.Media) != 3 ||
+		len(detail.Pages) != 1 || detail.Pages[0] != (keptPage{Name: "capture", PageKind: "deck"}) ||
 		detail.Media[0] != (mediaItem{Hash: hash(0), Name: "capture", Type: "image/png", Bytes: int64(len(png)), NoteSeq: 42, Author: "reviewer", At: now.Round(0)}) {
 		t.Fatalf("status=%d media=%+v", w.Code, detail.Media)
 	}

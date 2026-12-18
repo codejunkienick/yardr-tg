@@ -35,6 +35,7 @@ type inboxResponse struct {
 }
 
 type inboxItem struct {
+	Pages           []keptPage      `json:"pages,omitempty"`
 	Key             string          `json:"key"`
 	Kind            string          `json:"kind"`
 	Origin          string          `json:"origin"`

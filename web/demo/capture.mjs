@@ -483,6 +483,10 @@ async function reader() {
   await dom("demo.back()");
   await wait("q('.children-card') && !q('.picker')");
   await view("history", ".timeline-region");
+  if (!before)
+    await wait(
+      "q('.stop[aria-current] .stop-mono').textContent.includes(demo.readerData.work.stops.at(-2).route_name)",
+    );
   await click(".gap-btn");
   await wait("q('.gap-btn[aria-expanded=true]')");
   await click(".gap-btn");
@@ -503,6 +507,10 @@ async function reader() {
   }
   await click(".peek-toggle");
   await view("evidence", ".evidence-region");
+  if (!before)
+    await wait(
+      "q('.kept-pages')?.textContent.includes('catalog-preview.html') && q('.kept-pages').textContent.includes('album-artwork.html') && !q('.kept-pages a, .kept-pages iframe')",
+    );
   await dom("q('#media-heading').scrollIntoView()");
   await wait("q('.tile:first-child .state')");
   await dom("q('.tile:last-child').scrollIntoView({block:'end'})");
@@ -624,6 +632,8 @@ async function inbox() {
   if (!before) await wait("!q('.sources-bar')");
   await open("topic");
   await shot("conversation", ".quote.gone");
+  if (!before)
+    await wait("q('.topic .kept-page')?.textContent.includes('covers.html')");
   await click("button.quote");
   await shot("quote", ".msg:first-child:focus");
   if (!before && width === 820) {
@@ -663,6 +673,10 @@ async function lines() {
   await shot("quota", ".quota-head[aria-expanded=true]");
   await click(".quota-head");
   await shot("depots", ".quota-head[aria-expanded=false]");
+  if (!before)
+    await wait(
+      "q('.compute')?.textContent.includes('3') && q('.stage-route').textContent.includes(demo.data.home.lines[0].stages[0].route_name)",
+    );
   await click(".backlog-fold");
   await click(".landed-fold");
   const landing = "[data-id=mx-302]";
@@ -686,6 +700,10 @@ async function lines() {
   }
   await click(".section-btn:nth-child(2)");
   await shot("crew", ".crew-timers");
+  if (!before)
+    await wait(
+      "q('.crew-row:nth-child(2) .crew-phase.fault') && q('.crew-row:nth-child(3) .crew-phase.wait')",
+    );
   await click(".crew-timers");
   await shot("filtered", ".chip-x");
   await click(".timer-row");

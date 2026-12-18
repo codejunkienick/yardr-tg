@@ -95,7 +95,7 @@ func TestMiniInboxProjectionAndSecurity(t *testing.T) {
 	// tanaki was kao until #40; imd is a replacement link added after #44.
 	y.Result("Peers", []yard.Peer{{Name: "tanaki", Key: "k1", Was: []yard.PeerWas{{Name: "kao", Until: 40}}}, {Name: "imd", Key: "k2", Since: 44}})
 	y.Result("EventsOfKind", []yard.Event{
-		mailEv(40, "nick", `{"to":"yor","text":"answer","answered":11}`), mailEv(12, "yor", `{"to":"nick","to_user":true,"text":"dup"}`),
+		mailEv(40, "nick", `{"to":"yor","text":"answer","answered":11,"files":[{"page_kind":"board","name":"plan.html","type":"text/html","hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}`), mailEv(12, "yor", `{"to":"nick","to_user":true,"text":"dup"}`),
 		mailEv(41, "nick", `{"to":"qm","to_peer":"tanaki","to_member":"kai","text":"to peer"}`), mailEv(42, "nick", `{"to":"yor","text":"later","answered":99}`),
 		mailEv(39, "nick", `{"to":"qm","to_peer":"kao","to_member":"kai","text":"before rename"}`), mailEv(38, "nick", `{"to":"bob","to_peer":"imd","to_member":"bob","text":"old imd link"}`),
 		mailEv(43, "nick", `{"to":"bob","to_peer":"imd","to_member":"","text":"unbound"}`), mailEv(44, "yor", `{"to":"bystander","to_user":true,"text":"not mine"}`),
@@ -173,6 +173,9 @@ func TestMiniInboxProjectionAndSecurity(t *testing.T) {
 	}
 	if m := msgs["2"]; !m.ReplyGone || m.ReplyTo != "" || m.From != "yor" || m.To != "nick" || m.FromA {
 		t.Errorf("reply out of window: %+v", m)
+	}
+	if p := msgs["40"].Pages; len(p) != 1 || p[0].PageKind != "board" {
+		t.Fatal("missing board in reply")
 	}
 	if m, m40 := msgs["11"], msgs["40"]; m.Excerpt != "Clean ANSI bidi" || m.ReplyTo != "" || m40.ReplyTo != "11" || !m40.FromA || m40.To != "yor" {
 		t.Errorf("in-topic reply: %+v %+v", m, m40)

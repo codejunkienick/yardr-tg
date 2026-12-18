@@ -587,7 +587,12 @@ export class MiniState {
       }
       return;
     }
-    if (this.crewVisible && tick.kind.startsWith("crew_")) {
+    if (
+      this.crewVisible &&
+      (tick.kind.startsWith("crew_") ||
+        tick.kind === "session_stalled" ||
+        tick.kind === "nudge_held")
+    ) {
       this.crew.signal();
       return;
     }

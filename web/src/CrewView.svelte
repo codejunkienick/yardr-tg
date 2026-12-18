@@ -397,6 +397,7 @@
     color: var(--idle-text);
     margin-left: auto;
     text-align: right;
+    overflow-wrap: anywhere;
   }
 
   .crew-phase i { font-style: normal; font-size: .875rem; line-height: 1; }

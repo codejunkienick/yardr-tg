@@ -13,6 +13,7 @@
     normalizeHookStatus,
     type Translate,
   } from "./api";
+  import KeptPages from "./KeptPages.svelte";
   import MailTopic from "./MailTopic.svelte";
 
   interface Props {
@@ -380,6 +381,8 @@
         {:else if item.hidden && !detailTitle}
           <p class="body muted">{tr("mini.inbox_hidden_content")}</p>
         {/if}
+
+        <KeptPages pages={item.pages} {tr} />
 
         {#if eligibleAsk && !expired}
           <div class="actions">

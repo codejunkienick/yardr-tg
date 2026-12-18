@@ -25,8 +25,8 @@ func TestMiniCrewRoster(t *testing.T) {
 	}
 	at := func(m int) string { return fmt.Sprintf(`"2026-12-12T10:%02d:00Z"`, m) }
 	y.Result("Crew", `[`+
-		`{"name":"yardmaster","enabled":true,"state":"running","status":"working","session_generation":"g1","started_at":`+at(0)+`,"launch":{"model":"opus"},"model":"sonnet","context_pct":0,"context_at":`+at(5)+`,"config":{"token":"cfg-private"},"dir":"/home/nick/private","handle":{"agent":"ym-agent","pane":"p1"},"identities":{"tg":{"id":"x"}},"conversations":{"nick":{"state":"running"}},"future":{"x":1}},`+
-		`{"name":"secretary","enabled":true,"state":"running","status":"blocked","session_generation":"g2","started_at":`+at(10)+`,"model":"/opt/models/m.gguf","handle":{"agent":"se","pane":"p2"},"context_pct":40,"context_at":`+at(5)+`},`+
+		`{"name":"yardmaster","enabled":true,"state":"running","status":"working","session_generation":"g1","started_at":`+at(0)+`,"launch":{"model":"opus"},"model":"sonnet","context_pct":0,"context_at":`+at(5)+`,"config":{"token":"cfg-private"},"dir":"/home/nick/private","handle":{"agent":"ym-agent","pane":"p1","nudge_stalled_at":"2026-12-12T10:02:00Z"},"identities":{"tg":{"id":"x"}},"conversations":{"nick":{"state":"running"}},"future":{"x":1}},`+
+		`{"name":"secretary","enabled":true,"state":"running","status":"blocked","session_generation":"g2","started_at":`+at(10)+`,"model":"/opt/models/m.gguf","handle":{"agent":"se","pane":"p2"},"login_screen":true,"login_led":true,"context_pct":40,"context_at":`+at(5)+`},`+
 		`{"name":"makima","enabled":true,"state":"running","status":"thinking","model":"BOT_TOKEN=qqz"},`+
 		`{"name":"archivist","enabled":true,"state":"stopped","model":"sonnet","session_generation":"g0","context_pct":30,"context_at":`+at(1)+`},`+
 		`{"name":"off","enabled":false,"state":"failed"},{"name":"paused","enabled":false,"state":"running","session_generation":"g3","handle":{"agent":"pa","pane":"p3"}},{"name":"odd","enabled":true,"state":"paused"},`+
@@ -55,6 +55,9 @@ func TestMiniCrewRoster(t *testing.T) {
 		"makima true running unknown / ctx=- started=false key=false|" +
 		"archivist true stopped  sonnet/configured ctx=- started=false key=false|" +
 		"off false failed  / ctx=- started=false key=false|paused false running unknown / ctx=- started=false key=false|odd true unknown  / ctx=- started=false key=false"
+	if !got.Members[0].NudgeStalled || !got.Members[1].LoginScreen || !got.Members[1].LoginLed || strings.Contains(body, "nudge_stalled_at") {
+		t.Fatal("crew hold/login projection")
+	}
 	if g := strings.Join(rows, "|"); g != want || got.Members[0].LineKey != s.lineKey("yardmaster", "g1") || s.lineKey("yardmaster", "g1") == s.lineKey("yardmaster", "g2") {
 		t.Fatalf("rows:\n%s\nwant:\n%s", g, want)
 	}

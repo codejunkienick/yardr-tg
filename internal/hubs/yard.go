@@ -143,6 +143,18 @@ func crewWord(m yard.CrewMember) (dot, word string) {
 	return "⚪", m.Status
 }
 
+func (s *Service) sessionNotice(handle yard.SessionHandle, login, led bool) string {
+	switch {
+	case handle.NudgeStalled():
+		return s.t("yard.active.stalled", nil)
+	case led:
+		return s.t("yard.active.login_led", nil)
+	case login:
+		return s.t("nudge.status.login", nil)
+	}
+	return ""
+}
+
 func (s *Service) activeTab(ctx context.Context, v *view) []string {
 	sessions, serr := s.yard.ListSessions(ctx, yard.SessionFilter{Running: true})
 	crew, cerr := s.yard.Crew(ctx)
@@ -154,6 +166,13 @@ func (s *Service) activeTab(ctx context.Context, v *view) []string {
 			continue
 		}
 		dot, word := crewWord(m)
+		if notice := s.sessionNotice(m.Handle, m.LoginScreen, m.LoginLed); m.State == "running" && notice != "" {
+			dot, word = "🔴", notice
+		} else if word != "working" && word != "blocked" && word != "login" && word != "idle" && word != "unknown" {
+			word = s.t("yard.status.stopped", nil)
+		} else if k := "nudge.status." + word; s.cat.Has(k) {
+			word = s.t(k, nil)
+		}
 		switch dot {
 		case "🟢":
 			working++
@@ -162,16 +181,14 @@ func (s *Service) activeTab(ctx context.Context, v *view) []string {
 		default:
 			idle++
 		}
-		if word != "working" && word != "blocked" && word != "login" && word != "idle" && word != "unknown" {
-			word = s.t("yard.status.stopped", nil)
-		} else if k := "nudge.status." + word; s.cat.Has(k) {
-			word = s.t(k, nil)
-		}
 		crewRows = append(crewRows, dot+" "+code(m.Name)+" · "+esc(word))
 	}
 	if serr == nil && cerr == nil {
 		v.lines = append(v.lines, esc(s.t("yard.active.summary", map[string]any{"sessions": len(sessions),
 			"working": working, "idle": idle, "blocked": blocked})))
+	}
+	if pool := yard.Compute(ctx); pool != nil {
+		v.lines = append(v.lines, esc(s.t("yard.active.compute", map[string]any{"held": pool.Held, "waiting": pool.Waiting})))
 	}
 	if depots, err := s.yard.Depots(ctx); err == nil && len(depots) > 0 {
 		names := make([]string, 0, len(depots))
@@ -205,6 +222,9 @@ func (s *Service) activeTab(ctx context.Context, v *view) []string {
 			row += " · " + esc(ss.Stage)
 			if ss.Model != "" {
 				row += " · " + esc(ss.Model)
+			}
+			if status := s.sessionNotice(ss.Handle, ss.LoginScreen, ss.LoginLed); status != "" {
+				row += " · 🔴 " + esc(status)
 			}
 			rows = append(rows, row+" · "+esc(span(s.now().Sub(ss.StartedAt))))
 			if ss.Bead != "" && !slices.Contains(beads, ss.Bead) {
@@ -319,10 +339,21 @@ func (s *Service) beadView(ctx context.Context, id string, tab int) (view, error
 	session := ""
 	if len(live) > 0 {
 		ss := live[0]
-		v.lines = append(v.lines, esc(s.t("yard.bead.session_label", map[string]any{"value": strings.Join(nonEmpty(ss.Model, ss.Group, ss.Runner), " · ")})))
+		info := nonEmpty(ss.Model, ss.Group, ss.Runner, s.sessionNotice(ss.Handle, ss.LoginScreen, ss.LoginLed))
+		v.lines = append(v.lines, esc(s.t("yard.bead.session_label", map[string]any{"value": strings.Join(info, " · ")})))
 		session = ss.ID
 	} else if b.Group != nil && *b.Group != "" {
 		v.lines = append(v.lines, esc(s.t("yard.bead.group_label", map[string]any{"value": *b.Group})))
+	}
+	if b.Status != "closed" {
+		for _, r := range slices.Backward(s.yard.BeadRoutes(ctx, id)) {
+			if r.Stage == b.Stage && r.Session == session {
+				if r.RouteName != "" {
+					v.lines = append(v.lines, esc(s.t("yard.bead.route", map[string]any{"name": r.RouteName})))
+				}
+				break
+			}
+		}
 	}
 	if b.CloseReason != nil && *b.CloseReason != "" {
 		v.lines = append(v.lines, esc(s.t("yard.bead.closed_reason", map[string]any{"reason": clamp(*b.CloseReason, 200)})))

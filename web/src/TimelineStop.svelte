@@ -17,7 +17,7 @@
   const hasDetails = $derived(current ? Boolean(stop.error || hasNotes) : hasNotes);
   const nodeTone = $derived(current ? `now-${stop.tone || "idle"}` : upcoming ? "upcoming" : stop.tone === "fault" ? "fault" : "done");
   const label = $derived(stop.attempt > 1 ? tr("mini.attempt", { stage: stop.stage, n: stop.attempt }) : stop.stage);
-  const meta = $derived([stop.model, formatDuration(stop.duration_sec, tr), current ? "" : stop.outcome].filter(Boolean).join(" · "));
+  const meta = $derived([stop.route_name, stop.route_name === stop.model ? "" : stop.model, formatDuration(stop.duration_sec, tr), current ? "" : stop.outcome].filter(Boolean).join(" · "));
 
   function toggle() {
     expanded = !expanded;

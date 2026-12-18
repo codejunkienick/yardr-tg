@@ -25,29 +25,31 @@ type lineBead struct {
 }
 
 type lineStage struct {
-	Stage  string     `json:"stage"`
-	Flow   string     `json:"flow,omitempty"`
-	Group  string     `json:"group,omitempty"`
-	Limit  *int       `json:"limit,omitempty"`
-	Taken  *int       `json:"taken,omitempty"`
-	Human  bool       `json:"human,omitempty"`
-	Open   int        `json:"open"`
-	Badges []string   `json:"badges,omitempty"`
-	Beads  []lineBead `json:"beads"`
+	RouteName string     `json:"route_name,omitempty"`
+	Stage     string     `json:"stage"`
+	Flow      string     `json:"flow,omitempty"`
+	Group     string     `json:"group,omitempty"`
+	Limit     *int       `json:"limit,omitempty"`
+	Taken     *int       `json:"taken,omitempty"`
+	Human     bool       `json:"human,omitempty"`
+	Open      int        `json:"open"`
+	Badges    []string   `json:"badges,omitempty"`
+	Beads     []lineBead `json:"beads"`
 }
 
 type stageRouteKey struct {
-	stage    string
-	group    string
-	human    bool
-	hasLimit bool
-	limit    int
-	hasTaken bool
-	taken    int
+	routeName string
+	stage     string
+	group     string
+	human     bool
+	hasLimit  bool
+	limit     int
+	hasTaken  bool
+	taken     int
 }
 
 func makeStageRouteKey(st yard.FlowsStage) stageRouteKey {
-	k := stageRouteKey{stage: st.Stage, group: st.Group, human: st.Human}
+	k := stageRouteKey{routeName: st.RouteName, stage: st.Stage, group: st.Group, human: st.Human}
 	if st.Limit != nil {
 		k.hasLimit, k.limit = true, *st.Limit
 	}
@@ -80,6 +82,34 @@ type depotLine struct {
 // lineBadgeOrder keeps depot and stage badges stable: flow health first,
 // then what waits on the operator.
 var lineBadgeOrder = []string{"paused", "unrouted", "waits", "your_turn", "held"}
+
+// Flows reports the first group for an unlabelled, default-priority
+// operator bead. Routes is ranked. Only add a name when the same probe
+// agrees with the group the board actually returned.
+func nameStages(board *yard.FlowsBoard, routes []yard.Route, operator string) {
+	for _, d := range board.Depots {
+		for _, f := range d.Flows {
+			for i, st := range f.Stages {
+				if st.Group == "" || st.RouteName != "" {
+					continue
+				}
+				for _, r := range routes {
+					if r.Stage != st.Stage || r.Label != nil || len(r.AndLabels) != 0 ||
+						r.Depot != nil && *r.Depot != d.Name ||
+						r.Type != nil && *r.Type != cmp.Or(f.Type, "task") ||
+						r.BeadPriority != nil && *r.BeadPriority < 2 ||
+						r.Originator != nil && *r.Originator != "any" && *r.Originator != operator {
+						continue
+					}
+					if strings.ReplaceAll(r.Group, "{depot}", d.Name) == st.Group {
+						f.Stages[i].RouteName = r.Name
+					}
+					break
+				}
+			}
+		}
+	}
+}
 
 // buildLines projects the Lines tab from the same Flows snapshot the parcels
 // use: per-depot seat sums over distinct routed groups (Taken is yard-wide
@@ -147,7 +177,7 @@ func buildLines(board *yard.FlowsBoard, asksByBead map[string]yard.Card) []depot
 					}
 					continue
 				}
-				stage := lineStage{Stage: st.Stage, Group: st.Group, Limit: st.Limit, Taken: st.Taken, Human: st.Human}
+				stage := lineStage{RouteName: st.RouteName, Stage: st.Stage, Group: st.Group, Limit: st.Limit, Taken: st.Taken, Human: st.Human}
 				set := map[string]bool{}
 				if st.Limit != nil && *st.Limit == 0 {
 					set["paused"] = true

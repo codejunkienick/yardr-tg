@@ -273,6 +273,8 @@ returning to a visible page refreshes it again.
   landing gate's own run and stays `unknown` until it ran. Compare each `<sha>`
   to the head before trusting a green line. Evidence the yard did not record is
   shown as unknown, never as a pass.
+- **Kept pages.** Parcel evidence and mail show the filename and the declared
+  kind of a saved deck or board. The Mini App never loads the HTML.
 - **Media.** Visual attachments open in a gallery and viewer (`←` / `→` step,
   `0` resets zoom). `Compare latest 2`, or `Select two` to pick any pair, opens
   a `Slider` or `Side by side` comparison. Narrow screens stack the two
@@ -294,8 +296,11 @@ both the roster and timers for its counts. Only the roster rechecks after
 refresh and resume. A due time triggers one check per timer and due date.
 Hiding the page suspends reads.
 
+- **Compute tickets.** When the shared pool has work, the counts show active
+  and waiting commands across this user's yards. A busy or unavailable pool
+  is omitted. Refresh to read it again.
 - **Depots.** Read seats used against the cap, then the stage, open count
-  and exceptions. Route and group sit below the stage. A dash in a group
+  and exceptions. A named route replaces the group label below the stage. A dash in a group
   count means the measurement is missing. Depots share a row only when
   each has at least 26 rem. Open `Backlog` and `Landed · 24h` independently.
   Both folds survive switching sections and reading a parcel. Back restores
@@ -306,7 +311,8 @@ Hiding the page suspends reads.
   a target. `Exhausted` means reported exhaustion or at least 100% usage.
   Warnings, exhaustion or named consumers expand the strip automatically.
   Tapping the heading overrides that choice for the session.
-- **Crew.** Each member shows a phase, live or configured model, uptime
+- **Crew.** A held nudge or login in progress takes precedence over the
+  usual phase. Each member shows a live or configured model, uptime
   and context with sample age when available. A measured 0% and
   `Context unknown` are distinct. Messages live in `Inbox` → `Crew mail`.
   Tap a timer count to filter by who set it. Back returns to that member.

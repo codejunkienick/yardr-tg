@@ -18,6 +18,7 @@ export function inboxData(ru, ago) {
   const messages = [
     {
       seq: "31",
+      pages: [{ name: "covers.html", page_kind: "board" }],
       at: ago(24),
       from: peer,
       to: "Studio",

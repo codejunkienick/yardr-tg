@@ -202,6 +202,8 @@ func TestMiniHome(t *testing.T) {
 	t30 := now.Add(-30 * time.Minute)
 	y := testutil.NewYard(t)
 	limit, taken := 3, 1
+	y.Result("Routes", `[{"name":"Other","depot":"elsewhere","stage":"new","group":"builders"},
+		{"name":"Quick build","stage":"new","group":"builders","future":true}]`)
 	y.Result("Flows", yard.FlowsBoard{
 		Travelling: 4,
 		Depots: []yard.FlowsDepot{{
@@ -258,6 +260,9 @@ func TestMiniHome(t *testing.T) {
 	}
 	var got homeResponse
 	must0(t, json.Unmarshal(w.Body.Bytes(), &got))
+	if got.Lines[0].Stages[0].RouteName != "Quick build" || got.Lines[0].Stages[1].RouteName != "" {
+		t.Fatal("route matched wrong stage or depot")
+	}
 	// Ordinary backlog bead excluded; held & asked backlog beads included.
 	if got.Counts != (homeCounts{InTransit: 8, Moving: 1, YourTurn: 5, BlockingAsks: 2, Held: 1}) {
 		t.Fatalf("counts=%+v", got.Counts)

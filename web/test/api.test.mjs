@@ -27,6 +27,7 @@ describe("miniAPI body reads", () => {
   let topicTrust;
   let visibleParcels;
   let parcelStatus;
+  let crewPhase;
   let parseCrewRoster;
   let parseCrewScreen;
 
@@ -52,6 +53,7 @@ describe("miniAPI body reads", () => {
       topicTrust,
       visibleParcels,
       parcelStatus,
+      crewPhase,
       parseCrewRoster,
       parseCrewScreen,
     } = await vite.ssrLoadModule("/src/api.ts"));
@@ -344,6 +346,22 @@ describe("miniAPI body reads", () => {
     assert.deepEqual(
       parseCrewScreen({ line_key: "k", lines: "", hidden: true }),
       { line_key: "k", lines: "", hidden: true },
+    );
+  });
+
+  test("crew holds and login override idle only for the live session", () => {
+    const row = { name: "a", state: "running", enabled: true, status: "idle" };
+    const phase = (extra) =>
+      crewPhase(
+        parseCrewRoster({ limited: false, members: [{ ...row, ...extra }] })
+          .members[0],
+      ).key;
+    assert.equal(phase({ nudge_stalled: true }), "mini.crew_stalled");
+    assert.equal(phase({ login_screen: true }), "mini.crew_login");
+    assert.equal(phase({ login_led: true }), "mini.crew_login_led");
+    assert.equal(
+      phase({ state: "stopped", nudge_stalled: true }),
+      "mini.crew_stopped",
     );
   });
 

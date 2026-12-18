@@ -1,6 +1,7 @@
 <script lang="ts">
   import { type BeadAsk, type Detail, defaultCountdown, type Move, type Screen, type Translate } from "./api";
   import BeadActions from "./BeadActions.svelte";
+  import KeptPages from "./KeptPages.svelte";
   import MediaGallery from "./MediaGallery.svelte";
   import StatusDot from "./StatusDot.svelte";
   import TimelineGap from "./TimelineGap.svelte";
@@ -400,10 +401,18 @@
   </ol>
 </section>
 {/if}
-{#if hasChangeCard || detail.media?.length}
+{#if hasChangeCard || detail.media?.length || detail.pages?.length}
 <section class="evidence-region" aria-label={tr("mini.evidence_heading")}>
-{#if hasChangeCard}
+{#if hasChangeCard || detail.pages?.length}
   <h3 class="region-head">{tr("mini.evidence_heading")}</h3>
+{/if}
+{#if detail.pages?.length}
+  <section class="change-card kept-pages">
+    <h3>{tr("mini.pages")}</h3>
+    <KeptPages pages={detail.pages} {tr} />
+  </section>
+{/if}
+{#if hasChangeCard}
   <section class="change-card" aria-label={tr("mini.diff_summary")}>
     {#if expertState || landingState || gateState || detail.head_sha}
       <div class="change-meta">
