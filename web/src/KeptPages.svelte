@@ -7,7 +7,7 @@
 {#each pages ?? [] as page}
   {#if page.page_kind === "deck" || page.page_kind === "board"}
     <div class="kept-page">
-      <strong>{tr(`mini.page_${page.page_kind}`)}</strong>{#if page.name} · <bdi>{page.name}</bdi>{/if}
+      <strong>{tr(`mini.page_${page.page_kind}`)}</strong>{#if page.name}{" · "}<bdi>{page.name}</bdi>{/if}
     </div>
   {/if}
 {/each}

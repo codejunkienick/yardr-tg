@@ -263,8 +263,10 @@
     {#if home.compute && (home.compute.held > 0 || home.compute.waiting > 0)}
       <section class="compute">
         <h3>{tr("mini.compute")}</h3>
-        <span>{tr("mini.compute_held", { count: home.compute.held })}</span>
-        <span class:quota-warn={home.compute.waiting > 0}>{tr("mini.compute_waiting", { count: home.compute.waiting })}</span>
+        <div class="compute-counts">
+          <span>{tr("mini.compute_held", { count: home.compute.held })}</span>
+          <span class:quota-warn={home.compute.waiting > 0}>{tr("mini.compute_waiting", { count: home.compute.waiting })}</span>
+        </div>
       </section>
     {/if}
     {#if quota.length > 0}
@@ -490,11 +492,13 @@
     padding: 4px 16px;
     min-width: 0;
   }
-  .compute {
+  .compute, .compute-counts {
     display: flex;
     align-items: baseline;
     flex-wrap: wrap;
     gap: 4px 12px;
+  }
+  .compute {
     padding-block: 14px;
     font-size: .875rem;
     font-weight: 600;

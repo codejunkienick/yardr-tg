@@ -396,7 +396,7 @@
     font-weight: 600;
     color: var(--idle-text);
     margin-left: auto;
-    text-align: right;
+    text-align: left;
     overflow-wrap: anywhere;
   }
 
