@@ -53,6 +53,7 @@ func (r *Relay) nudgeHeld(ctx context.Context, e yard.Event) error {
 	if d.User != "" || (d.Session != "" && !config.ValidCrewName(d.Session)) || (e.Kind == "session_stalled" && d.What == "") {
 		return nil
 	}
+	crewStall := e.Kind == "session_stalled" && d.Crew != ""
 	slot, target := d.Crew, d.Session
 	var thread int64
 	if d.Crew != "" {
@@ -62,7 +63,7 @@ func (r *Relay) nudgeHeld(ctx context.Context, e yard.Event) error {
 		}
 		thread = routes[0].Thread
 		if target == "" {
-			if r.cfg.Yardr.Bin == "" {
+			if r.cfg.Yardr.Bin == "" && (!crewStall || r.aware == nil || r.aware.yard == nil) {
 				return nil
 			}
 			target = d.Crew
@@ -92,7 +93,7 @@ func (r *Relay) nudgeHeld(ctx context.Context, e yard.Event) error {
 	if e.Kind == "session_stalled" || (d.Session != "" && d.Reason == "") {
 		title = "bridge.nudge_stalled"
 	}
-	if d.Session != "" {
+	if crewStall || d.Session != "" {
 		button = "bridge.nudge_release"
 	}
 	text := r.cat.T(title, map[string]any{
@@ -126,6 +127,9 @@ func (r *Relay) nudgeHeld(ctx context.Context, e yard.Event) error {
 		receipt := strconv.FormatInt(m.MessageID, 10)
 		if p.ReplyMarkup == nil {
 			receipt = "notice:" + receipt
+		} else if crewStall {
+			// Preserve lift copy even when an older yard requires the CLI.
+			receipt += ":stall:" + target
 		} else if d.Session != "" {
 			receipt += ":" + d.Session
 		}
@@ -245,6 +249,7 @@ func (r *Relay) nudgeHeldTap(ctx context.Context, q *tg.CallbackQuery) {
 	key := NudgeHeldKeyPrefix + crew + ":" + seq
 	alert, ok, err := r.st.Delivery(ctx, key)
 	mid, session, bound := strings.Cut(alert.Receipt, ":")
+	session, crewStall := strings.CutPrefix(session, "stall:")
 	if err != nil || !ok || alert.Status != store.DeliverySent || mid != strconv.FormatInt(q.Message.MessageID, 10) ||
 		(session == "" && (bound || crew == beadHold || y.Bin == "")) {
 		r.answer(ctx, q, stale, false)
@@ -252,23 +257,18 @@ func (r *Relay) nudgeHeldTap(ctx context.Context, q *tg.CallbackQuery) {
 	}
 	// Claim either action once, before the operator call. A killed process
 	// or failed edit may leave the button visible even after a clear took.
-	claim := key + ":resolved"
-	if _, reserved, err := r.st.ReserveDelivery(ctx, claim, "nudge-held callback", r.now()); err != nil || !reserved {
+	claim, reserved, err := r.claimNudge(ctx, key)
+	if err != nil || !reserved {
 		r.answer(ctx, q, stale, false)
 		return
 	}
 	result := "bridge.nudge_held_dismissed"
 	if action == "clear" {
 		runCtx, cancel := context.WithTimeout(ctx, nudgeHeldClearWait)
-		result = r.clearNudge(runCtx, crew, session)
+		result = r.clearNudge(runCtx, crew, session, crewStall)
 		cancel()
 	}
-	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	err = r.st.FinishDelivery(save, claim, store.DeliverySent, "", r.now())
-	cancel()
-	if err != nil {
-		r.log.Warn("relay: nudge_held resolution not recorded", "msg", q.Message.MessageID)
-	}
+	r.finishNudge(ctx, claim, q.Message.MessageID)
 	text := r.cat.T(result, nil)
 	r.answer(ctx, q, text, result == "bridge.nudge_held_failed" || result == "bridge.nudge_release_failed")
 	_, err = r.bot.EditMessageText(ctx, tg.EditMessageTextParams{
@@ -281,9 +281,82 @@ func (r *Relay) nudgeHeldTap(ctx context.Context, q *tg.CallbackQuery) {
 	}
 }
 
+func (r *Relay) claimNudge(ctx context.Context, key string) (string, bool, error) {
+	claim := key + ":resolved"
+	_, reserved, err := r.st.ReserveDelivery(ctx, claim, "nudge-held callback", r.now())
+	return claim, reserved, err
+}
+
+func (r *Relay) finishNudge(ctx context.Context, claim string, mid int64) {
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	err := r.st.FinishDelivery(save, claim, store.DeliverySent, "", r.now())
+	cancel()
+	if err != nil {
+		r.log.Warn("relay: nudge_held resolution not recorded", "msg", mid)
+	}
+}
+
+// settleNudges matches the crew slot or, in the shared bead slot, the
+// session bound to each receipt. A lift can retire several older alerts.
+func (r *Relay) settleNudges(ctx context.Context, e yard.Event) error {
+	if !r.cfg.Yardr.OperatorActs() {
+		return nil
+	}
+	var d struct {
+		Crew    string `json:"crew"`
+		Session string `json:"session"`
+		User    string `json:"user"`
+	}
+	if e.Seq == 0 || e.Seq > math.MaxInt64 || json.Unmarshal(e.Data, &d) != nil {
+		return errors.New("invalid nudge lift event")
+	}
+	if d.User != "" {
+		return nil
+	}
+	slot := d.Crew
+	if slot == "" && config.ValidCrewName(d.Session) {
+		slot = beadHold
+	} else if !config.ValidCrewName(slot) {
+		return nil
+	}
+	prefix := NudgeHeldKeyPrefix + slot
+	alerts, err := r.st.OpenAlerts(ctx, prefix)
+	if err != nil {
+		return err
+	}
+	for _, alert := range alerts {
+		seq, err := strconv.ParseUint(strings.TrimPrefix(alert.Key, prefix+":"), 10, 64)
+		if err != nil || seq >= e.Seq {
+			continue
+		}
+		id, target, _ := strings.Cut(alert.Receipt, ":")
+		mid, err := strconv.ParseInt(id, 10, 64)
+		if err != nil || mid <= 0 || target == "" {
+			continue // buttonless notice or legacy draft
+		}
+		if slot == beadHold && target != d.Session || slot != beadHold && !strings.HasPrefix(target, "stall:") {
+			continue
+		}
+		claim, reserved, err := r.claimNudge(ctx, alert.Key)
+		if err != nil {
+			return err
+		}
+		if !reserved {
+			continue
+		}
+		_, err = r.bot.EditMessageReplyMarkup(ctx, tg.EditMessageReplyMarkupParams{ChatID: r.cfg.Bot.ChatID, MessageID: mid})
+		if err != nil {
+			r.log.Warn("relay: nudge_held keyboard not removed", "msg", mid)
+		}
+		// The hold is gone even if Telegram cannot update the message.
+		r.finishNudge(ctx, claim, mid)
+	}
+	return nil
+}
+
 // A refusal or an uncertain RPC must never trigger a second write. The
 // older CLI clears a draft and delivers it, which the RPC does not do.
-func (r *Relay) clearNudge(ctx context.Context, crew, session string) string {
+func (r *Relay) clearNudge(ctx context.Context, crew, session string, crewStall bool) string {
 	y := r.cfg.Yardr
 	if session != "" {
 		if r.aware == nil || r.aware.yard == nil {
@@ -299,8 +372,12 @@ func (r *Relay) clearNudge(ctx context.Context, crew, session string) string {
 			return "bridge.nudge_release_failed"
 		}
 	}
-	if err := r.runNudge(ctx, y.Bin, "--home", y.Home, "--actor", y.Operator, "session", "nudge", crew, "--clear"); err != nil {
-		return "bridge.nudge_held_failed"
+	success, failure := "bridge.nudge_held_cleared", "bridge.nudge_held_failed"
+	if crewStall {
+		success, failure = "bridge.nudge_released", "bridge.nudge_release_failed"
 	}
-	return "bridge.nudge_held_cleared"
+	if err := r.runNudge(ctx, y.Bin, "--home", y.Home, "--actor", y.Operator, "session", "nudge", crew, "--clear"); err != nil {
+		return failure
+	}
+	return success
 }

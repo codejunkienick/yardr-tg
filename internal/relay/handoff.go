@@ -42,6 +42,11 @@ type crewEvent struct {
 // and skipped.
 func (r *Relay) handleEvent(ctx context.Context, e yard.Event) {
 	switch e.Kind {
+	case "session_unstalled", "nudge_hold_lifted":
+		if err := r.settleNudges(ctx, e); err != nil && ctx.Err() == nil {
+			r.log.Warn("relay: nudge lift not processed", "kind", e.Kind, "seq", e.Seq)
+		}
+		return
 	case "nudge_held", "session_stalled":
 		if err := r.nudgeHeld(ctx, e); err != nil && ctx.Err() == nil {
 			r.log.Warn("relay: nudge_held notice not delivered", "seq", e.Seq)

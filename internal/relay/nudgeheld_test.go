@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -60,6 +61,8 @@ func TestNudgeHeldCallback(t *testing.T) {
 		name, action, result string
 		run, fail            bool
 	}{
+		{"crew", "clear", "✓ Hold lifted.", false, false},
+		{"crew fallback", "clear", "✓ Hold lifted.", true, false},
 		{"rpc", "clear", "✓ Hold lifted.", false, false},
 		{"absent", "clear", "No hold remained.", false, false},
 		{"missing", "clear", "Could not confirm hold release.", false, false},
@@ -77,6 +80,12 @@ func TestNudgeHeldCallback(t *testing.T) {
 			tr.r.cfg.Yardr = config.Yardr{Bin: "/yardr", Home: "/yard", Operator: "nick"}
 			e := yard.Event{Seq: 5, Kind: "nudge_held", Data: []byte(`{"crew":"c","pane":"p","reason":"draft"}`)}
 			switch tc.name {
+			case "crew", "crew fallback":
+				e.Kind, e.Data = "session_stalled", []byte(`{"crew":"c","what":"mail","pane":"p"}`)
+				if tc.name == "crew" {
+					tr.r.cfg.Yardr.Bin = ""
+					tr.yard.Result("ClearNudgeHold", true)
+				}
 			case "rpc":
 				e.Kind, e.Bead, e.Data = "session_stalled", "b", []byte(`{"session":"s1","what":"mail"}`)
 				tr.yard.Result("GetSession", `{"id":"s1","bead":"b","handle":{"nudge_stalled_at":"2026-12-11T12:00:00Z"}}`)
@@ -93,6 +102,9 @@ func TestNudgeHeldCallback(t *testing.T) {
 			}
 			tr.r.handleEvent(ctx, e)
 			m := tr.tg.Last()
+			if e.Kind == "session_stalled" && (len(m.Keyboard) == 0 || m.Keyboard[0][0].Text != "Lift hold") {
+				t.Fatal("missing lift button")
+			}
 			q := &tg.CallbackQuery{ID: "tap", From: tg.User{ID: 5}, Data: strings.TrimSuffix(m.Keyboard[0][0].CallbackData, "clear") + tc.action,
 				Message: &tg.Message{MessageID: m.ID, Date: 1, Chat: tg.Chat{ID: 5, Type: "private"}, Text: "Held."}}
 			switch tc.name {
@@ -121,8 +133,12 @@ func TestNudgeHeldCallback(t *testing.T) {
 			if (tc.run && runs != 1) || (!tc.run && runs != 0) {
 				t.Fatalf("runner calls = %d", runs)
 			}
-			rpc := strings.Contains(string(e.Data), `"session"`)
-			if calls := tr.yard.Called("ClearNudgeHold"); (rpc && (len(calls) != 1 || calls[0].Raw != `["s1"]`)) || (!rpc && len(calls) != 0) {
+			rpc := e.Kind == "session_stalled" || strings.Contains(string(e.Data), `"session"`)
+			target := `["s1"]`
+			if strings.HasPrefix(tc.name, "crew") {
+				target = `["c"]`
+			}
+			if calls := tr.yard.Called("ClearNudgeHold"); (rpc && (len(calls) != 1 || calls[0].Raw != target)) || (!rpc && len(calls) != 0) {
 				t.Fatal("unexpected hold release")
 			}
 			wantEdit := rpc || tc.run || tc.action == "dismiss"
@@ -179,6 +195,60 @@ func TestNudgeHeldPaneTail(t *testing.T) {
 			if bad := tc.want == "" && strings.Contains(got, "<pre>") || tc.want != "" &&
 				(!strings.Contains(got, tc.want) || strings.Contains(got, "───") || strings.Contains(got, "\x1b")); bad {
 				t.Fatalf("alert text = %q", got)
+			}
+		})
+	}
+}
+
+func TestNudgeAutoSettle(t *testing.T) {
+	for _, tc := range []struct{ kind, target, other, slot string }{
+		{"session_unstalled", `"crew":"c"`, `"crew":"x"`, "c"},
+		{"nudge_hold_lifted", `"session":"s1"`, `"session":"s2"`, beadHold},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			tr, ctx := newTestRelay(t, true), t.Context()
+			tr.r.cfg.Yardr = config.Yardr{Home: "/yard", Operator: "nick"}
+			tr.yard.Result("GetSession", `{"id":"s1","bead":"b","handle":{"nudge_stalled_at":"2026-12-11T12:00:00Z"}}`)
+			send := func(seq uint64, kind, fields string) {
+				tr.r.handleEvent(ctx, yard.Event{Seq: seq, Kind: kind, Bead: "b", Data: []byte("{" + fields + "}")})
+			}
+			send(5, "session_stalled", tc.target+`,"what":"mail"`)
+			m := tr.tg.Last()
+			send(6, "session_stalled", tc.target+`,"what":"mail","reason":"dialog"`)
+			send(9, "session_stalled", tc.target+`,"what":"mail"`)
+			newer := tr.tg.Last()
+			tr.r.cfg.Yardr.Operator = ""
+			send(10, tc.kind, tc.target)
+			tr.r.cfg.Yardr.Operator = "nick"
+			send(4, tc.kind, tc.target)
+			send(5, tc.kind, tc.target)
+			send(10, tc.kind, tc.other)
+			send(10, tc.kind, tc.target+`,"user":"other"`)
+			if len(tr.tg.Called("editMessageReplyMarkup")) != 0 || len(m.Keyboard) == 0 {
+				t.Fatal("expected open alert")
+			}
+			send(8, tc.kind, tc.target)
+			send(8, tc.kind, tc.target)
+			d, ok, err := tr.st.Delivery(ctx, NudgeHeldKeyPrefix+tc.slot+":5:resolved")
+			if err != nil || !ok || d.Status != store.DeliverySent || len(tr.tg.Message(m.ID).Keyboard) != 0 || len(tr.tg.Called("editMessageReplyMarkup")) != 1 {
+				t.Fatal("expected only the older alert to settle once")
+			}
+			tap := func(id int64, data string) {
+				tr.r.nudgeHeldTap(ctx, &tg.CallbackQuery{ID: "tap", Data: data,
+					Message: &tg.Message{MessageID: id, Date: 1, Text: "Held."}})
+			}
+			tap(m.ID, m.Keyboard[0][0].CallbackData)
+			if !slices.Equal(tr.tg.Answers(), []string{"This alert is no longer actionable."}) || len(tr.yard.Called("ClearNudgeHold")) != 0 {
+				t.Fatal("late tap was actionable")
+			}
+			tr.yard.Result("ClearNudgeHold", true)
+			var wg sync.WaitGroup
+			wg.Go(func() { tap(newer.ID, newer.Keyboard[0][0].CallbackData) })
+			wg.Go(func() { send(10, tc.kind, tc.target) })
+			wg.Wait()
+			manual := len(tr.tg.Called("editMessageText"))
+			if manual+len(tr.tg.Called("editMessageReplyMarkup")) != 2 || len(tr.yard.Called("ClearNudgeHold")) != manual {
+				t.Fatal("expected one winner for concurrent tap and lift")
 			}
 		})
 	}

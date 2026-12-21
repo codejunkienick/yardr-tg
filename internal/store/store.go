@@ -271,6 +271,30 @@ func (s *Store) Delivery(ctx context.Context, key string) (Delivery, bool, error
 	return d, ok, err
 }
 
+// OpenAlerts returns sent deliveries in a colon-delimited namespace with
+// no resolution claim. Callers still reserve the claim before acting.
+func (s *Store) OpenAlerts(ctx context.Context, namespace string) ([]Delivery, error) {
+	// The byte after ':' is ';'. This range uses the key index and treats
+	// underscores in crew names literally.
+	rows, err := s.db.QueryContext(ctx, `SELECT `+deliveryCols+` FROM deliveries a
+		WHERE key >= ? AND key < ? AND status = ? AND receipt <> ''
+		AND NOT EXISTS (SELECT 1 FROM deliveries WHERE key = a.key || ':resolved')`,
+		namespace+":", namespace+";", DeliverySent)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var alerts []Delivery
+	for rows.Next() {
+		d, err := scanDelivery(rows)
+		if err != nil {
+			return nil, err
+		}
+		alerts = append(alerts, d)
+	}
+	return alerts, rows.Err()
+}
+
 // ---- messages ----------------------------------------------------------
 
 // MessageLogKeep is how many messages the log keeps per conversation.
