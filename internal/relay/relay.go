@@ -96,9 +96,10 @@ type Relay struct {
 
 	editMu sync.Mutex
 	edits  map[int64]*msgLock
-	// The poll runs one command at a time. Keep replacement targets only
-	// while that command can still return edits.
-	commandReplacements map[int64]struct{}
+	// Replacements the HTTP API recorded since the current getUpdates
+	// batch arrived. A tap queued in the batch behind a slow handler
+	// still sees one that completed before its command started.
+	batchReplacements map[int64]struct{}
 
 	lastPoll atomic.Int64 // unix ms of the last good getUpdates
 }
@@ -134,14 +135,17 @@ func (r *Relay) LockMessageEdit(mid int64) func() {
 	}
 }
 
-// NoteMessageReplacement records an HTTP edit that may have changed mid.
-// The caller holds mid's edit lock until the replacement outcome is recorded.
+// NoteMessageReplacement records an HTTP edit that may have changed mid,
+// even with no command running: a tap queued in the current batch reads
+// the record when its command starts. The caller holds mid's edit lock
+// until the replacement outcome is recorded.
 func (r *Relay) NoteMessageReplacement(mid int64) {
 	r.editMu.Lock()
 	defer r.editMu.Unlock()
-	if r.commandReplacements != nil {
-		r.commandReplacements[mid] = struct{}{}
+	if r.batchReplacements == nil {
+		r.batchReplacements = map[int64]struct{}{}
 	}
+	r.batchReplacements[mid] = struct{}{}
 }
 
 // New is a Relay over o.
@@ -306,6 +310,11 @@ func (r *Relay) startOffset(ctx context.Context) (int64, error) {
 // drain handles updates in order, advancing the stored cursor past each
 // one handled; the first failure stops it with the cursor on that update.
 func (r *Relay) drain(ctx context.Context, ups []tg.Update, offset int64) (int64, error) {
+	// Only replacements recorded from here on fence this batch's
+	// commands; earlier ones predate anything queued in it.
+	r.editMu.Lock()
+	r.batchReplacements = map[int64]struct{}{}
+	r.editMu.Unlock()
 	for i := range ups {
 		u := &ups[i]
 		if u.UpdateID < 0 {

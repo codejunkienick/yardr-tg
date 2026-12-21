@@ -18,15 +18,6 @@ import (
 // A handler that fails, times out or answers what the bridge will not act on
 // gets the user a short notice, never its output.
 func (r *Relay) runCommand(ctx context.Context, cmd *config.Command, p commands.Payload, q *tg.CallbackQuery, thread int64) {
-	r.editMu.Lock()
-	r.commandReplacements = make(map[int64]struct{})
-	r.editMu.Unlock()
-	defer func() {
-		r.editMu.Lock()
-		r.commandReplacements = nil
-		r.editMu.Unlock()
-	}()
-
 	p.Command, p.UserDisplayName = cmd.Name, r.cfg.UserDisplayName
 	p.ReceivedAt = r.now().UTC().Format(time.RFC3339Nano)
 	prefix := "command:" + strconv.FormatInt(p.UpdateID, 10) + ":"
@@ -86,7 +77,7 @@ func (r *Relay) editCommand(ctx context.Context, key string, a commands.Action) 
 	}
 
 	r.editMu.Lock()
-	_, replaced := r.commandReplacements[mid]
+	_, replaced := r.batchReplacements[mid]
 	r.editMu.Unlock()
 	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()

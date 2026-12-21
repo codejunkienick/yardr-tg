@@ -729,3 +729,43 @@ func TestSendReplaceMessageID(t *testing.T) {
 		t.Fatalf("settled replacement: stale=%v owed=%v %+v msg=%+v hooks=%d", stale, owedOK, owedAsk, b.tg.Message(int64(q)), len(b.called("hook"))-hooks)
 	}
 }
+
+// A tap queued in its batch behind a slow command still sees a replacement
+// completing while it waits: its edit is fenced, not applied over it.
+func TestCommandTapQueuedDuringReplacement(t *testing.T) {
+	entered := make(chan struct{}, 1)
+	release, resume := context.WithCancel(t.Context())
+	defer resume()
+	handler := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var p commands.Payload
+		if json.NewDecoder(r.Body).Decode(&p) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if p.UpdateID == 61 {
+			entered <- struct{}{}
+			<-release.Done()
+			fmt.Fprint(w, `{"actions":[]}`)
+			return
+		}
+		fmt.Fprintf(w, `{"actions":[{"type":"edit","message_id":%d,"text":"handler"}]}`, *p.CallbackMessageID)
+	}))
+	t.Cleanup(handler.Close)
+	b := startWith(t, fmt.Sprintf("read = \"✍\"\n[[command]]\nname = \"deploy\"\ndescription = \"Deploy\"\nurl = %q", handler.URL+"/run"))
+	_, ans := b.post(t, "/v1/send", secret, map[string]any{"text": "v1", "key": "q-init"})
+	mid, _ := strconv.Atoi(ans["message_id"].(string))
+	a, c := tap(61, mid, "deploy:go"), tap(62, mid, "deploy:go")
+	b.tg.Updates <- append(a, c...)
+	testutil.Wait(t, "slow command", func() bool { return len(entered) == 1 })
+	if code, rep := b.post(t, "/v1/send", secret, map[string]any{"text": "v2", "key": "q-rep", "replace_message_id": mid}); code != 200 || rep["replaced"] != true {
+		t.Fatalf("replace: %d %v", code, rep)
+	}
+	resume()
+	b.drained(t, 62)
+	if got := b.tg.Message(int64(mid)).Text; got != "v2" {
+		t.Fatalf("queued command overwrote the replacement: %q", got)
+	}
+	if n := len(b.called("editMessageText")); n != 1 {
+		t.Fatalf("edits=%d, want 1 (the replacement)", n)
+	}
+}
