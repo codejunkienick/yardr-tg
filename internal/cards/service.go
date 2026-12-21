@@ -427,7 +427,12 @@ func (s *Service) Run(ctx context.Context, stream *yard.Stream, lockDir, home st
 	defer tick.Stop()
 	var retryTimer *time.Timer
 	var retryC <-chan time.Time
+	var cooldownUntil time.Time
 	retryAttempts := 0
+	scheduleRetry := func(delay time.Duration) {
+		retryTimer = time.NewTimer(delay)
+		retryC = retryTimer.C
+	}
 	stopRetry := func() {
 		if retryTimer != nil {
 			retryTimer.Stop()
@@ -449,10 +454,13 @@ func (s *Service) Run(ctx context.Context, stream *yard.Stream, lockDir, home st
 			return
 		}
 		s.opts.Log.Warn("cards: reconcile", "err", err)
+		var rl *tg.RateLimitError
+		if errors.As(err, &rl) {
+			cooldownUntil = time.Now().Add(rl.RetryAfter)
+		}
 		if delay, ok := reconcileRetryDelay(err, retryAttempts, s.opts.RetryBackoff); ok {
 			retryAttempts++
-			retryTimer = time.NewTimer(delay)
-			retryC = retryTimer.C
+			scheduleRetry(delay)
 		}
 	}
 	reconcile(false)
@@ -461,6 +469,15 @@ func (s *Service) Run(ctx context.Context, stream *yard.Stream, lockDir, home st
 		case <-ctx.Done():
 			return nil
 		case <-kick:
+			if remaining := time.Until(cooldownUntil); remaining > 0 {
+				// An armed retry covers this kick. After the retry cap,
+				// only a new event can schedule another attempt.
+				if retryC == nil {
+					retryAttempts = 0
+					scheduleRetry(remaining)
+				}
+				continue
+			}
 			reconcile(false)
 		case <-retryC:
 			reconcile(true)

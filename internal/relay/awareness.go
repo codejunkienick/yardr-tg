@@ -207,28 +207,18 @@ func (a *Awareness) OnSend(conv string, replyTo int64) {
 	if conv != "" {
 		a.clearTypingLocked(conv)
 	}
-	var settledIDs []int64
 	touched := a.dropTurnsLocked(func(t turn) bool {
-		match := t.mid == replyTo && (conv == "" || t.conv == conv)
 		if replyTo == 0 {
-			match = conv != "" && t.conv == conv
+			return conv != "" && t.conv == conv
 		}
-		if match {
-			settledIDs = append(settledIDs, t.mid)
-		}
-		return match
+		return t.mid == replyTo && (conv == "" || t.conv == conv)
 	}, true)
-	restored := a.restored
 	a.mu.Unlock()
-	switch {
-	case replyTo > 0:
+	if replyTo > 0 {
 		a.r.reads.settleDoneLocked(conv, replyTo)
-	case conv != "" && !restored:
+	} else if replyTo == 0 && conv != "" {
+		// A stopped crew can leave open rows outside the live turn queue.
 		a.r.reads.settleConvDoneLocked(conv)
-	case conv != "":
-		for _, mid := range settledIDs {
-			a.r.reads.settleDoneLocked(conv, mid)
-		}
 	}
 	a.r.reads.mu.Unlock()
 	a.notify(touched)

@@ -203,6 +203,7 @@ func TestStatusPinResumesRefresh(t *testing.T) {
 		t.Run(reason, func(t *testing.T) {
 			tr, ctx := newTestRelay(t, true), t.Context()
 			tr.yard.Result("GetCrew", `{"model":"test-model"}`)
+			tr.r.aware.Restore(ctx)
 			tr.r.aware.Landed(ctx, Route{Conversation: "1", Crew: "c"}, 0, 60, 10, "pending")
 			tr.r.aware.Landed(ctx, Route{Conversation: "1", Crew: "other"}, 0, 61, 11, "pending")
 			tr.r.aware.Landed(ctx, Route{Conversation: "1", Crew: "c"}, 0, 62, 13, "pending")
@@ -228,7 +229,12 @@ func TestStatusPinResumesRefresh(t *testing.T) {
 			if ts := tr.r.aware.threads[0]; ts == nil || len(ts.turns) != 1 || ts.turns[0].mid != 63 || pinned != "test-model · pending (1)" {
 				t.Fatalf("turns=%+v pin=%q, want only 63 with reconciled pending", ts, pinned)
 			}
-			tr.r.TurnSent("", 63)
+			tr.r.TurnSent("1", 0)
+			fresh := newAwareness(tr.r, nil)
+			fresh.Restore(ctx)
+			if active := fresh.ActiveThreads(); len(active) != 0 {
+				t.Fatalf("answered turns restored on threads %v", active)
+			}
 			tr.r.status.refreshAll(ctx)
 			if pinned != "test-model" {
 				t.Fatalf("pin = %q, want test-model", pinned)

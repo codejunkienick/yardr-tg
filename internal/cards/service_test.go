@@ -563,11 +563,17 @@ func TestFilteredRunSharesCardsLock(t *testing.T) {
 }
 
 func TestRunFollowsTheStreamUnderTheCardsLock(t *testing.T) {
+	for _, mode := range []string{"quiet", "stream kick"} {
+		t.Run(mode, func(t *testing.T) { runCardsUnderLock(t, mode == "stream kick") })
+	}
+}
+
+func runCardsUnderLock(t *testing.T, kick bool) {
 	h := newHarness(t, func(o *Options) { o.Push, o.RetryBackoff = true, 10*time.Millisecond })
-	var limitOnce atomic.Bool
-	limitOnce.Store(true)
+	var limited atomic.Pointer[time.Time]
 	h.tgf.Reply = func(w http.ResponseWriter, c testutil.Call) bool {
-		if c.Method == "sendMessage" && limitOnce.Swap(false) {
+		now := time.Now()
+		if c.Method == "sendMessage" && limited.CompareAndSwap(nil, &now) {
 			testutil.JSON(w, 429, map[string]any{"ok": false, "error_code": 429, "parameters": map[string]any{"retry_after": 1}})
 			return true
 		}
@@ -591,7 +597,7 @@ func TestRunFollowsTheStreamUnderTheCardsLock(t *testing.T) {
 			}
 		}
 	}()
-	// Lock is held; a 429 recovers on a quiet stream while an ambiguous send never retries.
+	// Lock is held; a 429 respects RetryAfter while an ambiguous send never retries.
 	testutil.Wait(t, "first reconcile", func() bool { return len(h.y.Called("Cards")) >= 1 })
 	if l, err := yard.LockCards(locks, home); !errors.Is(err, yard.ErrLocked) {
 		t.Fatalf("second owner was not refused: %v %v", l, err)
@@ -600,13 +606,23 @@ func TestRunFollowsTheStreamUnderTheCardsLock(t *testing.T) {
 	c.Since, amb.Since = t0.Add(30*time.Second), t0.Add(31*time.Second)
 	h.y.put(c)
 	h.y.Events <- `{"seq":2,"kind":"ask","actor":"yardmaster","at":"2026-12-02T12:00:30Z","bead":"yt-2"}`
-	testutil.Wait(t, "pushed card after 429", func() bool { return len(h.tgf.Called("sendMessage")) == 2 })
+	testutil.Wait(t, "rate limit", func() bool { return limited.Load() != nil })
+	if kick {
+		h.y.Events <- `{"seq":3,"kind":"ask","actor":"yardmaster","at":"2026-12-02T12:00:30Z","bead":"yt-2"}`
+	}
+	testutil.Wait(t, "pushed card after 429", func() bool {
+		d, ok, _ := h.st.Delivery(h.ctx(), "cards:push:"+opening(&c))
+		return ok && d.Status == store.DeliverySent
+	})
+	if elapsed := time.Since(*limited.Load()); elapsed < time.Second {
+		t.Fatalf("retried after %v, want at least 1s", elapsed)
+	}
 	if !strings.Contains(h.tgf.Last().Text, "Ship it?") {
 		t.Fatal("pushed the wrong card")
 	}
 	h.tgf.Down.Store(true)
 	h.y.put(amb)
-	h.y.Events <- `{"seq":3,"kind":"ask","actor":"yardmaster","at":"2026-12-02T12:00:31Z","bead":"yt-3"}`
+	h.y.Events <- `{"seq":4,"kind":"ask","actor":"yardmaster","at":"2026-12-02T12:00:31Z","bead":"yt-3"}`
 	testutil.Wait(t, "ambiguous push recorded", func() bool {
 		d, ok, _ := h.st.Delivery(h.ctx(), "cards:push:"+opening(&amb))
 		return ok && d.Status == store.DeliveryAmbiguous
