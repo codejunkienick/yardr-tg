@@ -61,6 +61,20 @@
     max(env(safe-area-inset-left, 0px), var(--tg-safe-area-inset-left, 0px)) +
     var(--tg-content-safe-area-inset-left, 0px)
   );
+  --app-height: var(--tg-viewport-stable-height, 100dvh);
+}
+
+/* Wide viewports and fullscreen/desktop Telegram fill the viewport: a stale
+   --tg-viewport-stable-height would otherwise clip the app. Non-fullscreen
+   mobile bottom sheets keep the stable height so tabbars stay anchored. */
+:root[data-viewport-fill="true"] {
+  --app-height: 100dvh;
+}
+
+@media (min-width: 821px) {
+  :root {
+    --app-height: 100dvh;
+  }
 }
 
 :root[data-theme="light"] {
@@ -191,7 +205,7 @@ body :is(textarea, input, select) {
 #app {
   display: flex;
   flex-direction: column;
-  height: var(--tg-viewport-stable-height, 100dvh);
+  height: var(--app-height);
   min-height: 0;
 }
 

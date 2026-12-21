@@ -18,6 +18,7 @@ interface TelegramWebApp {
   colorScheme?: "light" | "dark";
   themeParams?: TelegramThemeParams;
   platform?: string;
+  isFullscreen?: boolean;
   ready(): void;
   expand(): void;
   requestFullscreen?(): void;
@@ -172,6 +173,37 @@ export function watchTelegramTheme(): () => void {
 
 export function isDesktopTelegramPlatform(platform: unknown): boolean {
   return platform === "tdesktop" || platform === "macos";
+}
+
+interface ViewportFillWebApp {
+  platform?: unknown;
+  isFullscreen?: unknown;
+  onEvent?: (eventType: string, callback: () => void) => void;
+  offEvent?: (eventType: string, callback: () => void) => void;
+}
+
+// Desktop and fullscreen Telegram fill the viewport: flag the root so
+// --app-height resolves to 100dvh instead of a stale stable height.
+export function syncViewportFill(
+  app: ViewportFillWebApp | null | undefined = webApp,
+): () => void {
+  const update = () => {
+    if (
+      isDesktopTelegramPlatform(app?.platform) ||
+      app?.isFullscreen === true
+    ) {
+      document.documentElement.dataset.viewportFill = "true";
+    } else {
+      delete document.documentElement.dataset.viewportFill;
+    }
+  };
+  update();
+  app?.onEvent?.("fullscreenChanged", update);
+  app?.onEvent?.("viewportChanged", update);
+  return () => {
+    app?.offEvent?.("fullscreenChanged", update);
+    app?.offEvent?.("viewportChanged", update);
+  };
 }
 
 interface ViewportWebApp {

@@ -10,7 +10,7 @@
   import ParcelList from "./ParcelList.svelte";
   import StatusBanner from "./StatusBanner.svelte";
   import { MiniState } from "./state.svelte";
-  import { backButton, expandForPlatform, haptic, watchTelegramTheme, webApp } from "./telegram";
+  import { backButton, expandForPlatform, haptic, syncViewportFill, watchTelegramTheme, webApp } from "./telegram";
 
   let { openTelegram, unavailable }: { openTelegram: string; unavailable: string } = $props();
   const s = new MiniState();
@@ -73,6 +73,7 @@
   onMount(() => {
     const stop = s.run();
     const stopTheme = watchTelegramTheme();
+    const stopViewport = syncViewportFill();
     const onWide = (e: MediaQueryListEvent) => { wide = e.matches; };
     wideQuery.addEventListener("change", onWide);
     backButton?.onClick(nativeBack);
@@ -81,6 +82,7 @@
     return () => {
       stop();
       stopTheme();
+      stopViewport();
       wideQuery.removeEventListener("change", onWide);
       backButton?.offClick(nativeBack);
       backButton?.hide();
@@ -281,7 +283,7 @@
     flex-direction: column;
     flex: 1;
     min-height: 0;
-    height: var(--tg-viewport-stable-height, 100dvh);
+    height: var(--app-height);
     padding-inline: var(--sa-l) var(--sa-r);
     background: var(--paper);
     overflow-wrap: anywhere;

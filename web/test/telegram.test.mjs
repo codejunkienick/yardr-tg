@@ -123,4 +123,63 @@ describe("telegram desktop fullscreen", () => {
     ]);
     assert.deepEqual(calls.slice(0, 3)[2], ["bar", "#181A1B"]);
   });
+
+  test("desktop and fullscreen flag viewport fill, mobile sheets do not", () => {
+    for (const [platform, isFullscreen, filled] of [
+      ["tdesktop", false, true],
+      ["tdesktop", undefined, true],
+      ["macos", false, true],
+      ["ios", true, true],
+      ["android", true, true],
+      [undefined, true, true],
+      ["ios", false, false],
+      ["android", undefined, false],
+      [undefined, undefined, false],
+      [undefined, false, false],
+    ]) {
+      globalThis.document = { documentElement: { dataset: {} } };
+      const stop = tg.syncViewportFill({ platform, isFullscreen });
+      assert.equal(
+        document.documentElement.dataset.viewportFill,
+        filled ? "true" : undefined,
+        `${platform}/${isFullscreen} fills: ${filled}`,
+      );
+      stop();
+    }
+    globalThis.document = { documentElement: { dataset: {} } };
+    assert.doesNotThrow(() => tg.syncViewportFill(undefined)());
+    assert.doesNotThrow(() => tg.syncViewportFill(null)());
+  });
+
+  test("fullscreen and viewport changes re-sync, cleanup unsubscribes", () => {
+    globalThis.document = { documentElement: { dataset: {} } };
+    const listeners = new Map();
+    const offed = [];
+    const app = {
+      platform: "ios",
+      isFullscreen: false,
+      onEvent: (type, cb) => listeners.set(type, cb),
+      offEvent: (type, cb) => {
+        if (listeners.get(type) === cb) offed.push(type);
+      },
+    };
+    const stop = tg.syncViewportFill(app);
+    assert.equal(document.documentElement.dataset.viewportFill, undefined);
+    assert.deepEqual([...listeners.keys()].sort(), [
+      "fullscreenChanged",
+      "viewportChanged",
+    ]);
+    app.isFullscreen = true;
+    listeners.get("fullscreenChanged")();
+    assert.equal(document.documentElement.dataset.viewportFill, "true");
+    app.isFullscreen = false;
+    listeners.get("viewportChanged")();
+    assert.equal(document.documentElement.dataset.viewportFill, undefined);
+    // A stale flag from an earlier fill is cleared on a non-fill sync.
+    document.documentElement.dataset.viewportFill = "true";
+    listeners.get("viewportChanged")();
+    assert.equal(document.documentElement.dataset.viewportFill, undefined);
+    stop();
+    assert.deepEqual(offed.sort(), ["fullscreenChanged", "viewportChanged"]);
+  });
 });

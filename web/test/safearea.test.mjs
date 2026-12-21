@@ -66,3 +66,37 @@ describe("telegram fullscreen safe-area tokens", () => {
     }
   });
 });
+
+describe("viewport-fill app height", () => {
+  test("shells size from --app-height, stable height only on mobile sheets", () => {
+    const css = read("base.css");
+    assert.ok(
+      css.includes("--app-height: var(--tg-viewport-stable-height, 100dvh);"),
+      "base.css defaults --app-height to the stable height",
+    );
+    assert.match(
+      css,
+      /:root\[data-viewport-fill="true"\]\s*{[^}]*--app-height:\s*100dvh/,
+      "fullscreen/desktop flag fills the viewport",
+    );
+    assert.match(
+      css,
+      /@media \(min-width: 821px\)\s*{\s*:root\s*{[^}]*--app-height:\s*100dvh/,
+      "wide viewports fill the viewport",
+    );
+    assert.match(css, /#app\s*{[^}]*height: var\(--app-height\)/);
+    const shell = read("App.svelte");
+    assert.match(shell, /\.app\s*{[^}]*height: var\(--app-height\)/);
+    assert.match(
+      shell,
+      /style:max-height=\{keyboard \? `calc\(100dvh - /,
+      "keyboard max-height override stays",
+    );
+    assert.ok(
+      !shell.includes("--tg-viewport-stable-height"),
+      "App.svelte no longer clamps to the stable height",
+    );
+    const uses = css.match(/var\(--tg-viewport-stable-height/g) ?? [];
+    assert.equal(uses.length, 1, "stable height survives only in --app-height");
+  });
+});
