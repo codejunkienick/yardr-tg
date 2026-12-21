@@ -25,6 +25,15 @@ type turn struct {
 	delivered           bool // shown to the crew; no longer queued
 }
 
+// Inbox events can outrun the hook response. Keep both watermarks so a
+// late turn can distinguish work still in progress from a finished turn.
+type crewState struct {
+	working        bool
+	stoppedAt      int64
+	ackedThrough   int64 // explicit inbox_read, never inbox_shown
+	settledThrough int64 // acknowledged while idle or before the last idle
+}
+
 type threadState struct {
 	conv, crew              string
 	turns                   []turn
@@ -49,8 +58,7 @@ type Awareness struct {
 	bg          *sync.WaitGroup
 	restored    bool
 	threads     map[int64]*threadState
-	crews       map[string]bool
-	idleAfter   map[string]int64 // most recent idle/stopped event sequence by crew
+	crews       map[string]crewState
 	earlyReact  map[int64]struct{}
 	lastDraftID int64
 }
@@ -59,7 +67,7 @@ func newAwareness(r *Relay, y *yard.Client) *Awareness {
 	return &Awareness{
 		r: r, yard: y, typingEvery: typingEvery, draftEvery: draftEvery,
 		wake: make(chan struct{}, 1), threads: map[int64]*threadState{},
-		crews: map[string]bool{}, idleAfter: map[string]int64{}, earlyReact: map[int64]struct{}{},
+		crews: map[string]crewState{}, earlyReact: map[int64]struct{}{},
 	}
 }
 
@@ -133,7 +141,7 @@ func (a *Awareness) Restore(ctx context.Context) {
 				delete(a.earlyReact, t.mid)
 				continue
 			}
-			if t.seq < a.idleAfter[t.crew] {
+			if t.seq < a.crews[t.crew].stoppedAt {
 				continue
 			}
 			if ts == nil || !slices.ContainsFunc(ts.turns, func(x turn) bool { return x.mid == t.mid }) {
@@ -162,9 +170,10 @@ func (a *Awareness) Landed(ctx context.Context, rt Route, thread, mid int64, seq
 	}
 	settleAfter := false
 	a.mu.Lock()
-	// The ordered stream can report idle before the hook returns its seq.
-	stale := int64(seq) < a.idleAfter[rt.Crew]
-	if _, ok := a.earlyReact[mid]; ok {
+	// The stream can report a stop or a silent acknowledgement before the hook returns.
+	crew := a.crews[rt.Crew]
+	stale := int64(seq) < crew.stoppedAt
+	if _, ok := a.earlyReact[mid]; ok || (seq > 0 && int64(seq) <= crew.settledThrough) {
 		delete(a.earlyReact, mid)
 		settleAfter = !alreadyDone
 	} else if !alreadyDone && !stale {
@@ -173,6 +182,7 @@ func (a *Awareness) Landed(ctx context.Context, rt Route, thread, mid int64, seq
 			ts.turns = append(ts.turns, turn{
 				seq: int64(seq), mid: mid, conv: rt.Conversation,
 				crew: rt.Crew, snippet: snippet(text), landedAt: now,
+				delivered: seq > 0 && int64(seq) <= crew.ackedThrough,
 			})
 		}
 		if typing > 0 {
@@ -287,15 +297,20 @@ func (a *Awareness) OnStreamEvent(kind string, seq uint64, d event) {
 		working := kind == "crew_status" && d.Status == "working"
 		stopped := kind == "crew_stopped"
 		a.mu.Lock()
-		flipped := a.crews[d.Crew] != working
-		a.crews[d.Crew] = working
+		crew := a.crews[d.Crew]
+		flipped := crew.working != working
+		crew.working = working
 		if stopped && a.yard != nil {
-			a.idleAfter[d.Crew] = max(a.idleAfter[d.Crew], int64(seq))
+			crew.stoppedAt = max(crew.stoppedAt, int64(seq))
 		}
+		a.crews[d.Crew] = crew
 		if flipped {
-			// An idle crew keeps its draft; only CanStop flips.
+			// Refresh CanStop on drafts that survive the status change.
 			for _, ts := range a.threads {
 				if ts.draftCancel != nil && len(ts.turns) > 0 && ts.turns[0].crew == d.Crew {
+					if !working && ts.turns[0].seq > 0 && ts.turns[0].seq <= crew.ackedThrough {
+						continue
+					}
 					select {
 					case ts.draftPoke <- struct{}{}:
 					default:
@@ -307,6 +322,8 @@ func (a *Awareness) OnStreamEvent(kind string, seq uint64, d event) {
 		var touched []int64
 		if stopped && a.yard != nil {
 			touched = a.dropSerialized(func(t turn) bool { return t.crew == d.Crew && t.seq < int64(seq) }, false)
+		} else if !stopped && !working {
+			touched = a.settleAcknowledged(d.Crew)
 		}
 		a.kickTyping()
 		a.notify(touched)
@@ -314,7 +331,12 @@ func (a *Awareness) OnStreamEvent(kind string, seq uint64, d event) {
 		if d.Session != "" || d.Reader == "" || d.Through == nil {
 			return
 		}
-		a.notify(a.markDelivered(d.Reader, *d.Through))
+		acked := kind == "inbox_read"
+		touched := a.markDelivered(d.Reader, *d.Through, acked)
+		if acked {
+			touched = append(touched, a.settleAcknowledged(d.Reader)...)
+		}
+		a.notify(touched)
 	case "replied":
 		if d.Source == a.r.cfg.Yardr.Source && d.Seq != nil {
 			a.dropTurns(func(t turn) bool { return t.seq == *d.Seq && t.crew == d.Crew }, true)
@@ -328,9 +350,14 @@ func (a *Awareness) OnStreamEvent(kind string, seq uint64, d event) {
 
 // markDelivered flags crew's turns up to seq through as shown to the crew and
 // returns the threads whose queued count changed.
-func (a *Awareness) markDelivered(crew string, through int64) []int64 {
+func (a *Awareness) markDelivered(crew string, through int64, acked bool) []int64 {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if acked {
+		c := a.crews[crew]
+		c.ackedThrough = max(c.ackedThrough, through)
+		a.crews[crew] = c
+	}
 	var touched []int64
 	for th, ts := range a.threads {
 		changed := false
@@ -344,6 +371,42 @@ func (a *Awareness) markDelivered(crew string, through int64) []int64 {
 		}
 	}
 	return touched
+}
+
+// settleAcknowledged completes silent turns once both the read and idle
+// events have arrived, in either order. The match stays fixed while we
+// wait for any in-flight draft posts.
+func (a *Awareness) settleAcknowledged(crew string) []int64 {
+	a.mu.Lock()
+	c := a.crews[crew]
+	if c.working || c.ackedThrough <= c.settledThrough {
+		a.mu.Unlock()
+		return nil
+	}
+	c.settledThrough = c.ackedThrough
+	a.crews[crew] = c
+	match := func(t turn) bool {
+		return t.crew == crew && t.seq > 0 && t.seq <= c.settledThrough
+	}
+	var done []turn
+	for _, ts := range a.threads {
+		for _, t := range ts.turns {
+			if match(t) {
+				done = append(done, t)
+			}
+		}
+	}
+	a.mu.Unlock()
+
+	// Persist before dropping so a retried hook cannot reinstall the turn.
+	// Release reads.mu before waiting for post locks (OnSend holds them
+	// in the opposite order).
+	a.r.reads.mu.Lock()
+	for _, t := range done {
+		a.r.reads.settleDoneLocked(t.conv, t.mid)
+	}
+	a.r.reads.mu.Unlock()
+	return a.dropSerialized(match, true)
 }
 
 // OnDraftStopped interrupts the crew session for a stopped draft and settles
@@ -389,7 +452,7 @@ func (a *Awareness) OnDraftStopped(ctx context.Context, g *tg.MessageGenerationS
 func (a *Awareness) CrewWorking(crew string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.crews[crew]
+	return a.crews[crew].working
 }
 
 // Expire drops stale turns: past typingMax for idle crews with a yard stream,
@@ -399,7 +462,7 @@ func (a *Awareness) Expire(now time.Time) {
 		a.dropTurns(func(t turn) bool { return !now.Before(t.landedAt.Add(store.ReadStateTTL)) }, true)
 		return
 	}
-	a.dropTurns(func(t turn) bool { return !a.crews[t.crew] && !now.Before(t.landedAt.Add(typingMax)) }, true)
+	a.dropTurns(func(t turn) bool { return !a.crews[t.crew].working && !now.Before(t.landedAt.Add(typingMax)) }, true)
 }
 
 // ThreadState reports whether thread is busy behind a live draft (yard != nil)
@@ -478,7 +541,7 @@ func (a *Awareness) typeNow(ctx context.Context) {
 		if ts.typingUntil.IsZero() {
 			continue
 		}
-		if now.Sub(ts.typingOpen) > typingMax || (!now.Before(ts.typingUntil) && !a.crews[ts.crew]) {
+		if now.Sub(ts.typingOpen) > typingMax || (!now.Before(ts.typingUntil) && !a.crews[ts.crew].working) {
 			ts.typingOpen, ts.typingUntil = time.Time{}, time.Time{}
 			a.pruneThreadLocked(th)
 			continue
