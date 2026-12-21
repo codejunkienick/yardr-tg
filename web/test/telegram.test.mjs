@@ -1,24 +1,14 @@
 import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
-import { createServer } from "vite";
+import { describe, test } from "node:test";
+import { withVite } from "./vite.mjs";
 
 globalThis.window = {};
 
 describe("telegram desktop fullscreen", () => {
-  let vite;
   let tg;
 
-  before(async () => {
-    vite = await createServer({
-      root: new URL("..", import.meta.url).pathname,
-      logLevel: "silent",
-      server: { middlewareMode: true, hmr: false },
-    });
+  withVite(async (vite) => {
     tg = await vite.ssrLoadModule("/src/telegram.ts");
-  });
-
-  after(async () => {
-    await vite?.close();
   });
 
   test("only tdesktop and macos count as desktop", () => {

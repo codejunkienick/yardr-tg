@@ -1,25 +1,17 @@
 import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
-import { createServer } from "vite";
+import { describe, test } from "node:test";
+import { withVite } from "./vite.mjs";
 
 describe("mini back stack and toasts", () => {
   let vite;
   let state;
 
-  before(async () => {
+  withVite(async (server) => {
     globalThis.window ??= {};
     globalThis.window.location ??= { pathname: "/mini", search: "" };
     globalThis.document ??= { hidden: false };
-    vite = await createServer({
-      root: new URL("..", import.meta.url).pathname,
-      logLevel: "silent",
-      server: { middlewareMode: true, hmr: false },
-    });
+    vite = server;
     state = await vite.ssrLoadModule("/src/state.svelte.ts");
-  });
-
-  after(async () => {
-    await vite?.close();
   });
 
   test("goBack unwinds compare, note sheet, viewer, then detail", () => {

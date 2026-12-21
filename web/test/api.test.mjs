@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
-import { createServer } from "vite";
+import { describe, test } from "node:test";
+import { withVite } from "./vite.mjs";
 
 globalThis.window = {
   location: { pathname: "/mini", search: "" },
@@ -15,7 +15,6 @@ function droppedBody() {
 }
 
 describe("miniAPI body reads", () => {
-  let vite;
   let miniAPI;
   let RequestError;
   let formatDuration;
@@ -35,12 +34,7 @@ describe("miniAPI body reads", () => {
     return err instanceof RequestError && err.status === 0;
   }
 
-  before(async () => {
-    vite = await createServer({
-      root: new URL("..", import.meta.url).pathname,
-      logLevel: "silent",
-      server: { middlewareMode: true, hmr: false },
-    });
+  withVite(async (vite) => {
     ({
       miniAPI,
       RequestError,
@@ -57,10 +51,6 @@ describe("miniAPI body reads", () => {
       parseCrewRoster,
       parseCrewScreen,
     } = await vite.ssrLoadModule("/src/api.ts"));
-  });
-
-  after(async () => {
-    await vite?.close();
   });
 
   test("a GET body drop retries once and returns the retry body", async () => {

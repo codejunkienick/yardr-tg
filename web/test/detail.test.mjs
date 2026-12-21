@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
-import { createServer } from "vite";
+import { describe, test } from "node:test";
+import { withVite } from "./vite.mjs";
 
 const ask = (n, extra = {}) => ({
   card_id: `c${n}`,
@@ -24,25 +24,15 @@ const base = {
 };
 
 describe("parcel detail frame", () => {
-  let vite;
   let render;
   let Detail;
 
-  before(async () => {
+  withVite(async (vite) => {
     globalThis.window ??= {};
     globalThis.window.location ??= { pathname: "/mini", search: "" };
     globalThis.document ??= { hidden: false };
-    vite = await createServer({
-      root: new URL("..", import.meta.url).pathname,
-      logLevel: "silent",
-      server: { middlewareMode: true, hmr: false },
-    });
     ({ render } = await vite.ssrLoadModule("svelte/server"));
     Detail = (await vite.ssrLoadModule("/src/ParcelDetail.svelte")).default;
-  });
-
-  after(async () => {
-    await vite?.close();
   });
 
   const html = (detail) => {

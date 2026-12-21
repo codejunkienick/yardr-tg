@@ -1,23 +1,16 @@
 import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
-import { createServer } from "vite";
+import { describe, test } from "node:test";
+import { withVite } from "./vite.mjs";
 
 describe("StatusDot", () => {
-  let vite;
   let render;
   let StatusDot;
-  before(async () => {
-    vite = await createServer({
-      root: new URL("..", import.meta.url).pathname,
-      logLevel: "silent",
-      server: { middlewareMode: true, hmr: false },
-    });
+  withVite(async (vite) => {
     ({ render } = await vite.ssrLoadModule("svelte/server"));
     ({ default: StatusDot } = await vite.ssrLoadModule(
       "/src/StatusDot.svelte",
     ));
   });
-  after(() => vite?.close());
 
   const show = (tone) =>
     render(StatusDot, { props: { tone, tr: (k) => k } }).body;

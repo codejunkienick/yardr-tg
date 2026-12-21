@@ -1,22 +1,12 @@
 import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
-import { createServer } from "vite";
+import { describe, test } from "node:test";
+import { withVite } from "./vite.mjs";
 
 describe("quota tone and auto-expand", () => {
-  let vite;
   let api;
 
-  before(async () => {
-    vite = await createServer({
-      root: new URL("..", import.meta.url).pathname,
-      logLevel: "silent",
-      server: { middlewareMode: true, hmr: false },
-    });
+  withVite(async (vite) => {
     api = await vite.ssrLoadModule("/src/api.ts");
-  });
-
-  after(async () => {
-    await vite?.close();
   });
 
   test("healthy consumers stay idle while auto-expanding", () => {

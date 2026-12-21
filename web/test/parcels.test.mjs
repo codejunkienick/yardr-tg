@@ -1,24 +1,17 @@
 import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
-import { createServer } from "vite";
+import { describe, test } from "node:test";
 import { doc, El, install, List } from "./dom.mjs";
+import { withVite } from "./vite.mjs";
 
 install();
 
 describe("row anchor", () => {
-  let vite;
   let captureRowAnchor;
   let restoreRowAnchor;
-  before(async () => {
-    vite = await createServer({
-      root: new URL("..", import.meta.url).pathname,
-      logLevel: "silent",
-      server: { middlewareMode: true, hmr: false },
-    });
+  withVite(async (vite) => {
     ({ captureRowAnchor, restoreRowAnchor } =
       await vite.ssrLoadModule("/src/listKeys.ts"));
   });
-  after(() => vite?.close());
 
   const rows = (tops) => tops.map(([id, top]) => new El(id, { id, top }));
   const body = new El("body");

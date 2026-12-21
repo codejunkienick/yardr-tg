@@ -1,22 +1,14 @@
 import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
-import { createServer } from "vite";
+import { describe, test } from "node:test";
+import { withVite } from "./vite.mjs";
 
 describe("media compare and zoom helpers", () => {
   let vite;
   let media;
 
-  before(async () => {
-    vite = await createServer({
-      root: new URL("..", import.meta.url).pathname,
-      logLevel: "silent",
-      server: { middlewareMode: true, hmr: false },
-    });
+  withVite(async (server) => {
+    vite = server;
     media = await vite.ssrLoadModule("/src/media.ts");
-  });
-
-  after(async () => {
-    await vite?.close();
   });
 
   test("latestImagePair skips videos and returns chronological latest two", () => {

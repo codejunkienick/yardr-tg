@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
-import { createServer } from "vite";
+import { describe, test } from "node:test";
+import { withVite } from "./vite.mjs";
 
 const encoder = new TextEncoder();
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -141,20 +141,10 @@ async function waitFor(predicate, timeoutMs = 1_500) {
 }
 
 describe("MiniState SSE catch-up", () => {
-  let vite;
   let MiniState;
 
-  before(async () => {
-    vite = await createServer({
-      server: { middlewareMode: true },
-      appType: "custom",
-      logLevel: "silent",
-    });
+  withVite(async (vite) => {
     ({ MiniState } = await vite.ssrLoadModule("/src/state.svelte.ts"));
-  });
-
-  after(async () => {
-    await vite?.close();
   });
 
   test("a deep link opens only its root and a direct Inbox exit cancels the read and refreshes stale home", async () => {

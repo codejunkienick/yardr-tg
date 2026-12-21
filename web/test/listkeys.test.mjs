@@ -1,23 +1,16 @@
 import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
-import { createServer } from "vite";
+import { describe, test } from "node:test";
 import { doc, El, install, List } from "./dom.mjs";
+import { withVite } from "./vite.mjs";
 
 install();
 
 describe("listKeys", () => {
-  let vite;
   let listKeys;
   let escapeBack;
-  before(async () => {
-    vite = await createServer({
-      root: new URL("..", import.meta.url).pathname,
-      logLevel: "silent",
-      server: { middlewareMode: true, hmr: false },
-    });
+  withVite(async (vite) => {
     ({ listKeys, escapeBack } = await vite.ssrLoadModule("/src/listKeys.ts"));
   });
-  after(() => vite?.close());
 
   const rows = [
     new El("a"),
