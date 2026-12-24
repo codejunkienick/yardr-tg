@@ -128,11 +128,12 @@ func (a *Awareness) Restore(ctx context.Context) {
 		})
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if a.restored {
+		a.mu.Unlock()
 		return
 	}
 	a.restored = true
+	var settled []turn
 	for th, turns := range restored {
 		var add []turn
 		ts := a.threads[th]
@@ -144,6 +145,10 @@ func (a *Awareness) Restore(ctx context.Context) {
 			if t.seq < a.crews[t.crew].stoppedAt {
 				continue
 			}
+			if t.seq > 0 && t.seq <= a.crews[t.crew].settledThrough {
+				settled = append(settled, t)
+				continue
+			}
 			if ts == nil || !slices.ContainsFunc(ts.turns, func(x turn) bool { return x.mid == t.mid }) {
 				add = append(add, t)
 			}
@@ -152,6 +157,12 @@ func (a *Awareness) Restore(ctx context.Context) {
 			ts = a.threadLocked(th, add[0].conv, add[0].crew)
 			ts.turns = append(add, ts.turns...)
 		}
+	}
+	a.mu.Unlock()
+	// reads.mu is still held: settle rows a startup replay already
+	// acknowledged while the threads were empty.
+	for _, t := range settled {
+		a.r.reads.settleDoneLocked(t.conv, t.mid)
 	}
 }
 

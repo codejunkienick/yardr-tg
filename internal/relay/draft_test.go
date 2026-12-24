@@ -259,6 +259,20 @@ func TestRestoreSerializedWithConcurrentTurnSent(t *testing.T) {
 	assertNoMoreDrafts(t, tr.tg)
 }
 
+// Restore skips turns a startup inbox_read + idle replay already settled
+// while the threads were empty, marking their rows ReadDone.
+func TestRestoreSkipsSettledThrough(t *testing.T) {
+	tr, ctx := newTestRelay(t, true), t.Context()
+	tr.st.Land(ctx, store.ReadState{MessageID: 100, ConversationID: "c", ThreadID: 9, Seq: 2, Crew: "neon"}, tr.now)
+	fresh := newAwareness(tr.r, tr.r.aware.yard)
+	tr.r.aware = fresh
+	tr.r.handleEvent(ctx, yard.Event{Kind: "inbox_read", Seq: 3, Data: []byte(`{"reader":"neon","through":2}`)})
+	fresh.OnStreamEvent("crew_status", 4, event{Crew: "neon", Status: "idle"})
+	fresh.Restore(ctx)
+	tr.assertSettled(t, 100)
+	assertNoMoreDrafts(t, tr.tg)
+}
+
 func TestDraftAcknowledgement(t *testing.T) {
 	for _, steps := range []string{"land shown read idle", "land shown idle read", "land read react", "read idle land"} {
 		t.Run(steps, func(t *testing.T) {
