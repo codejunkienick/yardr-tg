@@ -250,14 +250,14 @@ func Parse(cfg *config.Config, raw []byte, kind string) ([]Action, error) {
 		if it["keyboard"] != nil {
 			var v any
 			_ = json.Unmarshal(it["keyboard"], &v)
-			rows, reason := Rows(v)
+			rows, reason := Rows(cfg.Mini, v)
 			if reason != "" {
 				return nil, fail(reason)
 			}
 			for _, row := range rows {
 				for _, b := range row {
-					if b.CopyText != nil {
-						continue // tap-to-copy: no callback to own
+					if b.CopyText != nil || b.WebApp != nil {
+						continue // no callback to own
 					}
 					if ForCallback(cfg, b.CallbackData) == nil {
 						return nil, fail("foreign_callback_data")
@@ -306,12 +306,11 @@ func actionText(it map[string]json.RawMessage, a *Action) error {
 	return nil
 }
 
-// Rows checks an inline keyboard's shape as JSON decoded it: rows of 1-8
-// buttons, at most 100 in all, each exactly {text, callback_data} with
-// non-blank text of at most 256 characters and data of 1-64 bytes, or
-// exactly {text, copy_text} for a tap-to-copy button. The reason is ""
-// for a keyboard that holds, else invalid_keyboard.
-func Rows(v any) ([][]tg.InlineKeyboardButton, string) {
+var beadIDRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// Rows requires exactly a label and one action per button. Only the
+// configured Mini App may supply a web_app URL.
+func Rows(mini config.Mini, v any) ([][]tg.InlineKeyboardButton, string) {
 	rows, ok := v.([]any)
 	if !ok || len(rows) == 0 {
 		return nil, "invalid_keyboard"
@@ -334,13 +333,24 @@ func Rows(v any) ([][]tg.InlineKeyboardButton, string) {
 			}
 			btn := tg.InlineKeyboardButton{Text: text}
 			data, hasData := m["callback_data"].(string)
-			switch _, hasCopy := m["copy_text"]; {
-			case hasData && !hasCopy:
+			_, hasCopy := m["copy_text"]
+			id, hasBead := m["mini_bead"].(string)
+			switch {
+			case hasBead:
+				if !beadIDRE.MatchString(id) {
+					return nil, "invalid_keyboard"
+				}
+				link := mini.BeadURL(id)
+				if link == "" {
+					return nil, "mini_public_url_not_configured"
+				}
+				btn.WebApp = &tg.WebAppInfo{URL: link}
+			case hasData:
 				if data == "" || len(data) > tg.MaxCallbackDataBytes {
 					return nil, "invalid_keyboard"
 				}
 				btn.CallbackData = data
-			case !hasData && hasCopy:
+			case hasCopy:
 				ctext, ok := copyText(m["copy_text"])
 				if !ok {
 					return nil, "invalid_keyboard"

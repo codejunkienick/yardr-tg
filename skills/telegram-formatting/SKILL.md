@@ -26,6 +26,11 @@ yardr call <source> send text="$(cat body.html)" format=html topic=<name> --json
 - `format`: `html` (preferred; refuses invalid markup with named `reason`), `auto` (sends valid HTML, refuses broken HTML with allowed tags, sends tagless text plain), `plain` (literal tags), `markdown` (explicit only; never use for approvals, commands, diffs, or bundles).
 - **Silent**: messages ring by default (`silent=false`). Pass `silent=true` only when explicitly asked — never on asks, decisions, blockers, or failures.
 
+## Live progress and bead links
+
+- On `send` or `rich`, save the delivered receipt’s `message_id`. Update progress in place with the same method and topic, the new content and `replace_message_id=<message_id>`. Use a fresh `key` for each change and reuse it only to retry that change. Omit `effect` and `reply_to` on edits.
+- On either method, add `keyboard='[[{"text":"Open","mini_bead":"yardr-6q6v"}]]'` to open that bead in the Mini App. Supply only `text` and `mini_bead` on this button. The bridge needs `[mini]` enabled with an HTTPS `public_url` or it refuses the request with `mini_public_url_not_configured`.
+
 ## Receipts & retries (critical)
 
 - **Always read the result**: `yardr call` exits `0` even on `"delivered": false` (`yardr reply` writes refusals to stderr). Never redirect output to `/dev/null` or drop a refused message — fix the named `reason` and resend.

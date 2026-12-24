@@ -171,12 +171,18 @@ type ForumTopic struct {
 }
 
 // InlineKeyboardButton is one inline button: exactly one of CallbackData,
-// URL and CopyText.
+// URL, CopyText and WebApp.
 type InlineKeyboardButton struct {
 	Text         string          `json:"text"`
 	CallbackData string          `json:"callback_data,omitempty"`
 	URL          string          `json:"url,omitempty"`
 	CopyText     *CopyTextButton `json:"copy_text,omitempty"`
+	WebApp       *WebAppInfo     `json:"web_app,omitempty"`
+}
+
+// WebAppInfo launches a Mini App at an HTTPS URL.
+type WebAppInfo struct {
+	URL string `json:"url"`
 }
 
 // CopyTextButton is a tap-to-copy button's payload (Bot API 7.11+).

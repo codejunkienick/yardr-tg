@@ -449,7 +449,8 @@ func TestCallbackDataOver64BytesIsRefusedBeforeSending(t *testing.T) {
 			t.Fatalf("%s refusal echoes the data: %v", name, err)
 		}
 	}
-	for _, b := range []InlineKeyboardButton{{Text: "", CallbackData: "x"}, {Text: "t"}, {Text: "t", CallbackData: "x", URL: "https://a"}} {
+	for _, b := range []InlineKeyboardButton{{Text: "", CallbackData: "x"}, {Text: "t"}, {Text: "t", CallbackData: "x", URL: "https://a"},
+		{Text: "t", URL: "https://a", WebApp: &WebAppInfo{URL: "https://b"}}} {
 		_, err := c.SendMessage(ctx, SendMessageParams{ChatID: 1, Text: "x", ReplyMarkup: &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{{b}}}})
 		if err == nil {
 			t.Fatalf("button %+v accepted", b)

@@ -50,8 +50,9 @@ func TestHandlerBounds(t *testing.T) {
 			t.Fatalf("%s: %v after %v, want %s", name, err, time.Since(start), tc.want)
 		}
 	}
+	cfg.Mini = config.Mini{Enabled: true, PublicURL: "https://example.org/mini"}
 	ok := &config.Command{Name: "x", Handler: handler(t, `echo '{"actions":[{"type":"send","text":"<b>hi</b>","format":"html",
-		"keyboard":[[{"text":"b","callback_data":"x:1"}]]}]}'`), Timeout: 5}
+		"keyboard":[[{"text":"b","callback_data":"x:1"},{"text":"Open","mini_bead":"b1"}]]}]}'`), Timeout: 5}
 	if acts, err := commands.Invoke(context.Background(), cfg, ok, commands.Payload{Kind: "command"}); err != nil || len(acts) != 1 ||
 		acts[0].ParseMode != "HTML" || acts[0].Keyboard == nil {
 		t.Fatalf("good answer %v %v", acts, err)

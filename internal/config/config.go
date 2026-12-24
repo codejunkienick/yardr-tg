@@ -246,6 +246,7 @@ const DefaultMiniBasePath = "/mini"
 type Mini struct {
 	Enabled       bool   `toml:"enabled"`
 	BasePath      string `toml:"base_path"`
+	PublicURL     string `toml:"public_url"`
 	LocalReadURL  string `toml:"local_read_url"`
 	MaxAgeSeconds int    `toml:"max_age_seconds"`
 	ForgeBaseURL  string `toml:"forge_base_url"`

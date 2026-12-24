@@ -210,14 +210,14 @@ func (s *Server) replaceRoute(ctx context.Context, req request, key string, repl
 // agentKeyboard reads an agent's keyboard into o: its buttons are ask: or
 // act: buttons of this very send (relay.AskID of its key) or a [[command]]'s
 // callback prefix; any other data, the bridge's own prefixes among it, is
-// foreign_callback_data. Tap-to-copy buttons ride along with no callback
+// foreign_callback_data. Copy and Mini App buttons have no callback
 // and no ask row. A keyboard goes on text, one photo or one document (plus
 // one video on replace_message_id), never on an album, a voice note or a video note.
 func (s *Server) agentKeyboard(o *outbound, v any) string {
 	if text, ok := v.(string); ok && json.Unmarshal([]byte(text), &v) != nil {
 		return "invalid_keyboard"
 	}
-	rows, reason := commands.Rows(v)
+	rows, reason := commands.Rows(s.cfg.Mini, v)
 	if reason != "" {
 		return reason
 	}
@@ -227,7 +227,7 @@ func (s *Server) agentKeyboard(o *outbound, v any) string {
 	seen, id := map[string]bool{}, relay.AskID(o.key)
 	for _, row := range rows {
 		for _, b := range row {
-			if b.CopyText != nil {
+			if b.CopyText != nil || b.WebApp != nil {
 				continue
 			}
 			if seen[b.CallbackData] {

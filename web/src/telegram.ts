@@ -130,8 +130,11 @@ function applyPalette(params: TelegramThemeParams, bg: string, bar: string) {
 
 export function parseStartBead(): string {
   const raw = webApp?.initDataUnsafe?.start_param?.trim() ?? "";
-  if (!raw.startsWith("bead_")) return "";
-  const id = raw.slice("bead_".length);
+  if (raw.startsWith("bead_")) {
+    const id = raw.slice("bead_".length);
+    if (beadIDPattern.test(id)) return id;
+  }
+  const id = new URLSearchParams(window.location.search).get("bead") ?? "";
   return beadIDPattern.test(id) ? id : "";
 }
 

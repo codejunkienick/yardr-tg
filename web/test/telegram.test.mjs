@@ -2,13 +2,29 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { withVite } from "./vite.mjs";
 
-globalThis.window = {};
+globalThis.window = {
+  location: { search: "" },
+  Telegram: { WebApp: {} },
+};
 
 describe("telegram desktop fullscreen", () => {
   let tg;
 
   withVite(async (vite) => {
     tg = await vite.ssrLoadModule("/src/telegram.ts");
+  });
+
+  test("valid Telegram start parameters take priority over bead links", () => {
+    window.location.search = "?lang=en&bead=yardr-6q6v";
+    assert.equal(tg.parseStartBead(), "yardr-6q6v");
+    tg.webApp.initDataUnsafe = { start_param: "bead_b1" };
+    assert.equal(tg.parseStartBead(), "b1");
+    tg.webApp.initDataUnsafe.start_param = "bead_../bad";
+    assert.equal(tg.parseStartBead(), "yardr-6q6v");
+    window.location.search = "?bead=a%2Fb";
+    assert.equal(tg.parseStartBead(), "");
+    delete tg.webApp.initDataUnsafe;
+    window.location.search = "";
   });
 
   test("only tdesktop and macos count as desktop", () => {

@@ -43,7 +43,9 @@ func lastText(b *bridge, method string) string {
 // rides an album, video, voice note or video note. An ask is answered once:
 // one relay, one edit, then "Already answered".
 func TestAgentKeyboards(t *testing.T) {
-	b := startWith(t, "[[command]]\nname = \"deploy\"\ndescription = \"Deploy\"\nurl = \"http://127.0.0.1:9/x\"")
+	b := startWith(t, "[[command]]\nname = \"deploy\"\ndescription = \"Deploy\"\nurl = \"http://127.0.0.1:9/x\"", func(f *fakes) {
+		f.miniSettings = "[mini]\nenabled = true"
+	})
 	kb := func(data string) string { return `[[{"text":"Yes","callback_data":"` + data + `"}]]` }
 	id := relay.AskID("ka")
 	for name, tc := range map[string]struct {
@@ -53,6 +55,9 @@ func TestAgentKeyboards(t *testing.T) {
 		"album":       {map[string]any{"attachments": []any{"/tmp/a.png", "/tmp/b.png"}}, "invalid_keyboard"},
 		"video":       {map[string]any{"attachment": "/tmp/a.mp4", "attachment_kind": "video"}, "invalid_keyboard"},
 		"voice":       {map[string]any{"attachment": "/tmp/a.ogg", "attachment_kind": "voice"}, "invalid_keyboard"},
+		"mini unset":  {map[string]any{"keyboard": `[[{"text":"Open","mini_bead":"abc"}]]`}, "mini_public_url_not_configured"},
+		"bad bead":    {map[string]any{"keyboard": `[[{"text":"Open","mini_bead":"../abc"}]]`}, "invalid_keyboard"},
+		"mixed":       {map[string]any{"keyboard": `[[{"text":"Open","mini_bead":"abc","copy_text":"x"}]]`}, "invalid_keyboard"},
 		"hub token":   {map[string]any{"keyboard": kb("hb1:x")}, "foreign_callback_data"},
 		"card token":  {map[string]any{"keyboard": kb("cb1:x")}, "foreign_callback_data"},
 		"checklist":   {map[string]any{"keyboard": kb("cl1:x:0")}, "foreign_callback_data"},
@@ -93,6 +98,29 @@ func TestAgentKeyboards(t *testing.T) {
 	testutil.Wait(t, "already answered", func() bool { return len(b.called("answerCallbackQuery")) == 3 })
 	if b.called("answerCallbackQuery")[2].Body["text"] != "Already answered" || len(b.called("hook")) != 1 {
 		t.Fatalf("second tap %v", b.called("answerCallbackQuery")[2].Body)
+	}
+}
+
+func TestMiniBeadButtons(t *testing.T) {
+	b := startWith(t, "", func(f *fakes) {
+		f.miniSettings = "[mini]\nenabled = true\npublic_url = 'https://example.org/mini?lang=en&bead=old'"
+	})
+	for route, tc := range map[string]struct {
+		method string
+		req    map[string]any
+	}{
+		"send": {"sendMessage", map[string]any{"text": "Ready"}},
+		"rich": {"sendRichMessage", map[string]any{"rich_message": map[string]any{"markdown": "Ready"}}},
+	} {
+		tc.req["key"], tc.req["keyboard"] = route, `[[{"text":"Open","mini_bead":"yardr-6q6v"}]]`
+		if code, ans := b.post(t, "/v1/"+route, secret, tc.req); code != 200 || ans["delivered"] != true {
+			t.Fatalf("%s: %d %v", route, code, ans)
+		}
+		markup := b.called(tc.method)[0].Body["reply_markup"].(map[string]any)
+		btn := markup["inline_keyboard"].([]any)[0].([]any)[0].(map[string]any)
+		if len(btn) != 2 || btn["text"] != "Open" || btn["web_app"].(map[string]any)["url"] != "https://example.org/mini?bead=yardr-6q6v&lang=en" {
+			t.Fatalf("%s: unexpected web_app button", route)
+		}
 	}
 }
 

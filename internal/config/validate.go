@@ -43,12 +43,49 @@ func (c *Config) validateMini() error {
 	if !ok || !miniLoopback(local) {
 		return fail("mini.local_read_url must be a loopback HTTP URL with a port and no traversal, userinfo, query or fragment")
 	}
+	if m.PublicURL != "" {
+		if _, _, ok := miniPublicURL(m.PublicURL); !ok {
+			return fail("mini.public_url must be an HTTPS URL without credentials, fragments or control characters")
+		}
+	}
 	if m.ForgeBaseURL != "" {
 		if _, ok := miniURL(m.ForgeBaseURL); !ok {
 			return fail("mini.forge_base_url must be an HTTP or HTTPS URL without userinfo, query, fragment or control characters")
 		}
 	}
 	return nil
+}
+
+// miniPublicURL allows query parameters on the public entry point only.
+// ParseQuery reports malformed fields that URL.Query would silently drop.
+func miniPublicURL(value string) (*url.URL, url.Values, bool) {
+	base, raw, _ := strings.Cut(value, "?")
+	u, ok := miniURL(base)
+	if !ok || u.Scheme != "https" || strings.ContainsAny(value, " #\\") || hasControl(value) {
+		return nil, nil, false
+	}
+	for segment := range strings.SplitSeq(u.Path, "/") {
+		if segment == "." || segment == ".." || strings.Contains(segment, "\\") {
+			return nil, nil, false
+		}
+	}
+	query, err := url.ParseQuery(raw)
+	decoded, _ := url.QueryUnescape(raw)
+	return u, query, err == nil && !hasControl(decoded)
+}
+
+// BeadURL builds a link to a validated bead ID on the configured Mini App.
+func (m Mini) BeadURL(id string) string {
+	if !m.Enabled || m.PublicURL == "" {
+		return ""
+	}
+	u, query, ok := miniPublicURL(m.PublicURL)
+	if !ok {
+		return ""
+	}
+	query.Set("bead", id)
+	u.RawQuery = query.Encode()
+	return u.String()
 }
 
 func miniURL(value string) (*url.URL, bool) {

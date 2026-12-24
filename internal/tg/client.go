@@ -341,7 +341,7 @@ func checkKeyboard(method string, m *InlineKeyboardMarkup) error {
 		for col, b := range row {
 			where := fmt.Sprintf("button row %d column %d", r+1, col+1)
 			set := 0
-			for _, has := range []bool{b.CallbackData != "", b.URL != "", b.CopyText != nil} {
+			for _, has := range []bool{b.CallbackData != "", b.URL != "", b.CopyText != nil, b.WebApp != nil} {
 				if has {
 					set++
 				}
@@ -350,7 +350,7 @@ func checkKeyboard(method string, m *InlineKeyboardMarkup) error {
 			case b.Text == "":
 				return &ValidationError{Method: method, Reason: where + " has no text"}
 			case set != 1:
-				return &ValidationError{Method: method, Reason: where + " needs exactly one of callback_data, url and copy_text"}
+				return &ValidationError{Method: method, Reason: where + " needs exactly one of callback_data, url, copy_text and web_app"}
 			case len(b.CallbackData) > MaxCallbackDataBytes:
 				return &ValidationError{Method: method,
 					Reason: fmt.Sprintf("%s callback_data is %d bytes, over %d", where, len(b.CallbackData), MaxCallbackDataBytes)}
