@@ -55,21 +55,37 @@ func TestOutboundRefusesProtectedPaths(t *testing.T) {
 	if _, err := PrepareOutbound(policy{}, "", write("ok.png", 10)); err != nil {
 		t.Fatalf("plain screenshot refused: %v", err)
 	}
+	t.Setenv("HOME", dir)
+	cfg := &config.Config{Path: dir + "/settings"}
+	if err := os.Mkdir(dir+"/.ssh", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{"alias": ".ssh", ".ssh/out": "..", "dangling": "absent"} {
+		if err := os.Symlink(target, dir+"/"+link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const protected = "attachment_path_is_a_bridge_credential"
 	for _, c := range []struct{ path, want string }{
-		{key, "attachment_path_is_a_bridge_credential"},
-		{tokenLink, "attachment_path_is_a_bridge_credential"}, // resolved form is a token
-		{hard, "attachment_path_is_a_bridge_credential"},      // another name may be a secret's
-		{db, "attachment_path_is_a_bridge_credential"},
-		{"/proc/self/environ", "attachment_path_is_a_bridge_credential"},
+		{key, protected}, {tokenLink, protected}, {hard, protected}, {db, protected},
+		{"/proc/self/environ", protected}, {cfg.Path, protected}, {dir + "/secret.png", protected},
+		{dir + "/.ssh/missing.png", protected}, {dir + "/alias/sub/missing.png", protected},
+		{dir + "/alias/out/missing.png", protected}, {dir + "/alias/out/ok.png", protected},
+		{dir + "/foo.env", protected}, {dir + "/telegram-bridge.toml", protected},
+		{dir + "/dangling", protected}, {dir + "/dangling/file", protected}, {dir + "/../missing.png", protected},
 		{"relative.png", "attachment_path_must_be_absolute"},
 		{dir + "/a;b.png", "attachment_path_unsupported_characters"},
 		{"", "attachment_path_required"},
 		{filepath.Join(dir, "missing.png"), "attachment_file_missing_or_not_regular"},
 		{dir, "attachment_file_missing_or_not_regular"},
 	} {
-		if got := reason(func() error { _, err := PrepareOutbound(policy{}, "", c.path); return err }()); got != c.want {
+		_, err := PrepareOutbound(cfg, "", c.path)
+		if got := reason(err); got != c.want {
 			t.Errorf("%s: %q, want %q", c.path, got, c.want)
 		}
+	}
+	if !cfg.IsProtectedPath(dir + "/missing.png") {
+		t.Fatal("missing path allowed by config")
 	}
 	if _, err := PrepareOutbound(nil, "", shot); reason(err) != "attachment_path_is_a_bridge_credential" {
 		t.Errorf("no policy must fail closed, got %v", err)

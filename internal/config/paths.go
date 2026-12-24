@@ -80,18 +80,18 @@ var (
 // IsProtectedPath reports whether path must never leave the machine through
 // the bridge: credentials, keys, bridge settings and SQLite files, by its
 // written and its resolved (symlink-free) form. It fails closed: an empty,
-// relative or ..-bearing path, a dangling symlink, an unresolvable path and
-// a file with more than one hard link are all protected, and so is every
-// path while the home directory is unknown.
+// relative, ..-bearing, missing or unresolvable path, a dangling symlink
+// and a file with more than one hard link are all protected, and so is
+// every path while the home directory is unknown.
 func IsProtectedPath(path string) bool {
-	return isProtected(path, homeDir(), nil)
+	return classifyPath(path, homeDir(), nil) != pathAllowed
 }
 
 // IsProtectedPath is the package check plus this yard's own secret files,
 // settings file and state directory database, matched through aliases and
 // hard links.
 func (c *Config) IsProtectedPath(path string) bool {
-	return isProtected(path, homeDir(), c.protectedFiles())
+	return classifyPath(path, homeDir(), c.protectedFiles()) != pathAllowed
 }
 
 // homeDir is $HOME, else the passwd entry's home; empty when neither is an
@@ -133,40 +133,90 @@ func (c *Config) allPicks() []SwitchPick {
 	return picks
 }
 
-func isProtected(path, home string, files []string) bool {
-	if home == "" || path == "" || !filepath.IsAbs(path) || strings.ContainsRune(path, 0) {
-		return true
+// CanReportMissing distinguishes an ordinary absent attachment from a
+// protected path for diagnostics only. Neither may be opened.
+func (c *Config) CanReportMissing(path string) bool {
+	return classifyPath(path, homeDir(), c.protectedFiles()) == pathMissing
+}
+
+type pathStatus uint8
+
+const (
+	pathProtected pathStatus = iota
+	pathMissing
+	pathAllowed
+)
+
+func classifyPath(path, home string, files []string) pathStatus {
+	if home == "" || !filepath.IsAbs(path) || strings.ContainsRune(path, 0) {
+		return pathProtected
 	}
 	for _, part := range strings.Split(path, string(filepath.Separator)) {
 		if part == ".." {
-			return true
+			return pathProtected
 		}
 	}
 	clean := filepath.Clean(path)
+	if matchesDenylist(clean, home) {
+		return pathProtected
+	}
 	resolved, err := resolve(clean)
 	if err != nil {
-		return true
+		return pathProtected
 	}
-	if rh, err := resolve(home); err == nil {
-		home = rh
+	rh, err := resolve(home)
+	if err != nil || (rh != home && matchesDenylist(clean, rh)) || matchesDenylist(resolved, rh) {
+		return pathProtected
 	}
-	for _, p := range []string{clean, resolved} {
-		if matchesDenylist(p, home) {
-			return true
-		}
+	if clean != resolved && protectedParent(clean, rh) {
+		return pathProtected
 	}
-	st, statErr := os.Stat(resolved)
+	st, statErr := os.Stat(path)
 	if statErr == nil {
 		if sys, ok := st.Sys().(*syscall.Stat_t); ok && st.Mode().IsRegular() && uint64(sys.Nlink) > 1 {
-			return true // another name may be a secret's
+			return pathProtected // another name may be a secret's
 		}
 	}
 	for _, f := range files {
+		if f == clean || f == resolved {
+			return pathProtected
+		}
 		if rf, err := resolve(f); err == nil && rf == resolved {
-			return true
+			return pathProtected
 		}
 		if statErr == nil {
 			if fst, ferr := os.Stat(f); ferr == nil && os.SameFile(st, fst) {
+				return pathProtected
+			}
+		}
+	}
+	if statErr == nil {
+		return pathAllowed
+	}
+	// resolve preserves a missing tail. Confirm absence without following
+	// a final symlink, even if the entry changed during resolution.
+	if errors.Is(statErr, fs.ErrNotExist) {
+		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+			return pathMissing
+		}
+	}
+	return pathProtected
+}
+
+// A second symlink can lead back out of a protected tree. Check each
+// parent link with the remaining suffix for both existing and absent files.
+func protectedParent(path, home string) bool {
+	for dir := filepath.Dir(path); dir != "/"; dir = filepath.Dir(dir) {
+		st, err := os.Lstat(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return true
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			target, err := filepath.EvalSymlinks(dir)
+			if err != nil || matchesDenylist(filepath.Join(target, path[len(dir):]), home) {
 				return true
 			}
 		}

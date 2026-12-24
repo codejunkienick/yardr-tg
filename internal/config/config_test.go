@@ -715,14 +715,14 @@ func TestIsProtectedPath(t *testing.T) {
 	hard := filepath.Join(h, "work/copy.txt")
 	must0(t, os.Link(write("work/orig.txt"), hard))
 
-	allowed := []string{plain, filepath.Join(h, "work/not-yet-written.pdf"), "/usr/share/doc/readme"}
+	allowed := []string{plain, filepath.Dir(plain)}
 	for _, p := range allowed {
 		if IsProtectedPath(p) {
 			t.Errorf("%s protected", p)
 		}
 	}
 	protected := []string{
-		"", "relative/file", filepath.Join(h, "work/../.ssh/id_ed25519"), key, link,
+		"", "relative/file", filepath.Join(h, "work/not-yet-written.pdf"), h + "/work/../work/report.pdf", key, link,
 		filepath.Join(dirLink, "config"), filepath.Join(dirLink, "future-file"), dangling, hard,
 		filepath.Join(h, ".ssh"), filepath.Join(h, ".gnupg/x"), filepath.Join(h, ".netrc"),
 		filepath.Join(h, ".config/example-telegram/anything"), filepath.Join(h, ".config/yardr-tg/x"),
@@ -749,20 +749,22 @@ func TestConfigIsProtectedPathCoversConfiguredFiles(t *testing.T) {
 	dir := filepath.Join(h, "creds")
 	must0(t, os.MkdirAll(dir, 0o700))
 	bot := filepath.Join(dir, "tg-a")
-	must0(t, os.WriteFile(bot, []byte("x"), 0o600))
 	alias := filepath.Join(h, "alias")
 	must0(t, os.Symlink(bot, alias))
 	c := &Config{Path: filepath.Join(h, "settings.conf"), TokenFile: bot, CallbackSecretFile: filepath.Join(dir, "cb"),
 		Yardr: Yardr{SwitchModel: &SwitchModel{Picks: []SwitchPick{{EnvFile: filepath.Join(h, "crew.vars")}}}}}
 	for _, p := range []string{bot, alias, c.Path, c.CallbackSecretFile, filepath.Join(h, "crew.vars")} {
-		if IsProtectedPath(p) && p != bot && p != alias {
+		must0(t, os.WriteFile(p, nil, 0o600))
+		if IsProtectedPath(p) {
 			t.Fatalf("%s already generically protected; pick a neutral name", p)
 		}
 		if !c.IsProtectedPath(p) {
 			t.Errorf("%s not protected by the config", p)
 		}
 	}
-	if c.IsProtectedPath(filepath.Join(h, "other.txt")) {
+	other := filepath.Join(h, "other.txt")
+	must0(t, os.WriteFile(other, nil, 0o600))
+	if c.IsProtectedPath(other) {
 		t.Fatal("unrelated file protected")
 	}
 }

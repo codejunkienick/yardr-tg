@@ -142,19 +142,28 @@ func sniffOutbound(f *os.File) (string, string) {
 	return "", ""
 }
 
+// Only the policy can confirm absence is safe to disclose, including
+// when a path disappears between the initial check and open.
+func pathRefusal(policy Protector, path string) error {
+	if p, ok := policy.(interface{ CanReportMissing(string) bool }); ok && p.CanReportMissing(path) {
+		return refuse("attachment_file_missing_or_not_regular")
+	}
+	return refuse("attachment_path_is_a_bridge_credential")
+}
+
 // openOutbound opens path for reading only when the policy allows it (a
 // device or FIFO behind a protected name is never even opened), then
 // confirms that the descriptor is the regular file the path names now and
 // that the policy still allows it, within limit bytes.
 func openOutbound(policy Protector, path string, limit int64) (*os.File, int64, error) {
 	if policy == nil || policy.IsProtectedPath(path) {
-		return nil, 0, refuse("attachment_path_is_a_bridge_credential")
+		return nil, 0, pathRefusal(policy, path)
 	}
 	// O_NONBLOCK: a FIFO put in the file's place never blocks the open.
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC|unix.O_NOCTTY, 0)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, 0, refuse("attachment_file_missing_or_not_regular")
+			return nil, 0, pathRefusal(policy, path)
 		}
 		if os.IsPermission(err) {
 			return nil, 0, refuse("attachment_file_not_readable")
