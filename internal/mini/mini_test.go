@@ -203,7 +203,10 @@ func TestMiniHome(t *testing.T) {
 	y := testutil.NewYard(t)
 	limit, taken := 3, 1
 	y.Result("Routes", `[{"name":"Other","depot":"elsewhere","stage":"new","group":"builders"},
-		{"name":"Quick build","stage":"new","group":"builders","future":true}]`)
+		{"name":"Quick build","stage":"new","group":"builders","future":true,
+			"avoid":{"by":"family","stages":["review","repair"]},"prefer":[{"stages":["review"],"from":"a","to":["b"]}]},
+		{"stage":"review","group":"reviewers"}]`)
+	y.Result("Groups", `[{"name":"builders","config":{"model_family":"alpha","route_model":"a","other":"private-marker"}}]`)
 	y.Result("Flows", yard.FlowsBoard{
 		Travelling: 4,
 		Depots: []yard.FlowsDepot{{
@@ -260,7 +263,8 @@ func TestMiniHome(t *testing.T) {
 	}
 	var got homeResponse
 	must0(t, json.Unmarshal(w.Body.Bytes(), &got))
-	if got.Lines[0].Stages[0].RouteName != "Quick build" || got.Lines[0].Stages[1].RouteName != "" {
+	wantRoute := lineRoute{RouteName: "Quick build", RouteAvoid: "family:review,repair", RoutePrefer: 1, ModelFamily: "alpha", RouteModel: "a"}
+	if got.Lines[0].Stages[0].lineRoute != wantRoute || got.Lines[0].Stages[1].lineRoute != (lineRoute{}) || strings.Contains(w.Body.String(), "private-marker") {
 		t.Fatal("route matched wrong stage or depot")
 	}
 	// Ordinary backlog bead excluded; held & asked backlog beads included.
@@ -356,7 +360,7 @@ func TestMiniLines(t *testing.T) {
 		}}}},
 	}}
 	cards := []yard.Card{{ID: "ask:yt-run:7", Kind: yard.CardKindAsk, State: yard.CardOpen, Bead: "yt-run", Ask: 7}}
-	got := buildHome("example", board, cards, nil, nil, config.CardFilter{}, nil)
+	got := buildHome("example", board, lineRouting{}, cards, nil, nil, config.CardFilter{}, nil)
 	byDepot := map[string]depotLine{}
 	for _, l := range got.Lines {
 		byDepot[l.Depot] = l
@@ -428,10 +432,16 @@ func TestMiniLinesMergedStageJoinsFlows(t *testing.T) {
 		{Name: "b", Stages: []yard.FlowsStage{{Stage: "build", Group: "g", Limit: &l, Taken: &k, Beads: []yard.FlowBead{bead("b1")}}}},
 		{Name: "c", Stages: []yard.FlowsStage{{Stage: "build", Group: "other", Beads: []yard.FlowBead{bead("c1")}}}},
 	}}}}
-	got := buildLines(board, nil)
+	got := buildLines(board, nil, lineRouting{})
 	st := got[0].Stages
 	if len(got) != 1 || len(st) != 2 || st[0].Flow != "a, b" || st[0].Open != 2 || st[1].Flow != "c" || st[1].Open != 1 {
 		t.Fatalf("stages=%+v", st)
+	}
+	quick := "quick"
+	board.Depots[0].Flows[0].Type = quick
+	routing := lineRouting{routes: []yard.Route{{Stage: "build", Group: "g", Type: &quick, Avoid: &yard.RouteAvoid{By: "model", Stages: []string{"repair"}}}}}
+	if stages := buildLines(board, nil, routing)[0].Stages; len(stages) != 3 || stages[0].RouteAvoid != "model:repair" || stages[1].RouteAvoid != "" {
+		t.Fatal("different route policies merged")
 	}
 }
 
@@ -444,7 +454,7 @@ func TestMiniETAOrder(t *testing.T) {
 		{Bead: "yt-a", Platform: "new", Expected: "~9m"},
 		{Bead: "yt-gone", Platform: "new", Expected: "~1m"},
 	}}
-	got := buildHome("y", board, nil, nil, arrivals, config.CardFilter{}, nil)
+	got := buildHome("y", board, lineRouting{}, nil, nil, arrivals, config.CardFilter{}, nil)
 	if len(got.Parcels) != 2 || got.Parcels[0].ID != "yt-a" || got.Parcels[1].ID != "yt-b" {
 		t.Fatalf("attention order kept: %+v", got.Parcels)
 	}
@@ -453,7 +463,7 @@ func TestMiniETAOrder(t *testing.T) {
 		b.ETARank == nil || *b.ETARank != 0 || b.Expected != "~2m" {
 		t.Fatalf("eta attach: %+v %+v", a, b)
 	}
-	plain := buildHome("y", board, nil, nil, nil, config.CardFilter{}, nil)
+	plain := buildHome("y", board, lineRouting{}, nil, nil, nil, config.CardFilter{}, nil)
 	if plain.Parcels[0].ETARank != nil || plain.Parcels[1].ETARank != nil {
 		t.Fatalf("nil arrivals must omit eta_rank: %+v", plain.Parcels)
 	}

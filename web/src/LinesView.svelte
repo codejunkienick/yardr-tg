@@ -373,6 +373,21 @@
                   {/if}
                 </div>
               {/if}
+              {#if stage.model_family || stage.route_model || stage.route_avoid || stage.route_prefer}
+                <div class="route-chips">
+                  {#if stage.model_family}
+                    <span>{tr("mini.lines_family", { family: stage.model_family })}</span>
+                  {:else if stage.route_model}
+                    <span>{tr("mini.lines_model", { model: stage.route_model })}</span>
+                  {/if}
+                  {#if stage.route_avoid}
+                    <span>{tr("mini.lines_avoid", { rule: stage.route_avoid })}</span>
+                  {/if}
+                  {#if stage.route_prefer}
+                    <span>{tr("mini.lines_prefer", { count: stage.route_prefer })}</span>
+                  {/if}
+                </div>
+              {/if}
               {#each stage.beads ?? [] as bead (bead.id)}
                 {@render beadRow(bead.id, bead.title, bead.state, "", line.depot)}
               {/each}
@@ -580,6 +595,20 @@
   .manual .stage-head { border-left-style: dashed; }
   .stage-route { margin-top: 4px; overflow-wrap: anywhere; }
   .stage-route span { margin-left: 4px; }
+  .route-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 6px;
+    font-size: .8125rem;
+    color: var(--secondary);
+  }
+  .route-chips span {
+    overflow-wrap: anywhere;
+    padding: 2px 6px;
+    background: var(--selected);
+    border-radius: 6px;
+  }
   .bead-row {
     display: block;
     width: 100%;

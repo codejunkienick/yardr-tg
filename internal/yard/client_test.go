@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -159,8 +160,13 @@ func TestTypedCalls(t *testing.T) {
 			`[` + Future(`{"id":"s1","bead":"yd-1","group":"g","stage":"new","state":"running","stopped":false,"started_at":"2026-12-02T10:00:00Z"}`) + `]`,
 			func(g any) bool { s := g.([]Session); return s[0].ID == "s1" && s[0].State == "running" }},
 		{"Routes", "Routes", func(c *Client) (any, error) { return c.Routes(Ctx(t)) },
-			`[]`, `[` + Future(`{"id":"r1","stage":"new","group":"builders","else":[{"group":"x"}]}`) + `]`,
-			func(g any) bool { return g.([]Route)[0].Group == "builders" }},
+			`[]`, `[` + Future(`{"id":"r1","stage":"new","group":"builders","else":[{"group":"x"}],
+				"avoid":{"by":"model","stages":["repair"]},"prefer":[{"stages":["new"],"from":"a","to":["b","c"]}]}`) + `]`,
+			func(g any) bool {
+				r := g.([]Route)[0]
+				return r.Group == "builders" && r.Avoid != nil && r.Avoid.By == "model" && slices.Equal(r.Avoid.Stages, []string{"repair"}) &&
+					len(r.Prefer) == 1 && slices.Equal(r.Prefer[0].Stages, []string{"new"}) && r.Prefer[0].From == "a" && slices.Equal(r.Prefer[0].To, []string{"b", "c"})
+			}},
 		{"Groups", "Groups", func(c *Client) (any, error) { return c.Groups(Ctx(t)) },
 			`[]`, `[` + Future(`{"name":"builders","runner":"herdr","config":{},"limit":2}`) + `]`,
 			func(g any) bool { return g.([]Group)[0].Limit == 2 }},

@@ -99,6 +99,34 @@ describe("mini back stack and toasts", () => {
     assert.equal(calls.count, 1);
   });
 
+  test("Lines renders only configured stage routing metadata", async () => {
+    const { render } = await vite.ssrLoadModule("svelte/server");
+    const { default: Lines } = await vite.ssrLoadModule(
+      "/src/LinesView.svelte",
+    );
+    const show = (route) =>
+      render(Lines, {
+        props: {
+          home: {
+            lines: [{ depot: "d", stages: [{ stage: "new", ...route }] }],
+          },
+          tr: (key, vars) => [key, ...Object.values(vars ?? {})].join(" "),
+        },
+      }).body;
+    const html = show({
+      model_family: "alpha",
+      route_model: "alpha-large",
+      route_avoid: "family:new,repair",
+      route_prefer: 2,
+    });
+    assert.match(html, /mini.lines_family alpha/);
+    assert.doesNotMatch(html, /alpha-large/);
+    assert.match(html, /mini.lines_avoid family:new,repair/);
+    assert.match(html, /mini.lines_prefer 2/);
+    assert.match(show({ route_model: "beta" }), /mini.lines_model beta/);
+    assert.doesNotMatch(show({}), /route-chips/);
+  });
+
   test("goBack keeps LinesView backlog folds", () => {
     const s = new state.MiniState();
     assert.deepEqual(s.linesBacklog, {});

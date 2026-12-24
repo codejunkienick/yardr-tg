@@ -81,7 +81,7 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 
 	var (
 		board       *yard.FlowsBoard
-		routes      []yard.Route
+		routing     lineRouting
 		flowsErr    error
 		openCards   []yard.Card
 		cardsErr    error
@@ -93,13 +93,25 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 		limitsErr   error
 		wg          sync.WaitGroup
 	)
-	wg.Add(6)
+	routing.operator = s.yard.Actor()
+	wg.Add(7)
+	go func() {
+		defer wg.Done()
+		gctx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		if groups, err := s.yard.Groups(gctx); err == nil {
+			routing.groups = make(map[string]yard.Group, len(groups))
+			for _, g := range groups {
+				routing.groups[g.Name] = g
+			}
+		}
+	}()
 	go func() {
 		defer wg.Done()
 		rctx, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
 		if rows, err := s.yard.Routes(rctx); err == nil {
-			routes = rows
+			routing.routes = rows
 		}
 	}()
 	go func() {
@@ -158,17 +170,14 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("mini: limits read failed", "err", limitsErr)
 		limits = nil
 	}
-	if board != nil && len(routes) != 0 {
-		nameStages(board, routes, s.yard.Actor())
-	}
-	resp := buildHome(s.yardName, board, openCards, waiting, arrivals, s.cardFilter, s.cat)
+	resp := buildHome(s.yardName, board, routing, openCards, waiting, arrivals, s.cardFilter, s.cat)
 	resp.Compute = yard.Compute(ctx)
 	resp.Quota = buildQuota(limits)
 	resp.MovesUnavailable = waitingErr != nil
 	writeJSONWithETag(w, r, resp)
 }
 
-func buildHome(yardName string, board *yard.FlowsBoard, openCards []yard.Card, waiting []yard.WaitingBead, arrivals *yard.ArrivalBoard, filter config.CardFilter, cat *i18n.Catalog) homeResponse {
+func buildHome(yardName string, board *yard.FlowsBoard, routing lineRouting, openCards []yard.Card, waiting []yard.WaitingBead, arrivals *yard.ArrivalBoard, filter config.CardFilter, cat *i18n.Catalog) homeResponse {
 	asksByBead := map[string]yard.Card{}
 	askCounts := map[string]int{}
 	defaultsByBead := map[string]yard.Card{}
@@ -350,7 +359,7 @@ func buildHome(yardName string, board *yard.FlowsBoard, openCards []yard.Card, w
 	if parcels == nil {
 		parcels = []parcelItem{}
 	}
-	return homeResponse{Yard: yardName, Counts: counts, Parcels: parcels, Lines: buildLines(board, asksByBead)}
+	return homeResponse{Yard: yardName, Counts: counts, Parcels: parcels, Lines: buildLines(board, asksByBead, routing)}
 }
 
 func flowStageDots(stages []yard.FlowsStage, current int) stageDots {

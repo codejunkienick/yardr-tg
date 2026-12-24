@@ -48,6 +48,10 @@ export interface LineBead {
 
 export interface LineStage {
   route_name?: string;
+  route_avoid?: string;
+  route_prefer?: number;
+  model_family?: string;
+  route_model?: string;
   stage: string;
   flow?: string;
   group?: string;

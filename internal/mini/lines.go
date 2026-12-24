@@ -24,32 +24,40 @@ type lineBead struct {
 	OpenAsk bool   `json:"open_ask,omitempty"`
 }
 
+type lineRoute struct {
+	RouteName   string `json:"route_name,omitempty"`
+	RouteAvoid  string `json:"route_avoid,omitempty"`
+	RoutePrefer int    `json:"route_prefer,omitempty"`
+	ModelFamily string `json:"model_family,omitempty"`
+	RouteModel  string `json:"route_model,omitempty"`
+}
+
 type lineStage struct {
-	RouteName string     `json:"route_name,omitempty"`
-	Stage     string     `json:"stage"`
-	Flow      string     `json:"flow,omitempty"`
-	Group     string     `json:"group,omitempty"`
-	Limit     *int       `json:"limit,omitempty"`
-	Taken     *int       `json:"taken,omitempty"`
-	Human     bool       `json:"human,omitempty"`
-	Open      int        `json:"open"`
-	Badges    []string   `json:"badges,omitempty"`
-	Beads     []lineBead `json:"beads"`
+	lineRoute
+	Stage  string     `json:"stage"`
+	Flow   string     `json:"flow,omitempty"`
+	Group  string     `json:"group,omitempty"`
+	Limit  *int       `json:"limit,omitempty"`
+	Taken  *int       `json:"taken,omitempty"`
+	Human  bool       `json:"human,omitempty"`
+	Open   int        `json:"open"`
+	Badges []string   `json:"badges,omitempty"`
+	Beads  []lineBead `json:"beads"`
 }
 
 type stageRouteKey struct {
-	routeName string
-	stage     string
-	group     string
-	human     bool
-	hasLimit  bool
-	limit     int
-	hasTaken  bool
-	taken     int
+	lineRoute
+	stage    string
+	group    string
+	human    bool
+	hasLimit bool
+	limit    int
+	hasTaken bool
+	taken    int
 }
 
-func makeStageRouteKey(st yard.FlowsStage) stageRouteKey {
-	k := stageRouteKey{routeName: st.RouteName, stage: st.Stage, group: st.Group, human: st.Human}
+func makeStageRouteKey(st lineStage) stageRouteKey {
+	k := stageRouteKey{lineRoute: st.lineRoute, stage: st.Stage, group: st.Group, human: st.Human}
 	if st.Limit != nil {
 		k.hasLimit, k.limit = true, *st.Limit
 	}
@@ -83,39 +91,49 @@ type depotLine struct {
 // then what waits on the operator.
 var lineBadgeOrder = []string{"paused", "unrouted", "waits", "your_turn", "held"}
 
+type lineRouting struct {
+	operator string
+	routes   []yard.Route
+	groups   map[string]yard.Group
+}
+
 // Flows reports the first group for an unlabelled, default-priority
-// operator bead. Routes is ranked. Only add a name when the same probe
-// agrees with the group the board actually returned.
-func nameStages(board *yard.FlowsBoard, routes []yard.Route, operator string) {
-	for _, d := range board.Depots {
-		for _, f := range d.Flows {
-			for i, st := range f.Stages {
-				if st.Group == "" || st.RouteName != "" {
-					continue
-				}
-				for _, r := range routes {
-					if r.Stage != st.Stage || r.Label != nil || len(r.AndLabels) != 0 ||
-						r.Depot != nil && *r.Depot != d.Name ||
-						r.Type != nil && *r.Type != cmp.Or(f.Type, "task") ||
-						r.BeadPriority != nil && *r.BeadPriority < 2 ||
-						r.Originator != nil && *r.Originator != "any" && *r.Originator != operator {
-						continue
-					}
-					if strings.ReplaceAll(r.Group, "{depot}", d.Name) == st.Group {
-						f.Stages[i].RouteName = r.Name
-					}
-					break
-				}
-			}
-		}
+// operator bead. Routes is ranked. Only use the first match if it agrees
+// with the board, including any route name already supplied by Flows.
+func (routing lineRouting) stage(depot, flowType string, st yard.FlowsStage) lineRoute {
+	out := lineRoute{RouteName: st.RouteName}
+	if st.Group == "" {
+		return out
 	}
+	config := routing.groups[st.Group].Config
+	out.ModelFamily, _ = config["model_family"].(string)
+	out.RouteModel, _ = config["route_model"].(string)
+	for _, r := range routing.routes {
+		if r.Stage != st.Stage || r.Label != nil || len(r.AndLabels) != 0 ||
+			r.Depot != nil && *r.Depot != depot ||
+			r.Type != nil && *r.Type != cmp.Or(flowType, "task") ||
+			r.BeadPriority != nil && *r.BeadPriority < 2 ||
+			r.Originator != nil && *r.Originator != "any" && *r.Originator != routing.operator {
+			continue
+		}
+		if strings.ReplaceAll(r.Group, "{depot}", depot) != st.Group || st.RouteName != "" && st.RouteName != r.Name {
+			break
+		}
+		out.RouteName = r.Name
+		if a := r.Avoid; a != nil && (a.By == "family" || a.By == "model") && len(a.Stages) > 0 {
+			out.RouteAvoid = a.By + ":" + strings.Join(a.Stages, ",")
+		}
+		out.RoutePrefer = len(r.Prefer)
+		break
+	}
+	return out
 }
 
 // buildLines projects the Lines tab from the same Flows snapshot the parcels
 // use: per-depot seat sums over distinct routed groups (Taken is yard-wide
 // per group on FlowsStage, so each group counts once), bottleneck badges,
 // a folded backlog and the depot's 24h landings newest first.
-func buildLines(board *yard.FlowsBoard, asksByBead map[string]yard.Card) []depotLine {
+func buildLines(board *yard.FlowsBoard, asksByBead map[string]yard.Card, routing lineRouting) []depotLine {
 	lines := []depotLine{}
 	if board == nil {
 		return lines
@@ -177,7 +195,7 @@ func buildLines(board *yard.FlowsBoard, asksByBead map[string]yard.Card) []depot
 					}
 					continue
 				}
-				stage := lineStage{RouteName: st.RouteName, Stage: st.Stage, Group: st.Group, Limit: st.Limit, Taken: st.Taken, Human: st.Human}
+				stage := lineStage{lineRoute: routing.stage(d.Name, f.Type, st), Stage: st.Stage, Group: st.Group, Limit: st.Limit, Taken: st.Taken, Human: st.Human}
 				set := map[string]bool{}
 				if st.Limit != nil && *st.Limit == 0 {
 					set["paused"] = true
@@ -206,7 +224,7 @@ func buildLines(board *yard.FlowsBoard, asksByBead map[string]yard.Card) []depot
 					continue
 				}
 				stage.Open = len(stage.Beads)
-				routeKey := makeStageRouteKey(st)
+				routeKey := makeStageRouteKey(stage)
 				if idx, dup := stageByRoute[routeKey]; dup {
 					cur := &line.Stages[idx]
 					cur.Beads = append(cur.Beads, stage.Beads...)

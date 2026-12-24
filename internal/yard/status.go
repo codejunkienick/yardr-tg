@@ -232,6 +232,17 @@ type SessionFilter struct {
 	Limit   int        `json:"Limit,omitempty"`
 }
 
+type RouteAvoid struct {
+	By     string   `json:"by"`
+	Stages []string `json:"stages"`
+}
+
+type RoutePrefer struct {
+	Stages []string `json:"stages"`
+	From   string   `json:"from"`
+	To     []string `json:"to"`
+}
+
 // Route sends a stage's beads to a group.
 type Route struct {
 	Name                string          `json:"name,omitempty"`
@@ -247,6 +258,8 @@ type Route struct {
 	Note                string          `json:"note,omitempty"`
 	When                string          `json:"when,omitempty"`
 	Else                json.RawMessage `json:"else,omitempty"`
+	Avoid               *RouteAvoid     `json:"avoid,omitempty"`
+	Prefer              []RoutePrefer   `json:"prefer,omitempty"`
 	SkipBuilderProvider bool            `json:"skip_builder_provider,omitempty"`
 }
 
