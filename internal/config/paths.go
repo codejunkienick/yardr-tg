@@ -168,7 +168,7 @@ func classifyPath(path, home string, files []string) pathStatus {
 	if err != nil || (rh != home && matchesDenylist(clean, rh)) || matchesDenylist(resolved, rh) {
 		return pathProtected
 	}
-	if clean != resolved && protectedParent(clean, rh) {
+	if clean != resolved && protectedHop(clean, rh) {
 		return pathProtected
 	}
 	st, statErr := os.Stat(path)
@@ -203,23 +203,41 @@ func classifyPath(path, home string, files []string) pathStatus {
 	return pathProtected
 }
 
-// A second symlink can lead back out of a protected tree. Check each
-// parent link with the remaining suffix for both existing and absent files.
-func protectedParent(path, home string) bool {
-	for dir := filepath.Dir(path); dir != "/"; dir = filepath.Dir(dir) {
-		st, err := os.Lstat(dir)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
+// maxLinkHops bounds symlink expansion, as Linux does.
+const maxLinkHops = 40
+
+// A later symlink can lead back out of a protected tree. Follow path one
+// link at a time and check every place it passes through, so no hop inside
+// a protected tree is skipped. It fails closed.
+func protectedHop(path, home string) bool {
+	const sep = string(filepath.Separator)
+	cur, rest, hops := sep, strings.Split(path, sep), 0
+	for len(rest) > 0 {
+		next := filepath.Join(cur, rest[0]) // cur has no links, so ".." is exact
+		rest = rest[1:]
+		probe := next
+		if len(rest) > 0 {
+			probe = filepath.Join(next, "x") // tree rules only, not a parent's name
 		}
-		if err != nil {
+		if matchesDenylist(probe, home) {
 			return true
 		}
-		if st.Mode()&os.ModeSymlink != 0 {
-			target, err := filepath.EvalSymlinks(dir)
-			if err != nil || matchesDenylist(filepath.Join(target, path[len(dir):]), home) {
-				return true
-			}
+		st, err := os.Lstat(next)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return true
 		}
+		if err != nil || st.Mode()&os.ModeSymlink == 0 {
+			cur = next
+			continue
+		}
+		target, err := os.Readlink(next)
+		if hops++; err != nil || hops > maxLinkHops {
+			return true
+		}
+		if filepath.IsAbs(target) {
+			cur = sep
+		}
+		rest = append(strings.Split(target, sep), rest...)
 	}
 	return false
 }

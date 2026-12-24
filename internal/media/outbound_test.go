@@ -60,7 +60,10 @@ func TestOutboundRefusesProtectedPaths(t *testing.T) {
 	if err := os.Mkdir(dir+"/.ssh", 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for link, target := range map[string]string{"alias": ".ssh", ".ssh/out": "..", "dangling": "absent"} {
+	for link, target := range map[string]string{
+		"alias": ".ssh", ".ssh/out": "..", "bounce": ".ssh/out", "loop": "loop", "dangling": "absent",
+		"safe": dir, "indirect": "safe", "back": ".ssh/..", "last": ".ssh/out/ok.png",
+	} {
 		if err := os.Symlink(target, dir+"/"+link); err != nil {
 			t.Fatal(err)
 		}
@@ -71,6 +74,9 @@ func TestOutboundRefusesProtectedPaths(t *testing.T) {
 		{"/proc/self/environ", protected}, {cfg.Path, protected}, {dir + "/secret.png", protected},
 		{dir + "/.ssh/missing.png", protected}, {dir + "/alias/sub/missing.png", protected},
 		{dir + "/alias/out/missing.png", protected}, {dir + "/alias/out/ok.png", protected},
+		{dir + "/bounce/missing.png", protected}, {dir + "/bounce/ok.png", protected}, {dir + "/loop/file", protected},
+		{dir + "/back/ok.png", protected}, {dir + "/last", protected},
+		{dir + "/indirect/ok.png", ""}, {dir + "/indirect/missing.png", "attachment_file_missing_or_not_regular"},
 		{dir + "/foo.env", protected}, {dir + "/telegram-bridge.toml", protected},
 		{dir + "/dangling", protected}, {dir + "/dangling/file", protected}, {dir + "/../missing.png", protected},
 		{"relative.png", "attachment_path_must_be_absolute"},
