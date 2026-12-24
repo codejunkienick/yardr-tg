@@ -50,26 +50,32 @@ func runSkills(args []string, out, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "yardr-tg:", err)
 		return exitFail
 	}
-	if dir == "" {
-		path, err := config.SettingsPath(*settings)
+	// Standalone staging ignores the ambient bridge settings.
+	var mini bool
+	if dir == "" || *settings != "" {
+		cfg, err := load(*settings)
 		if err != nil {
 			return fail(err)
 		}
-		dir = filepath.Join(filepath.Dir(path), "skills")
-	}
-	if args[0] == "extract" {
-		if err := writeEmbeddedSkills(dir); err != nil {
-			return fail(err)
+		mini = cfg.Mini.Enabled
+		if dir == "" {
+			dir = filepath.Join(filepath.Dir(cfg.Path), "skills")
 		}
-		fmt.Fprintln(out, skillAddLoop(dir, "yardr"))
-		return 0
 	}
-	current, err := inspectSkills(dir, func(name, state string) {
-		fmt.Fprintf(out, "%s: %s\n", name, catalog.T("skills."+state, nil))
-	})
+	bundle, err := bundledSkills(mini)
 	if err != nil {
 		return fail(err)
 	}
+	if args[0] == "extract" {
+		if err := bundle.write(dir); err != nil {
+			return fail(err)
+		}
+		fmt.Fprintln(out, bundle.addLoop(dir, "yardr"))
+		return 0
+	}
+	current := bundle.inspect(dir, func(name, state string) {
+		fmt.Fprintf(out, "%s: %s\n", name, catalog.T("skills."+state, nil))
+	})
 	if !current {
 		return exitFail
 	}
@@ -81,14 +87,19 @@ type bundledSkill struct {
 	data []byte
 }
 
-func bundledSkills() ([]bundledSkill, error) {
+type skillBundle []bundledSkill
+
+func bundledSkills(mini bool) (skillBundle, error) {
 	entries, err := fs.ReadDir(skills.FS, ".")
 	if err != nil {
 		return nil, errors.New("skills: cannot list bundled skills")
 	}
-	var bundle []bundledSkill
+	var bundle skillBundle
 	for _, entry := range entries {
 		name := entry.Name()
+		if name == "telegram-miniapp" && !mini {
+			continue
+		}
 		if entry.IsDir() && strings.HasPrefix(name, "telegram-") {
 			data, err := fs.ReadFile(skills.FS, name+"/SKILL.md")
 			if err != nil {
@@ -100,13 +111,9 @@ func bundledSkills() ([]bundledSkill, error) {
 	return bundle, nil
 }
 
-// writeEmbeddedSkills refreshes the bundled copies for binary-only installs.
-func writeEmbeddedSkills(dir string) error {
+// write refreshes the bundled copies for binary-only installs.
+func (bundle skillBundle) write(dir string) error {
 	dir = filepath.Clean(dir)
-	bundle, err := bundledSkills()
-	if err != nil {
-		return err
-	}
 	if err := privateSkillsDir(dir); err != nil {
 		return err
 	}
@@ -135,11 +142,7 @@ func privateSkillsDir(path string) error {
 	return nil
 }
 
-func inspectSkills(dir string, report func(name, state string)) (bool, error) {
-	bundle, err := bundledSkills()
-	if err != nil {
-		return false, err
-	}
+func (bundle skillBundle) inspect(dir string, report func(name, state string)) bool {
 	root := skillDirState(dir)
 	current := true
 	for _, skill := range bundle {
@@ -156,7 +159,7 @@ func inspectSkills(dir string, report func(name, state string)) (bool, error) {
 			report(skill.name, state)
 		}
 	}
-	return current, nil
+	return current
 }
 
 func skillDirState(path string) string {
@@ -199,17 +202,22 @@ func skillFileState(path string, want []byte) string {
 
 func skillsNotice(cfg *config.Config) string {
 	dir := filepath.Join(filepath.Dir(cfg.Path), "skills")
-	current, _ := inspectSkills(dir, nil)
-	if current {
+	bundle, err := bundledSkills(cfg.Mini.Enabled)
+	if err == nil && bundle.inspect(dir, nil) {
 		return ""
 	}
 	return i18n.MustFor(cfg.Language).T("skills.notice", map[string]any{
 		"extract": "yardr-tg skills extract --settings " + shellSingleQuote(cfg.Path),
-		"add":     skillAddLoop(dir, "yardr"),
+		"add":     bundle.addLoop(dir, "yardr"),
 	})
 }
 
-func skillAddLoop(dir, yardr string) string {
+// List the selected skills so an old Mini App copy stays out of the install loop.
+func (bundle skillBundle) addLoop(dir, yardr string) string {
+	var names []string
+	for _, skill := range bundle {
+		names = append(names, skill.name)
+	}
 	dir = filepath.Clean(dir)
 	if strings.HasPrefix(dir, "-") {
 		dir = "./" + dir
@@ -220,5 +228,5 @@ func skillAddLoop(dir, yardr string) string {
 	}) {
 		dir = shellSingleQuote(dir)
 	}
-	return fmt.Sprintf("for s in %s/telegram-*; do %s skill add \"$s\"; done", dir, yardr)
+	return fmt.Sprintf(`for s in %s; do %s skill add %s/"$s"; done`, strings.Join(names, " "), yardr, dir)
 }

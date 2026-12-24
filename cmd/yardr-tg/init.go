@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"yardr-tg/internal/config"
+	"yardr-tg/internal/i18n"
 	"yardr-tg/internal/tg"
 )
 
@@ -436,12 +437,16 @@ func executeInit(ctx context.Context, opts initOptions, home, settingsPath strin
 			return err
 		}
 	}
-	skillsDir := filepath.Join(opts.configDir, "skills")
-	if err := writeEmbeddedSkills(skillsDir); err != nil {
+	cfg, err := config.Load(settingsPath, home)
+	if err != nil {
+		return fmt.Errorf("init: written settings failed config.Load: %w", err)
+	}
+	bundle, err := bundledSkills(cfg.Mini.Enabled)
+	if err != nil {
 		return err
 	}
-	if _, err := config.Load(settingsPath, home); err != nil {
-		return fmt.Errorf("init: written settings failed config.Load: %w", err)
+	if err := bundle.write(filepath.Join(opts.configDir, "skills")); err != nil {
+		return err
 	}
 	fmt.Fprintf(out, "Wrote %s (0600) and secrets in %s (0700).\n", settingsPath, opts.configDir)
 
@@ -475,7 +480,7 @@ func executeInit(ctx context.Context, opts initOptions, home, settingsPath strin
 	}
 
 	// Step 5: Complete copy-paste next steps (paths only, never secret values).
-	printNextSteps(out, opts, home, exe, userID, settingsPath, hookSecretPath, sourceEnvPath, sourceYAMLPath, skillsDir, yardInfo, svc, preservedCrewEnv)
+	printNextSteps(out, opts, home, exe, userID, settingsPath, hookSecretPath, sourceEnvPath, sourceYAMLPath, bundle, yardInfo, svc, preservedCrewEnv)
 	return nil
 }
 
@@ -541,7 +546,7 @@ func randomHex(n int) (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-func printNextSteps(out io.Writer, opts initOptions, home, exePath string, userID int64, settingsPath, hookSecretPath, sourceEnvPath, sourceYAMLPath, skillsDir string, yardInfo yardInspection, svc initService, preservedCrewEnv string) {
+func printNextSteps(out io.Writer, opts initOptions, home, exePath string, userID int64, settingsPath, hookSecretPath, sourceEnvPath, sourceYAMLPath string, bundle skillBundle, yardInfo yardInspection, svc initService, preservedCrewEnv string) {
 	yardr := "yardr --home " + opts.yardHome
 	crew := yardInfo.crew
 	if crew == "" {
@@ -575,7 +580,8 @@ func printNextSteps(out io.Writer, opts initOptions, home, exePath string, userI
 	fmt.Fprintf(out, "%s hook add %s --source %s --secret-file %s\n", yardr, opts.hookName, opts.hookName, hookSecretPath)
 	fmt.Fprintf(out, "%s subscribe %s %s --scope all\n", yardr, crew, opts.hookName)
 	fmt.Fprintf(out, "%s user identity %s --source %s --id %d\n", yardr, opts.operator, opts.hookName, userID)
-	fmt.Fprintln(out, skillAddLoop(skillsDir, yardr))
+	fmt.Fprintln(out, i18n.MustFor(opts.language).T("skills.init", nil))
+	fmt.Fprintln(out, bundle.addLoop(filepath.Join(opts.configDir, "skills"), yardr))
 	switch hookInfo.mode {
 	case hookListenerActive:
 		fmt.Fprintf(out, "# Existing yardr hook listener active at %s (%s); keeping it unchanged.\n", hookInfo.raw, hookInfo.source)

@@ -357,7 +357,7 @@ func TestInitEndToEnd(t *testing.T) {
 				yardrPrefix + " hook add " + tc.wantHook + " --source " + tc.wantHook + " --secret-file ",
 				yardrPrefix + " subscribe yardmaster " + tc.wantHook + " --scope all",
 				yardrPrefix + " user identity ",
-				"for s in " + skillsDir + "/telegram-*; do " + yardrPrefix + ` skill add "$s"; done`,
+				"for s in " + coreSkills + "; do " + yardrPrefix + " skill add " + skillsDir + `/"$s"; done`,
 			} {
 				if !strings.Contains(stdout, want) {
 					t.Fatalf("next steps missing %q:\n%s", want, stdout)

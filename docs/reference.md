@@ -143,6 +143,8 @@ The `yardr-tg init` connector template ships one `topic` call (`action`) under `
 - `skills/telegram-formatting` — message formatting and Telegram HTML
 - `skills/telegram-run-asks` — native run-ask approvals
 - `skills/telegram-voice-transcripts` — voice note transcripts
+- `skills/telegram-miniapp` — optional bead deep links, extracted and checked
+  only when `[mini]` has `enabled = true`
 
 On startup, `serve` logs one notice if the local copies are missing, outdated
 or unreadable. `check` prints the same notice and continues its health checks.
@@ -159,16 +161,18 @@ yardr-tg skills extract --settings "$S"
 `status` reports each bundled `SKILL.md` as up-to-date, missing, outdated or
 unreadable. It exits 0 when all bundled copies match and 1 when any need
 attention. Both commands default to `$TELEGRAM_BRIDGE_SETTINGS` and use the
-settings path to locate the skills directory.
+settings file to select the skills and locate their directory.
 
 `extract` refreshes the bundled `SKILL.md` files with private permissions
 (`0700` directories and `0600` files). To stage a clean set for review, use
 `yardr-tg skills extract --dir /path/to/staging`. The directory passed to
-`--dir` directly holds the extracted `telegram-*` directories and takes
-precedence over `--settings`.
+`--dir` directly holds the extracted `telegram-*` directories. Used alone,
+`--dir` stages the four core skills and ignores the environment. Pass
+`--settings "$S"` alongside `--dir` to select skills for a specific bridge.
 
 Review the staged directories, then run the `yardr skill add` loop printed by
-`extract` in the intended yard. The loop matches every `telegram-*` entry
-in the extraction directory. `yardr skill add` replaces an installed skill
+`extract` in the intended yard. The loop lists only the selected skills.
+Disabling the Mini App leaves previously extracted or installed copies in place.
+`yardr skill add` replaces an installed skill
 with the same name, so install individual reviewed skills if you maintain
 custom versions in the yard.

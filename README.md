@@ -50,6 +50,8 @@ yardr-tg init
 
 Paste your BotFather token (hidden input, never echoed or logged) and send the printed `/start <code>` pairing message to your bot in Telegram. The wizard verifies the bot, pairs your private chat, generates owner-only (`0600`) secrets, `telegram-bridge.toml`, the `yardr` source declaration and bundled skills, and optionally writes a `systemd --user` unit (Linux) or `launchd` LaunchAgent (macOS).
 
+`init` extracts four core skills. The Telegram Mini App is optional. Set `enabled = true` under `[mini]` and run `yardr-tg skills extract --settings "$S"` with your settings path to include `telegram-miniapp`. Deep-link buttons also need an HTTPS `public_url`.
+
 ### 3. Start the service and wire `yardr`
 
 Run the copy-paste commands printed at the end of `yardr-tg init`:

@@ -2,7 +2,8 @@ package main
 
 import (
 	"bytes"
-	"io/fs"
+	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -10,28 +11,43 @@ import (
 	"testing"
 
 	"yardr-tg/internal/config"
+	"yardr-tg/internal/tg"
 	"yardr-tg/skills"
 )
 
+const coreSkills = "telegram-attachments telegram-formatting telegram-run-asks telegram-voice-transcripts"
+
+func skillSettings(t *testing.T, root string, mini bool) string {
+	opts, err := parseInitFlags([]string{"--operator", "op"}, io.Discard, initDeps{})
+	must0(t, err)
+	must0(t, opts.resolveAndValidate(root))
+	raw := renderInitConfig(opts, &tg.User{ID: 1, Username: "bot"}, 2, 0, root+"/token", root+"/callback", "http://127.0.0.1:8000/hooks/tgbridge", root+"/hook")
+	raw = fmt.Appendf(raw, "[mini]\nenabled = %t\n", mini)
+	path := filepath.Join(root, "bridge.toml")
+	must0(t, os.WriteFile(path, raw, 0o600))
+	return path
+}
+
 func TestSkillsExtract(t *testing.T) {
-	for _, source := range []string{"settings", "env", "dir"} {
+	for _, source := range []string{"settings", "env", "dir", "both"} {
 		t.Run(source, func(t *testing.T) {
 			root := t.TempDir()
-			settings := filepath.Join(root, "bridge.toml")
+			settings := skillSettings(t, root, source != "settings")
+			t.Setenv(config.EnvSettings, settings)
 			dir := filepath.Join(root, "skills")
-			args := []string{"skills", "extract"}
-			t.Setenv(config.EnvSettings, "")
-			switch source {
-			case "settings":
+			args, names, dest := []string{"skills", "extract"}, coreSkills, dir
+			if source == "settings" || source == "both" {
 				args = append(args, "--settings", settings)
-			case "env":
-				t.Setenv(config.EnvSettings, settings)
-			case "dir":
-				dir = filepath.Join(root, "skill's staging")
-				args = append(args, "--settings", settings, "--dir", dir)
 			}
-			const name = "telegram-formatting"
-			path := filepath.Join(dir, name, "SKILL.md")
+			if source == "dir" || source == "both" {
+				dir = filepath.Join(root, "skill's staging")
+				args = append(args, "--dir", dir)
+				dest = "'" + root + "/skill'\\''s staging'"
+			}
+			if source == "env" || source == "both" {
+				names = "telegram-attachments telegram-formatting telegram-miniapp telegram-run-asks telegram-voice-transcripts"
+			}
+			path := filepath.Join(dir, "telegram-formatting", "SKILL.md")
 			must0(t, os.MkdirAll(filepath.Dir(path), 0o755))
 			must0(t, os.WriteFile(path, []byte("old"), 0o644))
 			custom := filepath.Join(dir, "telegram-local", "SKILL.md")
@@ -41,19 +57,17 @@ func TestSkillsExtract(t *testing.T) {
 			if code := run(args, &out, &stderr); code != 0 {
 				t.Fatalf("extract exit %d: %s", code, &stderr)
 			}
-			glob := dir + "/telegram-*"
-			if source == "dir" {
-				glob = "'" + root + "/skill'\\''s staging'/telegram-*"
+			files, err := filepath.Glob(dir + "/telegram-*/SKILL.md")
+			must0(t, err)
+			if len(files) != len(strings.Fields(names))+1 || out.String() != "for s in "+names+"; do yardr skill add "+dest+`/"$s"; done`+"\n" {
+				t.Fatalf("skills %v, loop %q", files, &out)
 			}
-			if want := `for s in ` + glob + `; do yardr skill add "$s"; done` + "\n"; out.String() != want {
-				t.Fatalf("install loop = %q, want %q", &out, want)
-			}
-			want, err := fs.ReadFile(skills.FS, name+"/SKILL.md")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
-				t.Fatalf("extracted skill differs from bundle (read error %v)", err)
+			for name := range strings.FieldsSeq(names) {
+				want, err := skills.FS.ReadFile(name + "/SKILL.md")
+				must0(t, err)
+				if got, err := os.ReadFile(filepath.Join(dir, name, "SKILL.md")); err != nil || !bytes.Equal(got, want) {
+					t.Fatalf("%s differs from bundle (read error %v)", name, err)
+				}
 			}
 			if got, err := os.ReadFile(custom); err != nil || string(got) != "custom" {
 				t.Fatalf("custom skill changed (read error %v)", err)
@@ -66,14 +80,14 @@ func TestSkillsExtract(t *testing.T) {
 }
 
 func TestSkillsStatusAndStartupNotice(t *testing.T) {
-	for _, state := range []string{"missing", "up-to-date", "outdated", "unreadable"} {
+	for _, state := range []string{"missing", "up-to-date", "outdated", "unreadable", "mini missing"} {
 		t.Run(state, func(t *testing.T) {
 			root := t.TempDir()
-			settings := filepath.Join(root, "bridge.toml")
+			settings := skillSettings(t, root, state == "mini missing")
 			dir := filepath.Join(root, "skills")
 			path := filepath.Join(dir, "telegram-formatting", "SKILL.md")
-			if state != "missing" {
-				must0(t, writeEmbeddedSkills(dir))
+			if state != "missing" && run([]string{"skills", "extract", "--dir", dir}, io.Discard, os.Stderr) != 0 {
+				t.Fatal("core extraction failed")
 			}
 			if state == "unreadable" {
 				must0(t, os.Remove(path))
@@ -83,26 +97,25 @@ func TestSkillsStatusAndStartupNotice(t *testing.T) {
 			if state == "outdated" {
 				var err error
 				modified, err = os.ReadFile(path)
-				if err != nil {
-					t.Fatal(err)
-				}
+				must0(t, err)
 				modified[0] ^= 1
 				must0(t, os.WriteFile(path, modified, 0o600))
 			}
 			var status, stderr, checked, logged bytes.Buffer
 			drift := state != "up-to-date"
 			code := run([]string{"skills", "status", "--settings", settings}, &status, &stderr)
-			wantCode := 0
-			if drift {
-				wantCode = exitFail
+			want, count := "telegram-formatting: "+state, 4
+			if state == "mini missing" {
+				want, count = "telegram-miniapp: missing", 5
 			}
-			if code != wantCode || !strings.Contains(status.String(), "telegram-formatting: "+state+"\n") || stderr.Len() != 0 {
+			if (drift && code != exitFail) || (!drift && code != 0) || !strings.Contains(status.String(), want+"\n") || strings.Count(status.String(), "\n") != count || stderr.Len() != 0 {
 				t.Fatalf("status exit %d, stdout %q, stderr %q", code, &status, &stderr)
 			}
 
 			// Stop at existing local validation so neither command contacts Telegram.
-			cfg := &config.Config{Path: settings, StateDir: root, TokenFile: filepath.Join(root, "token"),
-				Yardr: config.Yardr{HookURL: "http://127.0.0.1:8000/hooks/tgbridge"}}
+			cfg, err := load(settings)
+			must0(t, err)
+			cfg.Yardr.Home, cfg.Yardr.Socket = "", ""
 			if code, err := check(cfg, &checked); code != exitFail || err != nil {
 				t.Fatalf("check exit %d, err %v", code, err)
 			}
@@ -116,15 +129,11 @@ func TestSkillsStatusAndStartupNotice(t *testing.T) {
 					t.Fatalf("%s notice for %s: %q", name, state, output)
 				}
 			}
-			if state == "missing" {
-				if _, err := os.Stat(dir); !os.IsNotExist(err) {
-					t.Fatalf("read-only commands changed missing directory: %v", err)
-				}
+			if _, err := os.Stat(dir); state == "missing" && !os.IsNotExist(err) {
+				t.Fatalf("read-only commands changed missing directory: %v", err)
 			}
-			if state == "outdated" {
-				if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, modified) {
-					t.Fatalf("read-only commands changed outdated skill: %v", err)
-				}
+			if got, err := os.ReadFile(path); state == "outdated" && (err != nil || !bytes.Equal(got, modified)) {
+				t.Fatalf("read-only commands changed outdated skill: %v", err)
 			}
 		})
 	}

@@ -29,7 +29,6 @@ yardr call <source> send text="$(cat body.html)" format=html topic=<name> --json
 ## Live progress and bead links
 
 - On `send` or `rich`, save the delivered receipt’s `message_id`. Update progress in place with the same method and topic, the new content and `replace_message_id=<message_id>`. Use a fresh `key` for each change and reuse it only to retry that change. Omit `effect` and `reply_to` on edits.
-- On either method, add `keyboard='[[{"text":"Open","mini_bead":"yardr-6q6v"}]]'` to open that bead in the Mini App. Supply only `text` and `mini_bead` on this button. The bridge needs `[mini]` enabled with an HTTPS `public_url` or it refuses the request with `mini_public_url_not_configured`.
 
 ## Receipts & retries (critical)
 
